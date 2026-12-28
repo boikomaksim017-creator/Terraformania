@@ -24,8 +24,7 @@ inline double wrap(double x) { return x - length * floor(x / length); }
 inline double tangent(double a, double b) { return a*b <= 0 ? 0 : 2*a*b/(a+b); }
 
 // Monotone cubic interpolation, including the seam at longitude parameter zero.
-// The profile contains measured heights. We add no procedural detail.
-inline double height(double x) {
+inline double measuredHeight(double x) {
     double t = wrap(x) / step;
     int i = int(t);
     double f = t - i;
@@ -35,6 +34,78 @@ inline double height(double x) {
     double m = tangent(b-a,c-b), n = tangent(c-b,d-c);
     return b + f * (m + f * (3*(c-b)-2*m-n + f*(m+n-2*(c-b))));
 }
+
+// Rounded forms below the MOLA sampling interval. A cubic B-spline keeps
+// the slope and curvature continuous even where the control points change.
+struct Relief {
+    struct Band {
+        int cells;
+        double metres;
+        uint32_t seed;
+    };
+    static constexpr Band bands[] = {
+        {  26911, 86.0, 1307 },
+        {  87301, 20.0, 3259 },
+        { 268979,  5.2, 5323 },
+        { 822593,  1.4, 7507 },
+        {1982303,  0.3, 9901 },
+    };
+    static constexpr int bandCount = sizeof bands / sizeof *bands;
+    double amplitude[bandCount]{};
+    int active=0;
+
+    explicit Relief(double metresPerPixel=0) {
+        for (const Band& b:bands) {
+            double cell=length/b.cells;
+            // Fade only when the feature becomes subpixel. Never reseed on zoom.
+            double keep=1.-smooth((metresPerPixel/cell-.22)/.42);
+            if(keep<=0) break;
+            amplitude[active++]=b.metres*keep;
+        }
+    }
+
+    static double control(int i,const Band& b) {
+        if(i<0) i+=b.cells;
+        if(i>=b.cells) i-=b.cells;
+        uint32_t v=uint32_t(i)+b.seed;
+        v=(v^(v>>16))*0x7feb352du;
+        v=(v^(v>>15))*0x846ca68bu;
+        v^=v>>16;
+        return double(v)*(2.0/4294967295.0)-1.0;
+    }
+    double field(double turns) const {
+        double sum=0;
+        for(int k=0;k<active;++k) {
+            const Band& b=bands[k];
+            double u=turns*b.cells;
+            int i=int(u);
+            double t=u-i, s=1.-t;
+            sum+=amplitude[k]*(s*s*s*control(i-1,b)
+                  +(4.-6.*t*t+3.*t*t*t)*control(i,b)
+                  +(4.-6.*s*s+3.*s*s*s)*control(i+1,b)
+                  +t*t*t*control(i+2,b));
+        }
+        return sum/6.;
+    }
+
+    // Consecutive screen columns tend to share the same two anchor points.
+    int segment=-1;
+    double left=0, right=0;
+    double height(double x) {
+        double base=measuredHeight(x);
+        if(!active) return base;
+        double t=wrap(x)/step;
+        int i=int(t);
+        if(i!=segment) {
+            segment=i;
+            left=field(double(i)/count);
+            right=field(double(i+1)/count);
+        }
+        // Remove the displacement at both measured endpoints, without
+        // imposing a flat tangent on the small hills at those locations.
+        return base+field(t/count)-(left+(right-left)*smooth(t-i));
+    }
+};
 
 struct Camera {
     double x = start;                  // distance along the great circle, metres
@@ -87,7 +158,8 @@ struct Surface {
     // Orthographic projection of a thin section through the planet.
     // The local horizon can be kilometres from the reference sphere.
     // Work in double precision before rasterising in window coordinates.
-    void silhouette(const Camera& cam, double scale, double cy) {
+    void silhouette(const Camera& cam, double scale, double cy, Relief& relief) {
+        auto height=[&](double x){return relief.height(x);};
         const double r = scale*radius;
         const double half = w*.5;
         if (r > half*1.65 && cy > h+2) {
@@ -145,10 +217,11 @@ struct Surface {
         if(!pixels) return;
         double scale=h/cam.span;
         double orbital = smooth((cam.span/radius-.28)/1.95);
-        double ground=height(cam.x);
+        Relief relief(1./scale);
+        double ground=relief.height(cam.x);
         double cy=h*(.583+cam.shift)+(radius+ground)*scale;
         cy += (h*.5-cy)*orbital;
-        silhouette(cam,scale,cy);
+        silhouette(cam,scale,cy,relief);
 
         // Only the curved transition to space needs a radial lookup table.
         // On the surface the gradient is constant along each scanline.
