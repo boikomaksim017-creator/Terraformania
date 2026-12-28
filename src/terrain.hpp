@@ -1,0 +1,200 @@
+#pragma once
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace mars {
+using Pixel = uint32_t;
+constexpr double tau = 6.283185307179586;
+constexpr double radius = 3396000.0;
+constexpr double length = tau * radius;
+constexpr short heights[] = {
+#include "profile.inc"
+};
+constexpr int count = sizeof(heights) / sizeof(heights[0]);
+static_assert(count == 11520);
+constexpr double step = length / count;
+constexpr double start = 2344.0 * step;
+
+inline double clamp(double x, double a, double b) { return x < a ? a : (x > b ? b : x); }
+inline double saturate(double x) { return clamp(x,0,1); }
+inline double smooth(double x) { x = saturate(x); return x*x*(3-2*x); }
+inline double wrap(double x) { return x - length * floor(x / length); }
+inline double tangent(double a, double b) { return a*b <= 0 ? 0 : 2*a*b/(a+b); }
+
+// Monotone cubic interpolation, including the seam at longitude parameter zero.
+// The profile contains measured heights. We add no procedural detail.
+inline double height(double x) {
+    double t = wrap(x) / step;
+    int i = int(t);
+    double f = t - i;
+    if (i == count) i = 0;
+    double a = heights[i ? i-1 : count-1], b = heights[i];
+    double c = heights[(i+1)%count], d = heights[(i+2)%count];
+    double m = tangent(b-a,c-b), n = tangent(c-b,d-c);
+    return b + f * (m + f * (3*(c-b)-2*m-n + f*(m+n-2*(c-b))));
+}
+
+struct Camera {
+    double x = start;                  // distance along the great circle, metres
+    double span = 18000.0;             // vertical size of the viewport, metres
+    double shift = 0;                  // user pan as fraction of viewport height
+
+    double maxSpan(int w, int h) const {
+        return 2.45*radius * (w<h ? double(h)/w : 1.0);
+    }
+    void pan(double dx, double dy, int h) {
+        x = wrap(x - dx * span / h);
+        shift = clamp(shift + dy/h, -.51, .40);
+    }
+    void zoom(double factor, double focus, int w, int h) {
+        const double next = clamp(span*factor,100.0,maxSpan(w,h));
+        // Track the point under the cursor locally. At orbital scales the
+        // horizontal axis becomes angular, so fade to centre-based zoom.
+        x = wrap(x + focus*(span-next)*(1-smooth((span/radius-.25)/.8)));
+        span = next;
+    }
+};
+
+inline Pixel blend(Pixel a, Pixel b, unsigned k) {
+    unsigned rb = (a & 0xff00ffu)*(256-k)+(b & 0xff00ffu)*k;
+    unsigned g  = (a & 0x00ff00u)*(256-k)+(b & 0x00ff00u)*k;
+    return ((rb>>8)&0xff00ffu) | ((g>>8)&0xff00u);
+}
+inline Pixel mix(Pixel a, Pixel b, double x) { return blend(a,b,unsigned(256*saturate(x)+.5)); }
+
+struct Edge { double top, bottom; };
+struct Surface {
+    int w = 0, h = 0;
+    Pixel* pixels = nullptr;
+    Edge* edge = nullptr;
+    ~Surface() { free(pixels); free(edge); }
+    Surface() = default;
+    Surface(const Surface&) = delete;
+    Surface& operator=(const Surface&) = delete;
+    bool resize(int width, int rows) {
+        if(width == w && rows == h) return pixels != nullptr;
+        if(width < 1 || rows < 1 || double(width)*rows > 64000000) return false;
+        Pixel *p = static_cast<Pixel*>(malloc(sizeof(Pixel)*width*rows));
+        Edge *e = static_cast<Edge*>(malloc(sizeof(Edge)*width));
+        if(!p || !e) { free(p); free(e); return false; }
+        free(pixels); free(edge);
+        pixels=p; edge=e; w=width; h=rows;
+        return true;
+    }
+
+    // Orthographic projection of a thin section through the planet.
+    // The local horizon can be kilometres from the reference sphere.
+    // Work in double precision before rasterising in window coordinates.
+    void silhouette(const Camera& cam, double scale, double cy) {
+        const double r = scale*radius;
+        const double half = w*.5;
+        if (r > half*1.65 && cy > h+2) {
+            // At street and regional scales, each visible column intersects
+            // only the near arc. Invert x = (radius + height) * sin(angle).
+            for(int i=0;i<w;++i) {
+                double offset=(i+.5-half)/scale;
+                double u = offset/(radius+height(cam.x+offset));
+                double a = asin(u);
+                double outer = radius+height(cam.x+a*radius);
+                a = asin(offset/outer);
+                outer=radius+height(cam.x+a*radius);
+                edge[i] = {cy-scale*sqrt(outer*outer-offset*offset),h+1.0};
+            }
+            return;
+        }
+        // At the limb several segments can overlap. Accumulate the extreme
+        // intersections, retaining the actual elevations even at full zoom out.
+        for(int i=0;i<w;++i) edge[i]={h+1.,-1.};
+        double x0=half, y0=cy+(radius+height(cam.x-length*.5))*scale;
+        int n=int(tau*r*1.1);
+        if(n<count) n=count;
+        for(int j=1;j<=n;++j) {
+            double a=tau*(double(j)/n-.5);
+            double rho=(radius+height(cam.x+a*radius))*scale;
+            double x1=half+rho*sin(a), y1=cy-rho*cos(a);
+            double l=x0<x1?x0:x1, q=x0<x1?x1:x0;
+            int lo=int(ceil(l-.5)), hi=int(ceil(q-.5));
+            if(lo<0)lo=0;
+            if(hi>w)hi=w;
+            for(int i=lo;i<hi;++i){
+                const double y=y0+(y1-y0)*((i+.5-x0)/(x1-x0));
+                if(y<edge[i].top) edge[i].top=y;
+                if(y>edge[i].bottom) edge[i].bottom=y;
+            }
+            x0=x1; y0=y1;
+        }
+    }
+
+    // Two restrained gradients and sub-pixel coverage along the terrain.
+    // The sky fades into space as the field of view grows.
+    static constexpr Pixel space=0x080809;
+    static constexpr Pixel soil=0x80452f;
+    static Pixel sky(double elevation,double span) {
+        const double altitudeBlend=smooth((span-18000.)/160000.);
+        double z=elevation/39000.;
+        double dusk=saturate(elevation/(span*.86));
+        Pixel low=mix(0xb37357,0x885845,dusk);
+        Pixel high=mix(0xab694b,0x3e241e,smooth(z*.53));
+        high=mix(high,space,smooth((z-.4)/1.9));
+        return mix(low,high,altitudeBlend);
+    }
+
+    void draw(const Camera& cam) {
+        if(!pixels) return;
+        double scale=h/cam.span;
+        double orbital = smooth((cam.span/radius-.28)/1.95);
+        double ground=height(cam.x);
+        double cy=h*(.583+cam.shift)+(radius+ground)*scale;
+        cy += (h*.5-cy)*orbital;
+        silhouette(cam,scale,cy);
+
+        // Only the curved transition to space needs a radial lookup table.
+        // On the surface the gradient is constant along each scanline.
+        const bool local=cam.span<=18000;
+        constexpr int lutSize=4096;
+        Pixel table[lutSize];
+        double lo = (radius+ground*(1.-smooth(cam.span/500000.)))*scale;
+        double maxAlt=90500.+230000.*(1.-smooth((cam.span-178000.)/50000.));
+        double hi=lo+maxAlt*scale;
+        double mul=(lutSize-1)/(hi*hi-lo*lo);
+        if(!local) for(int j=0;j<lutSize;++j)
+            table[j]=sky((sqrt(lo*lo+j/mul)-lo)/scale,cam.span);
+
+        double ymin=h, ymax=0;
+        for(int i=0;i<w;++i){
+            if(edge[i].top<ymin) ymin=edge[i].top;
+            if(edge[i].top>ymax) ymax=edge[i].top;
+        }
+        const double base=cy-(radius+ground)*scale;
+        for(int y=0;y<h;++y) {
+            Pixel* row=pixels+size_t(w)*y;
+            Pixel air=sky((base-y-.5)/scale,cam.span);
+            Pixel dirt=mix(soil,0x8a4c34, (y-base)/h*.9*(1-orbital));
+            if(local && (y+1<=ymin || y>=ymax)) {
+                Pixel fill=(y+1<=ymin)?air:dirt;
+                for(int i=0;i<w;++i) row[i]=fill;
+                continue;
+            }
+            const double dy=y+.5-cy, b=(dy*dy-lo*lo)*mul;
+            for(int i=0;i<w;++i) {
+                const Edge e=edge[i];
+                if(y>=e.top && y+1<=e.bottom) { row[i]=dirt; continue; }
+                Pixel skyColour=air;
+                if(!local) {
+                    const double x=i+.5-w*.5;
+                    const double f=x*x*mul+b;
+                    skyColour=f>=lutSize?space:table[f>0?int(f):0];
+                }
+                if(y+1<=e.top || y>=e.bottom) row[i]=skyColour;
+                else {
+                    double coverage = 1.-saturate(e.top-y)-saturate(y+1-e.bottom);
+                    row[i]=mix(skyColour,dirt,coverage);
+                }
+            }
+        }
+    }
+};
+} // namespace mars
+
