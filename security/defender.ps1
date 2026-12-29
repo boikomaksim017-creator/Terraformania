@@ -69,8 +69,16 @@ function Invoke-MarsScan([string]$path, [switch]$Internet) {
             if ((Get-FileHash -LiteralPath $target).Hash -ne $hash) { throw "Copy mismatch $name" }
             $copies += [pscustomobject]@{ Source=$file.FullName; Copy=$target; Hash=$hash }
             # Microsoft documents 1 for a file covered by scanning, 0 for an exclusion.
-            $check = & $scanner -CheckExclusion -Path $target 2>&1
-            if ($LASTEXITCODE -ne 1 -or "$check" -notmatch 'is not excluded') {
+            # Defender applies runner policy asynchronously. Do not start a scan
+            # while coverage is pending. A persistent exclusion still fails the job.
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            do {
+                $check = & $scanner -CheckExclusion -Path $target 2>&1
+                $coverageCode = $LASTEXITCODE
+                if ($coverageCode -ne 0) { break }
+                Start-Sleep -Milliseconds 500
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($coverageCode -ne 1 -or "$check" -notmatch 'is not excluded') {
                 throw "Cannot confirm Defender coverage for $name ($check)"
             }
         }
