@@ -13,8 +13,8 @@ inline void depthLabel(wchar_t (&value)[32],int i) {
     else swprintf_s(value,L"%.3g м",d);
 }
 inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,double time=0.,
-                      int depth=-1,int cave=-1) {
-    const auto c=climate.local(p,time);
+                      int depth=-1,int cave=-1,int bed=-1) {
+    const auto c=bed>=0 ? climate.at(p) : climate.local(p,time);
     const auto a=layerAt(c,layer);
     const auto b=climate.budget();
     const auto local=fields.section(p);
@@ -49,6 +49,95 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         SelectObject(dc,fonts[style]);
         TextOutW(dc,x,y,value,int(wcslen(value)));
     };
+    if(bed>=0) {
+        const auto& g=c.strata;
+        const auto& selected=g.bed[bed];
+        const double w=soil::width(bed);
+        const auto m=c.medium(grid()[cellIndex(p.longitude(),p.latitude())].inertia);
+        const int edge=std::min(bed,soil::beds-2);
+        const bool running=(g.drive&(1u<<edge))!=0;
+        text(24,16,2,ink,false,L"Геологический разрез");
+        text(736,19,1,warm,true,L"%.2f°%ls  %.2f°E",fabs(p.latitude()/deg),p.z<0?L"S":L"N",p.longitude()/deg);
+        text(24,50,0,cold,false,L"Модель по меридиану   ·   ячейки 3° × 3°");
+        text(736,50,3,grey,true,L"PgUp / PgDn   пласт      K   карта льда      L   закрыть");
+        rect(24,79,712,1,line);
+        text(24,93,0,ink,false,L"Глубина, м");
+        text(403,93,3,grey,true,L"Юг     ·     центр     ·     север");
+        text(438,93,0,ink,false,L"Пласт %d из %d",bed+1,soil::beds);
+        text(736,93,0,cold,true,L"Доли по массе");
+        constexpr COLORREF colour[]={RGB(223,140,99),RGB(238,193,126),RGB(163,110,86),
+            RGB(101,107,116),RGB(193,163,137),RGB(110,194,216),RGB(204,236,255),RGB(143,183,165)};
+        constexpr const wchar_t* name[]={L"Пыль",L"Песок",L"Реголит",L"Базальт",L"Осадочная порода",
+                                         L"Поровый лёд",L"Пластовый лёд",L"Пар в порах"};
+        // Each strip is a real neighbouring cell. Area of each colour
+        // inside a strip shows the mass fractions, on expanded depth rows.
+        for(int j=0;j<soil::beds;++j) {
+            const int y=134+j*30;
+            const bool active=j==bed;
+            if(active) rect(20,y-3,392,34,RGB(34,63,70));
+            text(91,y+4,1,active?cold:grey,true,L"%.4g",soil::face(soil::first[j]));
+            for(int col=-7;col<=7;++col) {
+                const auto point=radial(p.longitude(),p.latitude()+col*3.*deg);
+                const auto& sample=climate.at(point).strata.bed[j];
+                const int x=104+(col+7)*20;
+                double amount=0.;
+                int top=0;
+                for(int k=0;k<8;++k) {
+                    amount+=k<soil::grains ? sample.kg[k] : k==5 ? sample.pore : k==6 ? sample.lens : sample.vapour;
+                    const int end=int(round(28.*amount/sample.mass()));
+                    if(end>top) rect(x,y+top,20,end-top,colour[k]);
+                    top=end;
+                }
+            }
+            if(j<soil::beds-1 && (g.drive&(1u<<j))) rect(100,y+28,308,2,warm);
+        }
+        rect(244,129,1,367,ink); rect(263,129,1,367,ink);
+        rect(241,132+30*bed,26,2,ink); rect(241,162+30*bed,26,2,ink);
+        text(91,495,1,grey,true,L"500");
+        text(104,495,3,grey,false,L"Границы пластов · шкала неравномерная");
+        for(int k=0;k<8;++k) {
+            const int y=133+k*44;
+            const double mass=k<soil::grains ? selected.kg[k] : k==5 ? selected.pore :
+                               k==6 ? selected.lens : selected.vapour;
+            const double share=mass/selected.mass();
+            rect(439,y+5,10,10,colour[k]);
+            text(459,y,0,ink,false,L"%ls",name[k]);
+            text(736,y,1,ink,true,share>0. && share<.0001 ? L"<0.01 %%" : L"%.2f %%",100.*share);
+            rect(439,y+25,297,4,line);
+            const int pixels=int(round(297.*share));
+            if(pixels) rect(439,y+25,pixels,4,colour[k]);
+        }
+        text(439,495,1,cold,false,L"%.4g – %.4g м",soil::face(soil::first[bed]),soil::face(soil::first[bed+1]));
+        text(736,495,1,cold,true,L"%+.2f °C",c.meanBed(bed)-273.15);
+        rect(24,527,712,1,line);
+        auto metric=[&](int x,int y,const wchar_t* title,const wchar_t* format,double value) {
+            text(x,y,3,grey,false,L"%ls",title);
+            text(x,y+20,1,ink,false,format,value);
+        };
+        metric(24,536,L"Плотность",L"%.1f кг/м³",selected.mass()/w);
+        metric(202,536,L"Теплоёмкость",L"%.1f Дж/(кг·К)",selected.capacity()/selected.mass());
+        metric(397,536,L"Теплопроводность",L"%.4g Вт/(м·К)",m.conductivity[bed]);
+        metric(600,536,L"Свободные поры",L"%.3g %%",100.*selected.empty(w)/w);
+        metric(24,588,L"Лёд в пласте",L"%.5g кг/м²",selected.ice());
+        metric(202,588,L"Пар в пласте",L"%.4g г/м²",selected.vapour*1000.);
+        metric(397,588,L"Камни на поверхности",L"%+.2f °C",g.stone-273.15);
+        const int top=soil::first[bed];
+        const double q=top ? m.k[top]*(c.node(top-1)-c.node(top)) : m.k[1]*(c.ground-c.node(1));
+        metric(600,588,L"Поток (+ вниз)",L"%+.3g Вт/м²",q);
+        rect(24,645,712,1,line);
+        text(24,658,0,cold,false,L"Подземный лёд · до 500 м");
+        text(736,658,1,ink,true,L"%.5g кг/м²    ≈ %.4g м чистого льда",g.ice(),g.ice()/densityIce);
+        text(24,687,3,grey,false,L"Расчётное распределение. Иней и ледники на поверхности в запас не входят.   U   Профиль тепла");
+        rect(24,720,712,1,line);
+        text(24,734,2,ink,false,L"Перемешивание   %d ↔ %d",edge+1,edge+2);
+        text(736,738,0,running?warm:cold,true,running?L"Включено     R   остановить":L"Выключено     R   запустить");
+        text(24,771,3,grey,false,L"Приводы делят 5 %% поглощённого солнечного потока. Ночью работа прекращается.");
+        text(24,797,3,grey,false,L"Энергия всех приводов ячейки за всё время");
+        text(736,797,1,warm,true,L"%.5g Дж/м²",g.work);
+        SelectObject(dc,oldFont);
+        for(auto font:fonts) DeleteObject(font);
+        return;
+    }
     if(depth>=0) {
         const int minutes=int(Sun(time).hour(p.longitude())*60.)%1440;
         text(24,16,2,ink,false,L"Температура по глубине");
@@ -216,16 +305,20 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
             {L"0",L"25",L"50",L"75",L"100"},
             {L"0",L"0,1",L"0,2",L"0,3",L"0,4"},
             {L"0",L"1 мм",L"10 м",L"1 км",L"4 км"},
-            {L"0",L"6 мм",L"5 см",L"40 см",L"3 м"}
+            {L"0",L"6 мм",L"5 см",L"40 см",L"3 м"},
+            {L"0",L"1 см",L"1 м",L"20 м",L"500 м"}
         };
-        static_assert(sizeof labels/sizeof *labels==int(Chart::dry)+1);
+        static_assert(sizeof labels/sizeof *labels==int(Chart::buried)+1);
         for(int x=0;x<=420;++x) {
             Pixel v=legendColour(x/420.);
             rect(290+x,568,1,9,RGB(v>>16,(v>>8)&255,v&255));
         }
         for(int i=0;i<5;++i) {
             double at=i*.25;
-            if(chart==Chart::dry) {
+            if(chart==Chart::buried) {
+                const double metres[]={0.,.01,1.,20.,500.};
+                at=buriedScale(metres[i]);
+            } else if(chart==Chart::dry) {
                 const double mm[]={0.,6.,50.,400.,3000.};
                 at=log1p(mm[i])/log(3001.);
             } else if(chart==Chart::water) {
@@ -254,7 +347,14 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
              (unsigned long long)(climate.history.impacts-climate.history.start));
     }
     rect(24,609,712,1,line);
-    if(glacier>.01 || initial>0.) {
+    if(chart==Chart::buried) {
+        const auto& g=climate.at(p).strata;
+        text(24,618,0,ink,false,L"Суммарная толщина чистого льда в породе");
+        text(736,618,1,cold,true,L"%.5g м",g.ice()/densityIce);
+        text(24,645,0,grey,false,L"Запас в ячейке 3° × 3°");
+        text(736,645,1,cold,true,L"%.6g кг/м²",g.ice());
+        text(24,672,3,grey,false,L"До 500 м. Ледники показаны отдельно на F10. Цвет сглажен между ячейками.   L   Разрез");
+    } else if(glacier>.01 || initial>0.) {
         const auto m=climate.sheet.motion(p,climate.cells);
         const wchar_t* source=initial<=0 ? L"Модель" : p.z>=0 ? L"SHARAD" :
                               p.latitude()<-86.5*deg ? L"Интерполяция у полюса" : L"MARSIS";

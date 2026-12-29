@@ -1,5 +1,5 @@
 #pragma once
-#include <array>
+#include "strata.hpp"
 #include <cmath>
 
 namespace mars::soil {
@@ -24,8 +24,27 @@ struct Profile {
     }
 };
 
-// Fixed control volumes. Keep their heat capacities fixed when the
-// effective conductivity changes with seasonal ice and snow cover.
+static_assert(first[beds]==n+1);
+constexpr double face(int i) { return !i ? 0. : i>n ? z[n] : .5*(z[i]+z[i-1]); }
+constexpr double width(int j) { return face(first[j+1])-face(first[j]); }
+constexpr double dz(int i) { return face(i+1)-face(i); }
+constexpr auto indexByNode=[] {
+    std::array<int,n+1> table{};
+    for(int i=0;i<=n;++i) table[i]=bedAt(i);
+    return table;
+}();
+constexpr int layer(double depth) {
+    int i=0;
+    while(i+1<beds && depth>=face(first[i+1])) ++i;
+    return i;
+}
+inline bool Strata::valid() const {
+    for(int j=0;j<beds;++j) if(!bed[j].valid(width(j))) return false;
+    return stone>0. && stone<500. && exposure>0. && exposure<1. &&
+           calibration>0. && std::isfinite(calibration) && drive<(1u<<(beds-1)) &&
+           work>=0. && std::isfinite(work);
+}
+// Homogeneous reference for the analytic half-space tests.
 constexpr Nodes capacities() {
     Nodes result{};
     for(int i=1;i<=n;++i) {
@@ -40,11 +59,27 @@ constexpr auto capacity=capacities(); // J/(m² K)
 
 struct Medium {
     Nodes k; // conductance of interval above node i, W/(m² K)
-    explicit Medium(double inertia,double dry=0.,double frost=0.,double cover=0.,double sheet=0.) {
+    Nodes heat;
+    std::array<double,beds> conductivity{};
+    explicit Medium(double inertia,double dry=0.,double frost=0.,double cover=0.,double sheet=0.,
+                    const Strata* strata=nullptr) {
+        if(strata) {
+            for(int j=0;j<beds;++j) {
+                const auto& b=strata->bed[j];
+                const double cv=b.capacity()/width(j);
+                for(int i=first[j];i<first[j+1];++i) heat[i]=cv*dz(i);
+                const double contact=j<5 ? inertia*inertia*strata->calibration : 1.;
+                conductivity[j]=contact*b.matrixK(width(j))+2.4*b.ice()/(rhoIce*width(j));
+            }
+        } else heat=capacity;
         const double loose=inertia*inertia/1.e6;
         for(int i=1;i<=n;++i) {
             const double dz=z[i]-z[i-1];
-            const double solid=z[i]<=.5 ? loose : z[i]<=3. ? .30 : 2.;
+            double solid=z[i]<=.5 ? loose : z[i]<=3. ? .30 : 2.;
+            if(strata) {
+                const int a=indexByNode[i-1],b=indexByNode[i];
+                solid=a==b ? conductivity[a] : 2./(1./conductivity[a]+1./conductivity[b]);
+            }
             if(z[i-1]>=dry+frost+sheet) { k[i]=solid/dz; continue; }
             // Series resistance within each material stack, parallel paths
             // on the glaciated and bare fractions of a cell.
@@ -77,7 +112,7 @@ struct Step {
     double source=geothermal,load=0.;
     Step(const Medium& m,const Profile& p,double dt) {
         for(int i=n;i>=1;--i) {
-            const double storage=capacity[i]/dt;
+            const double storage=m.heat[i]/dt;
             const double inv=1./(storage+load+m.k[i]);
             offset[i]=(storage*p.at(i)+source)*inv;
             slope[i]=m.k[i]*inv;
@@ -105,12 +140,12 @@ struct Contact {
     double temperature(const Profile& p) const {
         return (1.-weight)*p.at(a)+weight*p.at(a+1);
     }
-    double inverseCapacity() const {
-        return (1.-weight)*(1.-weight)/capacity[a]+weight*weight/capacity[a+1];
+    double inverseCapacity(const Nodes& heat) const {
+        return (1.-weight)*(1.-weight)/heat[a]+weight*weight/heat[a+1];
     }
-    void add(Profile& p,double joules) const {
-        p.at(a)+=(1.-weight)*joules/capacity[a];
-        p.at(a+1)+=weight*joules/capacity[a+1];
+    void add(Profile& p,double joules,const Nodes& heat) const {
+        p.at(a)+=(1.-weight)*joules/heat[a];
+        p.at(a+1)+=weight*joules/heat[a+1];
     }
 };
 } // namespace mars::soil

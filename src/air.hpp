@@ -107,11 +107,19 @@ struct Column {
         maxAir=reset ? lowAir : fmax(maxAir,lowAir);
     }
     soil::Profile subsurface;
+    soil::Strata strata;
+    double& node(int i) { return i ? subsurface.at(i) : ground; }
+    double node(int i) const { return i ? subsurface.at(i) : ground; }
+    double meanBed(int j) const {
+        double t=0.;
+        for(int i=soil::first[j];i<soil::first[j+1];++i) t+=node(i)*soil::dz(i);
+        return t/soil::width(j);
+    }
     double nearAir=205.; // K, lower boundary layer
     double bulk=0.,fraction=0.,loss=0.,core=170.;
     soil::Medium medium(double inertia) const {
         return soil::Medium(inertia,dry/densityCO2,ice/densityIce,fraction,
-                            fraction>0. ? sheetMass()/(densityIce*fraction) : 0.);
+                            fraction>0. ? sheetMass()/(densityIce*fraction) : 0.,&strata);
     }
     double sheetMass() const { return bulk-loss; }
     double iceCover() const { return 1.-(1.-(sheetMass()>0 ? fraction : 0.))*exp(-ice/.032); }
@@ -154,7 +162,7 @@ struct Column {
             dust>=0 && dust<1000;
     }
     bool valid() const {
-        if(!validBase() || !(pending>=0. && pending<120. && sunlight>=0. && sunlight<=pending*1000.)) return false;
+        if(!validBase() || !strata.valid() || !(pending>=0. && pending<120. && sunlight>=0. && sunlight<=pending*1000.)) return false;
         Inventory sum{};
         double energy=0.,cloud=0.;
         for(const auto& l:layers) {

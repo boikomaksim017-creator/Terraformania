@@ -2,11 +2,12 @@
 #include "climate.hpp"
 
 namespace mars {
-enum class Chart { natural,temperature,pressure,humidity,soil,water,dry };
+enum class Chart { natural,temperature,pressure,humidity,soil,water,dry,buried };
 constexpr const wchar_t* legends[]={
     L"Рельеф",L"Воздух   −140 … +20 °C", L"Давление   0 … 1 200 Па",
     L"Влажность   0 … 100 %", L"Вода в грунте   0 … 0,4 кг/м²",
-    L"Лёд H₂O   0 … 4 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог."
+    L"Лёд H₂O   0 … 4 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог.",
+    L"Подземный лёд   0 … 500 м · лог."
 };
 inline double humidity(const Column& c,const Mixture& air) {
     const auto& l=c.layers.front();
@@ -24,6 +25,7 @@ inline double iceMetres(double level) {
            level<=.5 ? .001*exp(4.*(level-.25)*log(10000.)) :
            10.+600.*expm1(2.*(level-.5)*log(7.65));
 }
+inline double buriedScale(double h) { return log1p(1000.*h)/log(500001.); }
 struct Reading { float ice,dry,value,haze; };
 struct Deposit { float water,dry; };
 
@@ -73,6 +75,7 @@ struct ClimateMap {
                 case Chart::temperature: v=(surfaceAir(c,Mixture(c.gas))-133.15)/160.; break;
                 case Chart::pressure: v=Mixture(c.gas).pressure()/1200.; break;
                 case Chart::humidity: v=humidity(c,Mixture(c.gas)); break;
+                case Chart::buried: v=buriedScale(c.strata.ice()/densityIce); break;
                 case Chart::soil: v=c.bound/.4; break;
                 case Chart::water: v=iceScale(water); break;
                 case Chart::dry: v=log1p(dry*1000.)/log(3001.); break;
@@ -88,7 +91,7 @@ struct ClimateMap {
         // Longitude cells get very narrow at high latitudes. Give the
         // displayed ice field a comparable footprint east-west and north-
         // south. Keep the actual mass, section depths and panel data intact.
-        if(mode==Chart::natural || mode==Chart::water || mode==Chart::dry) {
+        if(mode==Chart::natural || mode==Chart::water || mode==Chart::dry || mode==Chart::buried) {
             for(int y=0;y<gridH;++y) {
                 double width=sin((y+.5)*tau/gridW);
                 if(width>=.5) continue;

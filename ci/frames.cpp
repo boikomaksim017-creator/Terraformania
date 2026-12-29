@@ -57,6 +57,7 @@ int main() {
         {L"humidity.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::humidity},
         {L"soil.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::soil},
         {L"water.png",1200,820,0,ScaleMode::hidden,seasonTime(90*deg),74,Chart::water},
+        {L"buried.png",1200,820,0,ScaleMode::hidden,daily.seconds(),47,Chart::buried},
         {L"dry.png",1200,820,0,ScaleMode::hidden,seasonTime(270*deg),74,Chart::dry},
         {L"terrain.png",960,480,camera.span,ScaleMode::grid,0,0},
         {L"twilight.png",960,480,camera.span,ScaleMode::grid,.055*solSeconds,0},
@@ -178,14 +179,14 @@ int main() {
     double instant=seasonTime(211.1*deg);
     for(int i=0;i<3;++i)
         instant+=remainder(19.95-Sun(instant).hour(location.longitude()),24.)*solSeconds/24.;
-    auto soilPanel=[&](const wchar_t* name,Vec p,int depth,int cave) {
+    auto soilPanel=[&](const wchar_t* name,Vec p,int depth,int cave,int bed=-1) {
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         fields.update(evening.climate,Chart::natural);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return false;
-            drawPanel(dc,evening.climate,p,0,Chart::natural,evening.seconds(),depth,cave);
+            drawPanel(dc,evening.climate,p,0,Chart::natural,evening.seconds(),depth,cave,bed);
             graphics.ReleaseHDC(dc);
         }
         return panel.Save(name,&png,nullptr)==Gdiplus::Ok;
@@ -213,17 +214,19 @@ int main() {
         if(minutes==780 && firstAir.temperature<=fourthAir.temperature) return 16;
         if(minutes==1197 && firstAir.temperature>=fourthAir.temperature) return 17;
     }
-    for(int shot=0;shot<9;++shot) {
+    if(!soilPanel(L"geology.png",radial(105.*deg,46.*deg),-1,-1,9)) return 21;
+    if(!soilPanel(L"matrix.png",location,-1,-1,0)) return 22;
+    for(int shot=0;shot<10;++shot) {
         const bool glacier=shot==1,cycle=shot==2 || shot>=4;
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return 12;
-            const auto chart=shot==3 ? Chart::natural : cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
+            const auto chart=shot==9 ? Chart::buried : shot==3 ? Chart::natural : cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
             const auto& climate=shot>=6 ? evening.climate : cycle ? site.climate : glacier ? summer : daily.climate;
             fields.update(climate,chart);
-            const Vec p=shot>=6 ? location : shot==4 ? radial(227.125*deg,17.375*deg) :
+            const Vec p=shot==9 ? radial(105.*deg,46.*deg) : shot>=6 ? location : shot==4 ? radial(227.125*deg,17.375*deg) :
                         shot==5 ? radial(227.875*deg,15.125*deg) :
                         cycle ? radial(267.13*deg,1.6*deg) :
                         glacier ? radial(357.82*deg,81.01*deg) : radial(270.*deg,12.*deg);
@@ -232,7 +235,7 @@ int main() {
             drawPanel(dc,climate,p,layer,chart,moment);
             graphics.ReleaseHDC(dc);
         }
-        if(panel.Save(shot==8 ? L"upper.png" : shot==7 ? L"aloft.png" : shot==6 ? L"evening.png" : shot==4 ? L"olympus.png" : shot==5 ? L"slope.png" : shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
+        if(panel.Save(shot==9 ? L"buried-legend.png" : shot==8 ? L"upper.png" : shot==7 ? L"aloft.png" : shot==6 ? L"evening.png" : shot==4 ? L"olympus.png" : shot==5 ? L"slope.png" : shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
     }
     Gdiplus::GdiplusShutdown(token);
     return result;
