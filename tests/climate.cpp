@@ -74,6 +74,16 @@ int main() {
     for(auto& site:grid()) area+=site.area;
     assert(drift(area,planetArea)<1.e-12);
     const auto initial=w.climate.budget();
+    // Thin frost must be distinguishable from bare soil in both maps.
+    auto sample=w.climate;
+    sample.cells[0].ice=0; sample.cells[0].dry=0;
+    sample.cells[1].ice=densityIce*.001; sample.cells[1].dry=densityCO2*.006;
+    sample.cells[2].ice=densityIce*1000.; sample.cells[2].dry=densityCO2*3.;
+    for(auto mode:{Chart::dry,Chart::water}) {
+        fields.update(sample,mode);
+        assert(fields.pixels[0].value==0 && fields.pixels[2].value==1);
+        assert(fields.pixels[1].value>.23 && fields.pixels[1].value<.26);
+    }
     checkLayer(w.climate.cells[cellCount/2]);
     double lowest=initial.meanPressure(),highest=lowest,maxRH=0;
     for(int season=0;season<4;++season) {

@@ -61,7 +61,7 @@ jobs:
           $panel = [Drawing.Bitmap]::new((Resolve-Path 'atmosphere.png').Path)
           try {
             if ($panel.Width -ne 760 -or $panel.Height -ne 634 -or
-                $panel.GetPixel(10,10) -eq $panel.GetPixel(590,578)) { throw 'Missing panel legend' }
+                $panel.GetPixel(10,10) -eq $panel.GetPixel(590,572)) { throw 'Missing panel legend' }
           } finally { $panel.Dispose() }
 
       - name: Upload visual checks

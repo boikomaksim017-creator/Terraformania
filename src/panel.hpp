@@ -46,7 +46,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
     text(736,50,3,grey,true,L"PgUp / PgDn   высота      ·      I   закрыть");
     rect(24,80,712,1,line);
     text(24,94,0,grey,false,L"Газ");
-    text(167,94,0,grey,true,L"Объём, %");
+    text(167,94,0,grey,true,L"Доля, %%");
     text(270,94,0,grey,true,L"Давл., Па");
     text(390,94,0,grey,true,L"Слой, кг/м²");
     for(int i=0;i<gasCount;++i) {
@@ -92,13 +92,40 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
     }
     rect(24,556,712,1,line);
     if(chart!=Chart::natural) {
-        text(24,572,0,ink,false,L"%ls",legends[int(chart)]);
-        for(int x=0;x<320;++x) {
-            Pixel v=legendColour(x/319.);
-            rect(416+x,574,1,12,RGB(v>>16,(v>>8)&255,v&255));
+        text(24,574,0,ink,false,L"%ls",legends[int(chart)]);
+        // Values in both ice maps are log(1 + thickness / reference).
+        static const wchar_t* labels[][5]={
+            {}, {L"−100", L"−85", L"−70", L"−55", L"−40"},
+            {L"200",L"400",L"600",L"800",L"1 000"},
+            {L"0",L"25",L"50",L"75",L"100"},
+            {L"0",L"0,1",L"0,2",L"0,3",L"0,4"},
+            {L"0",L"1 мм",L"10 см",L"10 м",L"1 км"},
+            {L"0",L"6 мм",L"5 см",L"40 см",L"3 м"}
+        };
+        static_assert(sizeof labels/sizeof *labels==int(Chart::dry)+1);
+        for(int x=0;x<=420;++x) {
+            Pixel v=legendColour(x/420.);
+            rect(290+x,568,1,9,RGB(v>>16,(v>>8)&255,v&255));
+        }
+        for(int i=0;i<5;++i) {
+            double at=i*.25;
+            if(chart==Chart::dry) {
+                const double mm[]={0.,6.,50.,400.,3000.};
+                at=log1p(mm[i])/log(3001.);
+            } else if(chart==Chart::water) {
+                const double mm[]={0.,1.,100.,10000.,1000000.};
+                at=log1p(mm[i]*100.)/log(100000001.);
+            }
+            int x=290+int(round(420.*at));
+            rect(x,577,1,4,grey);
+            SIZE size{};
+            auto label=labels[int(chart)][i];
+            SelectObject(dc,fonts[3]);
+            GetTextExtentPoint32W(dc,label,int(wcslen(label)),&size);
+            text(x-size.cx/2,582,3,ink,false,L"%ls",label);
         }
     } else text(24,572,0,grey,false,L"F4   воздух     F6   давление     F7   влажность     F8   грунт     F10   лёд H₂O     F11   лёд CO₂");
-    text(24,600,3,grey,false,L"Верхние слои рассчитаны по столбу газа. Площадь шапок учитывает от 1 кг/м² каждого льда.");
+    text(24,605,3,grey,false,L"Слои рассчитаны по столбу газа. В площадь шапок входят участки с ≥ 1 кг/м² льда H₂O или CO₂.");
     SelectObject(dc,oldFont);
     for(auto font:fonts) DeleteObject(font);
 }

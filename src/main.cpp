@@ -38,7 +38,7 @@ ULONGLONG updated=0;
 std::unique_ptr<mars::Climate> observed;
 uint64_t lastGeneration=0;
 HWND panel=nullptr;
-int layer=0;
+int selectedLayer=0;
 mars::Chart chart=mars::Chart::natural;
 
 mars::Vec centerPoint(double time) {
@@ -67,7 +67,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     HBITMAP imageBuffer=CreateCompatibleBitmap(dc,mars::panelWidth,mars::panelHeight);
     auto previousBitmap=SelectObject(buffer,imageBuffer);
     refreshFields();
-    mars::drawPanel(buffer,*observed,centerPoint(shownTime),layer,chart);
+    mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,chart);
     SetStretchBltMode(dc,HALFTONE);
     SetBrushOrgEx(dc,0,0,nullptr);
     StretchBlt(dc,0,0,client.right,client.bottom,buffer,0,0,mars::panelWidth,mars::panelHeight,SRCCOPY);
@@ -121,7 +121,7 @@ void caption(HWND w) {
     } else swprintf_s(text,L"%ls  %ls   |   %ls   |   I · атмосфера   F1 · помощь",title,status,geo);
     if(panel && IsWindowVisible(panel)) {
         wchar_t label[56]{};
-        swprintf_s(label,L"   |   Слой %d",layer+1);
+        swprintf_s(label,L"   |   Слой %d",selectedLayer+1);
         wcscat_s(text,label);
     }
     SetWindowTextW(w,text);
@@ -382,7 +382,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 if(key=='I') openPanel(w);
                 else {
                     if(!panel || !IsWindowVisible(panel)) openPanel(w);
-                    layer=(layer+(key==VK_PRIOR?1:7))%8;
+                    selectedLayer=(selectedLayer+(key==VK_PRIOR?1:7))%8;
                     if(panel) InvalidateRect(panel,nullptr,FALSE);
                 }
                 caption(w);

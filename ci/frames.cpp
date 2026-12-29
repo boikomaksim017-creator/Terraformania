@@ -61,9 +61,9 @@ int main() {
         else if(scene.time==seasonTime(270*deg)) fields.update(winter,scene.chart);
         else if(scene.time==daily.seconds()) fields.update(daily.climate,scene.chart);
         else {
-            auto step=initial;
-            step.integrate(uint64_t(scene.time/6.));
-            fields.update(step.climate,scene.chart);
+            auto snapshot=initial;
+            snapshot.integrate(uint64_t(scene.time/6.));
+            fields.update(snapshot.climate,scene.chart);
         }
         if(scene.span==0.) {
             Orbit orbit;
