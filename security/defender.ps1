@@ -25,49 +25,79 @@ if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and (Get-MpPreference).DisableA
 if ((Get-MpPreference).DisableArchiveScanning) { throw 'Archive scanning is disabled' }
 Write-Result "### Defender $($status.AMEngineVersion) / $($status.AntivirusSignatureVersion) · $Stage"
 
-$platform = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-$scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' }
-           else { "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+$scanner = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -File -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+if (!$scanner) { $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
 if (!(Test-Path -LiteralPath $scanner -PathType Leaf)) { throw 'Missing MpCmdRun' }
+if ((Get-AuthenticodeSignature -LiteralPath $scanner).Status -ne 'Valid') {
+    throw 'Invalid Defender executable signature'
+}
 
-function Invoke-MarsScan([string]$path) {
+function Invoke-MarsScan([string]$path, [switch]$Internet) {
     $full = (Resolve-Path -LiteralPath $path).Path
-    $files = if (Test-Path -LiteralPath $full -PathType Leaf) {
-        @(Get-Item -LiteralPath $full)
-    } else {
-        @(Get-ChildItem -LiteralPath $full -Recurse -File -Force)
-    }
+    $single = Test-Path -LiteralPath $full -PathType Leaf
+    $files = @(if ($single) { Get-Item -LiteralPath $full }
+               else { Get-ChildItem -LiteralPath $full -File -Force -Recurse })
     if (!$files.Count) { throw "No files at $path" }
-    $before = @($files | Get-FileHash -Algorithm SHA256)
-    if ($before.Count -ne $files.Count) { throw "Incomplete inventory at $path" }
-    foreach ($item in $before) {
-        # Microsoft documents 1 for a file covered by scanning, 0 for an exclusion.
-        $check = & $scanner -CheckExclusion -Path $item.Path 2>&1
-        if ($LASTEXITCODE -ne 1 -or "$check" -notmatch 'is not excluded') {
-            throw "Cannot confirm Defender coverage for $($item.Path) ($check)"
+    $label = if ($Internet) { "$path (Internet zone)" } else { $path }
+    # The hosted runner's checkout can be excluded. Scan only byte-identical
+    # copies in a new, checked directory. Never change Defender exclusions.
+    $root = Join-Path $env:USERPROFILE ("MarsScan-" + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $root | Out-Null
+    $copies = @()
+    try {
+        foreach ($file in $files) {
+            $name = if ($single) { $file.Name } else { [IO.Path]::GetRelativePath($full, $file.FullName) }
+            $target = Join-Path $root $name
+            [IO.Directory]::CreateDirectory((Split-Path $target)) | Out-Null
+            $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
+            Copy-Item -LiteralPath $file.FullName -Destination $target
+            if ($Internet) {
+                # Additional positive provenance marker on a disposable ZIP copy only.
+                $url = "https://github.com/$env:GITHUB_REPOSITORY/raw/$env:GITHUB_SHA/$path"
+                Set-Content -LiteralPath $target -Stream Zone.Identifier -Encoding ascii -Value @(
+                    '[ZoneTransfer]', 'ZoneId=3', "HostUrl=$url"
+                )
+                if ((Get-Content -LiteralPath $target -Stream Zone.Identifier) -notcontains 'ZoneId=3') {
+                    throw 'Internet zone marker missing'
+                }
+            }
+            if ((Get-FileHash -LiteralPath $target).Hash -ne $hash) { throw "Copy mismatch $name" }
+            $copies += [pscustomobject]@{ Source=$file.FullName; Copy=$target; Hash=$hash }
+            # Microsoft documents 1 for a file covered by scanning, 0 for an exclusion.
+            $check = & $scanner -CheckExclusion -Path $target 2>&1
+            if ($LASTEXITCODE -ne 1 -or "$check" -notmatch 'is not excluded') {
+                throw "Cannot confirm Defender coverage for $name ($check)"
+            }
+        }
+        $scanPath = if ($single) { $copies[0].Copy } else { $root }
+        & $scanner -Scan -ScanType 3 -File $scanPath
+        if ($LASTEXITCODE -ne 0) { throw "Defender exit $LASTEXITCODE at $label" }
+        foreach ($item in $copies) {
+            foreach ($checked in $item.Source,$item.Copy) {
+                if ((Get-FileHash -LiteralPath $checked).Hash -ne $item.Hash) {
+                    throw "Changed during scan $checked"
+                }
+            }
+        }
+    } finally {
+        # Defender can remediate a threat even when the command returns zero.
+        try {
+            $hits = @(Get-MpThreatDetection | Where-Object {
+                ($_.Resources -join ' ') -match [regex]::Escape($root)
+            })
+            if ($hits.Count) {
+                foreach ($hit in $hits) {
+                    $name = (Get-MpThreat -ThreatID $hit.ThreatID).ThreatName
+                    Write-Result "- DETECTED $label · $name ($($hit.ThreatID))"
+                }
+                throw "Defender detected a threat at $label"
+            }
+        } finally {
+            Remove-Item -LiteralPath $root -Recurse -Force
         }
     }
-    & $scanner -Scan -ScanType 3 -File $full
-    $scanCode = $LASTEXITCODE
-    # A successful exit alone is insufficient if Defender already remediated the file.
-    $hits = @(Get-MpThreatDetection | Where-Object {
-        ($_.Resources -join ' ') -match [regex]::Escape($full)
-    })
-    if ($hits.Count) {
-        foreach ($hit in $hits) {
-            $name = (Get-MpThreat -ThreatID $hit.ThreatID).ThreatName
-            Write-Result "- DETECTED $path · $name ($($hit.ThreatID))"
-        }
-        throw "Defender detected a threat at $path"
-    }
-    if ($scanCode -ne 0) { throw "Defender exit $scanCode at $path" }
-    foreach ($item in $before) {
-        if ((Get-FileHash -LiteralPath $item.Path).Hash -ne $item.Hash) {
-            throw "Changed during scan $($item.Path)"
-        }
-    }
-    Write-Result "- OK $path ($($files.Count) files, coverage checked)"
+    Write-Result "- OK $label ($($files.Count) files, coverage checked)"
 }
 
 if ($Stage -eq 'History') {
@@ -78,6 +108,8 @@ if ($Stage -eq 'History') {
             try { Invoke-MarsScan $path }
             catch { Write-Result "- FAILED $path · $_"; ++$failed }
         }
+        try { Invoke-MarsScan "dist/Mars-Win64-v$v.zip" -Internet }
+        catch { Write-Result "- FAILED v$v Internet zone · $_"; ++$failed }
     }
     if ($failed) { throw "$failed historical checks failed" }
 } elseif ($Stage -eq 'Build') {
