@@ -115,13 +115,18 @@ struct Ground {
         const auto& [cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut]=stone;
         const int first=int(fmax(0.,floor(cx-size*.5)));
         const int last=int(fmin(view.w,ceil(cx+size*.5)));
+        // MOLA is the top of the section. Anchor the whole stone to the
+        // mineral bed at its centre, without deforming individual facets.
+        const int anchor=int(clamp(cx,0.,view.w-1.));
+        const double bed=cy+(light ? light[anchor].thickness() : 0.);
+        if(bed-size>=view.h) return;
         const Pixel lit=mix(0x925c45,0xf2a566,tone);
         const Pixel face=mix(0x51332e,0xb35e39,tone);
         const Pixel dark=mix(0x302023,0x793724,tone);
         const Pixel side=mix(lit,face,.54);
         for(int i=first;i<last;++i) {
             double dx=i+.5-cx, u=saturate(dx/size+.5);
-            double line=cy+slope*dx;
+            double line=bed+slope*dx;
             // Randomised angular shoulders, a chipped top and a buried underside.
             double rise=u<chip ? ledge*u/chip :
                         u<peak ? ledge+(1.-ledge)*(u-chip)/(peak-chip) :
@@ -140,9 +145,18 @@ struct Ground {
                         v<0 ? lit : v<cut*(u-peak) ? side : face;
                 const double coverage=saturate(fmin(j+1.,bottom)-fmax(double(j),roof));
                 p=mix(p,dark,.72*smooth((y-line)/(.45*height)));
-                if(light) p=exposure(p,light[i],0);
+                if(light) {
+                    // The cut face is solid rock. Only tint its upper contact
+                    // with ice, over at most 2 mm in the section.
+                    const double top=view.edge[i].top, cap=light[i].thickness();
+                    if(cap>0 && roof>=top && roof<top+cap) {
+                        const double rim=fmin(.002*scale,top+cap-roof);
+                        p=mix(p,0xc3c6c3,.58*saturate(fmin(j+1.,roof+rim)-fmax(double(j),roof)));
+                    }
+                    p=exposure(p,light[i],0);
+                }
                 Pixel& dest=view.pixels[size_t(j)*view.w+i];
-                dest=mix(dest,p,opacity*coverage*(light ? 1.-light[i].burial : 1.));
+                dest=mix(dest,p,opacity*coverage);
             }
         }
     }

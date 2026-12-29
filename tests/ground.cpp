@@ -1,10 +1,64 @@
 #include "../src/ground.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 
 using namespace mars;
 
+void checkIceMargin() {
+    // The reported site straddles the boundary of the 66–69 and 69–72 N rows.
+    const double lon=168.18*deg,lat=69*deg;
+    for(int i=0;i<cellCount;++i)
+        fields.depth[i]=i/gridW<7 ? Deposit{.01f,.045f} : Deposit{};
+    const auto middle=fields.section(radial(lon,lat));
+    assert(fabs(middle.water-.005)<1.e-6 && fabs(middle.dry-.0225)<1.e-6);
+    assert(fields.section(radial(lon,lat-1.1/radius)).dry==0);
+    assert(fields.section(radial(lon,lat+1.1/radius)).dry==.045f);
+    assert(fields.depth[cellIndex(lon,lat+1./radius)].water==.01f);
+    fields.depth[cellIndex(tau-.01,deg)]={.08f,0.f};
+    assert(fabs(fields.section(radial(0.,deg)).water-.04)<1.e-6);
+
+    // At 500 px/m the mineral bed lies 30 pixels below a 6 cm deposit.
+    // A tall rock protrudes, a pebble stays embedded and a buried fragment
+    // remains visible below the layer. None may vanish at the old 5 cm cutoff.
+    Surface s;
+    assert(s.resize(200,500));
+    Camera c;
+    c.span=1.;
+    Ground terrain(s,c);
+    for(int x=0;x<s.w;++x) s.edge[x]={200.,501.};
+    constexpr Pixel background=0xabcdef;
+    auto render=[&](Deposit d) {
+        std::fill_n(s.pixels,s.w*s.h,background);
+        std::fill(fields.depth.begin(),fields.depth.end(),d);
+        std::vector<Light> columns;
+        lighting(s,c,Sun(),columns);
+        auto stone=[&](double x,double y,double size) {
+            terrain.raster({x,y,size,.5*size,0,.5,.75,.7,.25,1,.4,.1,.5,.3,.2,.2},columns.data());
+        };
+        stone(75.5,200.,140.);
+        stone(170.5,200.,40.);
+        stone(75.5,285.,40.);
+        return std::vector<Pixel>(s.pixels,s.pixels+s.w*s.h);
+    };
+    const auto bare=render({});
+    for(Deposit d:{Deposit{.06f,0},Deposit{0,.06f},Deposit{.02f,.04f}}) {
+        const auto covered=render(d);
+        assert(covered[160*s.w+75]==background);
+        assert(covered[183*s.w+75]==bare[153*s.w+75]);
+        assert(covered[183*s.w+75]!=background);
+        assert(covered[215*s.w+75]==bare[185*s.w+75]);
+        assert(covered[195*s.w+170]==background);
+        assert(covered[225*s.w+170]!=background);
+        assert(covered[315*s.w+75]!=background);
+    }
+    const auto deep=render({700.f,1.f});
+    for(Pixel p:deep) assert(p==background);
+    assert(render({})==bare);
+}
+
 int main() {
+    checkIceMargin();
     Surface a,b;
     constexpr int w=960,h=540;
     const bool ready=a.resize(w,h) && b.resize(w,h);

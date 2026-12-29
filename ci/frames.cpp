@@ -51,7 +51,8 @@ int main() {
         {L"night.png",960,480,camera.span,ScaleMode::grid,.5*solSeconds,0},
         {L"rocks.png",1280,720,10,ScaleMode::ruler,0,0},
         {L"closeup.png",1100,640,Camera::minSpan,ScaleMode::grid,0,0},
-        {L"ice.png",1100,640,2400.,ScaleMode::grid,seasonTime(90*deg),90}
+        {L"ice.png",1100,640,2400.,ScaleMode::grid,seasonTime(90*deg),90},
+        {L"ice-margin.png",1712,896,2.49,ScaleMode::ruler,.16*solSeconds,69}
     };
     int result=0;
     for(const auto& scene:scenes) {
@@ -73,6 +74,14 @@ int main() {
             if(!gpu.globe(scene.width,scene.height,orbit,scene.time)) return 11;
         } else {
             if(scene.lat==90.) { atlas.select(0.); camera.x=length*.25; }
+            if(scene.lat==69.) {
+                // Reproduce the reported margin independently of season drift.
+                atlas.select(168.18*deg);
+                camera.x=69.*deg*radius+.28;
+                camera.shift=-.10;
+                for(int i=0;i<cellCount;++i)
+                    fields.depth[i]=i/gridW<7 ? Deposit{.01f,.045f} : Deposit{};
+            }
             camera.span=scene.span;
             drawLandscape(reference,camera,nullptr,1.1,&sun);
             drawScale(reference,camera,scene.mode);
@@ -106,7 +115,7 @@ int main() {
         if(frame.Save(scene.name,&png,nullptr)!=Gdiplus::Ok) { result=3; break; }
         std::printf("%ls %dx%d\n",scene.name,view.w,view.h);
     }
-    if(!result && (!gpu.cache.misses || gpu.builds!=4)) result=8;
+    if(!result && (!gpu.cache.misses || gpu.builds!=5)) result=8;
     {
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         {

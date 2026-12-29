@@ -72,6 +72,29 @@ struct ClimateMap {
         }
         ++revision;
     }
+    // At ground scale, feather the cell boundary over one metre on each
+    // side. This is a display footprint, not transport between reservoirs.
+    // Use world distances so the margin does not follow the camera or zoom.
+    Deposit section(Vec p) const {
+        const double lon=p.longitude(),lat=p.latitude();
+        const int index=cellIndex(lon,lat);
+        const int x=index%gridW,y=index/gridW;
+        const double dx=lon*gridW/tau-x-.5,dy=(.25-lat/tau)*gridW-y-.5;
+        constexpr double cellWidth=length/gridW;
+        const double northSouth=(.5-fabs(dy))*cellWidth;
+        const double eastWest=(.5-fabs(dx))*cellWidth*cos(lat);
+        if(northSouth>=1. && eastWest>=1.) return depth[index];
+        const int otherX=(x+(dx<0 ? gridW-1 : 1))%gridW;
+        const int otherY=int(clamp(y+(dy<0 ? -1 : 1),0,gridH-1));
+        auto blendDepth=[](Deposit a,Deposit b,double distance) {
+            const float t=float(smooth(.5-.5*distance));
+            return Deposit{a.water+(b.water-a.water)*t,a.dry+(b.dry-a.dry)*t};
+        };
+        auto row=[&](int j) {
+            return blendDepth(depth[j*gridW+x],depth[j*gridW+otherX],eastWest);
+        };
+        return blendDepth(row(y),row(otherY),northSouth);
+    }
     Reading sample(Vec p) const {
         double x=p.longitude()*gridW/tau-.5, y=(.25-p.latitude()/tau)*gridW-.5;
         int i=int(floor(x)),j=int(floor(y));

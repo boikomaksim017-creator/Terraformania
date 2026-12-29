@@ -251,7 +251,7 @@ public:
         if(!lightBuffer.upload(*this,lights)) return false;
         bind(w,h);
         ID3D11ShaderResourceView* input[]={edgeBuffer.resource.Get(),stoneBuffer.resource.Get(),markBuffer.resource.Get(),lightBuffer.resource.Get()};
-        ctx->VSSetShaderResources(0,3,input);
+        ctx->VSSetShaderResources(0,4,input);
         ctx->PSSetShaderResources(0,4,input);
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);
         draw(0,1);

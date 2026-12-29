@@ -17,18 +17,26 @@ struct Rect { float4 bounds, colour; };
 StructuredBuffer<float2> edges : register(t0);
 StructuredBuffer<Rock> rocks : register(t1);
 StructuredBuffer<Rect> marks : register(t2);
-struct Lighting { float4 gain, deposit; };
+struct Lighting { float4 gain; float2 deposit; };
 StructuredBuffer<Lighting> sunlight : register(t3);
 Texture2D<float4> atlas : register(t4);
 Texture2D<float4> climate : register(t5);
 SamplerState linearMap : register(s0);
-struct Vertex { float4 pos : SV_POSITION; nointerpolation uint id : TEXCOORD0; };
+struct Vertex {
+    float4 pos : SV_POSITION;
+    nointerpolation uint id : TEXCOORD0;
+    nointerpolation float bedShift : TEXCOORD1;
+};
 
 Vertex vsMain(uint corner : SV_VertexID, uint id : SV_InstanceID) {
     float2 uv=float2(corner & 1,corner >> 1);
     float2 xy=uv*screen;
+    float bedShift=0.;
     if(layer==1) {
         float4 r=rocks[id].shape;
+        float2 ice=sunlight[clamp(int(r.x),0,int(screen.x)-1)].deposit;
+        bedShift=ice.x+ice.y;
+        r.y+=bedShift;
         float2 halfExtent=r.z*float2(.5,1.1);
         xy=lerp(floor(r.xy-halfExtent),ceil(r.xy+halfExtent),uv);
     } else if(layer==2) {
@@ -38,6 +46,7 @@ Vertex vsMain(uint corner : SV_VertexID, uint id : SV_InstanceID) {
     Vertex v;
     v.pos=float4(xy/screen*float2(2,-2)+float2(-1,1),0,1);
     v.id=id;
+    v.bedShift=bedShift;
     return v;
 }
 
@@ -77,7 +86,7 @@ float3 landscape(float2 p) {
     return soil;
 }
 
-float4 stone(float2 p,Rock rock) {
+float4 stone(float2 p,Rock rock,float top,float cap) {
     float dx=p.x-rock.shape.x, width=rock.shape.z, h=rock.shape.w;
     float u=saturate(dx/width+.5);
     float baseline=rock.shape.y+rock.profile.x*dx;
@@ -100,6 +109,10 @@ float4 stone(float2 p,Rock rock) {
         u<chip+.36*v ? side : v<0 ? lit : v<cut*(u-peak) ? side : face;
     colour=lerp(colour,dark,.72*curve((p.y-baseline)/(.45*h)));
     float coverage=saturate(min(p.y+.5,bottom)-max(p.y-.5,roof));
+    if(cap>0. && roof>=top && roof<top+cap) {
+        float rim=min(.002*scale,top+cap-roof);
+        colour=lerp(colour,rgb(0xc3c6c3),.58*saturate(min(p.y+.5,roof+rim)-max(p.y-.5,roof)));
+    }
     return float4(colour,coverage*opacity);
 }
 float3 globe(float2 p) {
@@ -149,15 +162,15 @@ float4 psMain(Vertex v) : SV_TARGET {
     if(layer==3) return float4(globe(v.pos.xy),1.);
     if(layer==2) return marks[v.id].colour;
     int x=int(v.pos.x);
-    if(layer==1) {
-        float4 c=stone(v.pos.xy,rocks[v.id]);
-        return float4(expose(c.rgb,sunlight[x].gain,0),c.a*(1.-sunlight[x].deposit.z));
-    }
     float2 edge=edges[x];
-    float depth=v.pos.y>=edge.y ? -1. : (v.pos.y-edge.x)/clamp(scale*.025,1.8,10.);
-    float2 cap=sunlight[x].deposit.xy;
+    float2 cap=sunlight[x].deposit;
+    if(layer==1) {
+        float4 c=stone(v.pos.xy-float2(0.,v.bedShift),rocks[v.id],edge.x-v.bedShift,cap.x+cap.y);
+        return float4(expose(c.rgb,sunlight[x].gain,0),c.a);
+    }
     float d=floor(v.pos.y)-edge.x;
     float amount=saturate(min(1.,cap.x+cap.y-d)-max(0.,-d));
+    float depth=v.pos.y>=edge.y ? -1. : (v.pos.y-edge.x)/clamp(scale*.025,1.8,10.);
     float dry=saturate(min(1.,cap.y-d)-max(0.,-d));
     float3 ice=lerp(rgb(0x9ca6a8),rgb(0xe2ddd1),dry/max(.001,amount));
     float3 soil=lerp(landscape(v.pos.xy),ice,v.pos.y<edge.y ? amount : 0.);

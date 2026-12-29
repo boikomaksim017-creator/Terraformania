@@ -5,7 +5,8 @@
 namespace mars {
 struct Light {
     float surface,soil,sky,twilight;
-    float water,dry,burial,pad;
+    float water,dry; // pixels from the top of the deposit to the mineral bed
+    float thickness() const { return water+dry; }
 };
 
 // Project the 3D solar vector onto the vertical plane of the section.
@@ -38,10 +39,9 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
         double air=.045+power*(.52*sky+.55*sqrt(fmax(0.,altitude)));
         const double toward=saturate(.45+along*(x/double(view.w)-.5)*1.1);
         const auto pos=track.at(cam.x+a*radius);
-        const auto depth=fields.depth[cellIndex(pos.longitude(),pos.latitude())];
-        const float burial=float(saturate((depth.dry+depth.water)*20.));
+        const auto depth=fields.section(pos);
         out[x]={float(lit),float(soil),float(air),float(low*toward*toward*(1.-smooth(cam.span/100000.))),
-                float(scale*depth.water),float(scale*depth.dry),burial,0};
+                float(scale*depth.water),float(scale*depth.dry)};
     }
 }
 inline Pixel exposure(Pixel c,const Light& s,float depth) {
