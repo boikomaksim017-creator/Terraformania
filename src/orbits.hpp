@@ -64,10 +64,10 @@ struct OrbitFont {
         for(int y=0;y<int(m.gmBlackBoxY);++y) {
             auto row=bytes.data()+y*pitch;
             for(int x=0;x<int(m.gmBlackBoxX);) {
-                int start=x;
+                int begin=x;
                 BYTE value=row[x++];
                 while(x<int(m.gmBlackBoxX) && row[x]==value) ++x;
-                if(value) glyph.runs.push_back({start+m.gmptGlyphOrigin.x,y-m.gmptGlyphOrigin.y,x-start,4u*value});
+                if(value) glyph.runs.push_back({begin+m.gmptGlyphOrigin.x,y-m.gmptGlyphOrigin.y,x-begin,4u*value});
             }
         }
         return glyph;
@@ -137,9 +137,9 @@ inline void orbitMarks(const Surface& view,const Orbit& orbit,const Sun& sun,Sca
     if(!orbit.target) {
         // Paint distant bodies before near ones, with exact occultation at
         // the limb. Subpixel coverage is proportional to projected area.
-        const int far=g.front.dot(sky.centre[0])<g.front.dot(sky.centre[1]) ? 0 : 1;
+        const int farther=g.front.dot(sky.centre[0])<g.front.dot(sky.centre[1]) ? 0 : 1;
         for(int index=0;index<2;++index) {
-            const int i=index^far;
+            const int i=index^farther;
             const auto& m=moons[i];
             const Projection p(g,sky.centre[i]);
             const double r=g.r*m.meanRadius/radius;
