@@ -1,5 +1,6 @@
 #pragma once
 #include "maps.hpp"
+#include "cave_panel.hpp"
 #include <cwchar>
 #include <cstdarg>
 
@@ -13,15 +14,7 @@ inline void depthLabel(wchar_t (&value)[32],int i) {
     else swprintf_s(value,L"%.3g м",d);
 }
 inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,double time=0.,
-                      int depth=-1,int cave=-1,int bed=-1) {
-    const auto c=bed>=0 ? climate.at(p) : climate.local(p,time);
-    const auto a=layerAt(c,layer);
-    const auto b=climate.budget();
-    const auto local=fields.section(p);
-    const double glacier=polarSample(fields.glacier,p);
-    const double initial=polarSample(atlas.polar,p);
-    const double elevation=atlas.elevation(p.longitude(),p.latitude());
-    const Mixture air(a.amount),total(b.gas);
+                      int depth=-1,int caveId=-1,int bed=-1,int room=-1) {
     constexpr COLORREF bg=RGB(19,24,28),line=RGB(53,61,64),ink=RGB(234,233,226),
                         grey=RGB(167,181,186),warm=RGB(237,173,124),cold=RGB(130,204,204);
     auto rect=[&](int x,int y,int w,int h,COLORREF colour) {
@@ -49,6 +42,20 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         SelectObject(dc,fonts[style]);
         TextOutW(dc,x,y,value,int(wcslen(value)));
     };
+    if(room>=0 && caveId>=0) {
+        cave::dashboard(climate,caveId,room,time,rect,text);
+        SelectObject(dc,oldFont);
+        for(auto font:fonts) DeleteObject(font);
+        return;
+    }
+    const auto c=bed>=0 ? climate.at(p) : climate.local(p,time);
+    const auto a=layerAt(c,layer);
+    const auto b=climate.budget();
+    const auto local=fields.section(p);
+    const double glacier=polarSample(fields.glacier,p);
+    const double initial=polarSample(atlas.polar,p);
+    const double elevation=atlas.elevation(p.longitude(),p.latitude());
+    const Mixture air(a.amount),total(b.gas);
     if(bed>=0) {
         const auto& g=c.strata;
         const auto& selected=g.bed[bed];
@@ -224,11 +231,11 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         text(24,703,0,grey,false,L"Поток из недр на глубине 500 м");
         text(736,703,1,ink,true,L"%.0f мВт/м²   к поверхности",soil::geothermal*1000.);
         rect(24,737,712,1,line);
-        if(cave>=0) {
-            const auto& chamber=caverns()[cave];
+        if(caveId>=0) {
+            const auto& chamber=caverns()[caveId];
             const auto& rock=climate.at(chamber.site).subsurface;
-            text(24,750,0,ink,false,L"Пещера №%d    ·    Ось на глубине %.1f м",cave+1,chamber.axisDepth());
-            text(736,750,1,cold,true,L"Стенки %+.2f °C",climate.caves[cave].wall-273.15);
+            text(24,750,0,ink,false,L"Пещера №%d    ·    Ось на глубине %.1f м",caveId+1,chamber.axisDepth());
+            text(736,750,1,cold,true,L"Стенки %+.2f °C",climate.caves[caveId].meanWall(cave::plans()[caveId])-273.15);
             text(24,778,3,grey,false,L"Профиль показывает массив рядом с полостью.");
             text(736,778,1,ink,true,L"Порода у оси %+.2f °C",soil::Contact(chamber.axisDepth()).temperature(rock)-273.15);
         } else {

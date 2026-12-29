@@ -42,15 +42,16 @@ struct Stone {
 struct CaveLight {
     float roof=0,bed=0,floorLight=0,rime=0;
     float opening=0,ambient=0,scale=0,wall=0;
+    float roofRime=0,wallRime=0;
     Pixel colour(float y) const {
         const float gap=bed-roof;
         const float d=(y-roof)/gap;
         const float lip=fmaxf(0.f,1.f-(bed-y)/scale);
         const float arch=fmaxf(0.f,1.f-(y-roof)/scale)*(1.f-opening);
         const float k=ambient+opening*wall*(1.f-d)*(1.f-d);
-        const Pixel stone=mix(0xb46a43,0xc3d3dc,rime);
+        const Pixel stone=mix(0xb46a43,0xc3d3dc,lip>arch ? rime : roofRime);
         const Pixel rim=mix(0x140f11,stone,lip*floorLight+arch*ambient);
-        return mix(rim,0xbc7751,k*(1.f-lip));
+        return mix(rim,mix(0xbc7751,0xc3d3dc,wallRime),k*(1.f-lip));
     }
 };
 inline CaveLight caveLight(VoidSpan v,double top,double scale,const Sun& sun,double power,double sky) {
@@ -59,12 +60,18 @@ inline CaveLight caveLight(VoidSpan v,double top,double scale,const Sun& sun,dou
     const double up=c.site.dot(sun.dir);
     const double ray=v.floor/fmax(.001,up);
     const double entry=hypot(v.north+ray*c.north.dot(sun.dir),v.east+ray*c.east.dot(sun.dir));
-    const double beam=smooth((c.mouth-entry)/(.04*c.mouth))*sqrt(fmax(0.,up))*power;
+    const double beam=c.sunlit(v,sun.dir) ? smooth((c.mouth-entry)/(.04*c.mouth))*sqrt(up)*power : 0.;
     const double diffuse=sky/(1.+(v.north*v.north+v.east*v.east)/(c.mouth*c.mouth));
-    const double frost=fields.caves[v.id].frost;
+    const int room=c.roomAt(v.north,v.east);
+    const auto& air=fields.caves[v.id].zone[room];
+    const auto& geometry=cave::plans()[v.id].room[room];
+    auto cover=[&](int side) {
+        return float(-expm1(-air.skin[side].ice/(.032*geometry.part[side].area)));
+    };
     return {float(top+v.roof*scale),float(top+v.floor*scale),float(.09+.26*diffuse+.64*beam),
-            float(-expm1(-frost/.032)),float(1.-smooth(v.roof/(.22*c.depth))),
-            float(.034+.17*diffuse),float(fmax(1.5,.018*c.depth*scale)),float(.48*sky)};
+            cover(cave::Floor),float(1.-smooth(v.roof/(.22*c.depth))),
+            float(.034+.17*diffuse),float(fmax(1.5,.018*c.depth*scale)),float(.48*sky),
+            cover(cave::Ceiling),cover(cave::Wall)};
 }
 struct Light {
     float surface,soil,sky,twilight;

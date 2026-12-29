@@ -21,7 +21,7 @@ struct Save {
 
 namespace storage {
 namespace fs=std::filesystem;
-constexpr uint32_t version=11;
+constexpr uint32_t version=12;
 constexpr uint32_t magic=0x5352414d; // MARS, little endian
 constexpr size_t legacyBytes=6*sizeof(uint32_t)+sizeof(uint64_t)+(count+3)*sizeof(double);
 constexpr size_t v2Bytes=legacyBytes+2*sizeof(uint32_t)+4*sizeof(double);
@@ -33,7 +33,21 @@ constexpr size_t v7Bytes=v6Bytes+3*cellCount*sizeof(double);
 constexpr size_t v8Bytes=v6Bytes+(2+layerCount*(gasCount+2))*cellCount*sizeof(double);
 constexpr size_t v9Bytes=v8Bytes+2*caveCount*sizeof(double);
 constexpr size_t v10Bytes=v9Bytes+(soil::n-1)*cellCount*sizeof(double);
-constexpr size_t bytes=v10Bytes+cellCount*((4+soil::beds*(soil::grains+3))*sizeof(double)+sizeof(uint32_t));
+constexpr size_t v11Bytes=v10Bytes+cellCount*((4+soil::beds*(soil::grains+3))*sizeof(double)+sizeof(uint32_t));
+constexpr size_t caveValues=2+1+10+cave::patches+cave::rooms*(gasCount+1+2*cave::faces);
+constexpr size_t bytes=v11Bytes+(caveValues-2)*caveCount*sizeof(double);
+template<class C,class IO> inline void interior(C& state,IO io) {
+    io(state.outside); io(state.outsideT); io(state.wind);
+    io(state.entry.net); io(state.entry.both);
+    for(auto& d:state.duct) { io(d.net); io(d.both); }
+    for(auto& d:state.leak) { io(d.net); io(d.both); }
+    for(auto& q:state.light) io(q);
+    for(auto& z:state.zone) {
+        for(auto& mass:z.air.gas) io(mass);
+        io(z.air.t);
+        for(auto& s:z.skin) { io(s.t); io(s.ice); }
+    }
+}
 template<class C,class IO> inline void geology(C& c,IO io) {
     auto& g=c.strata;
     io(g.calibration); io(g.stone); io(g.exposure); io(g.drive); io(g.work);
@@ -83,7 +97,7 @@ inline bool valid(const Save& s) {
          history.start<=history.impacts && history.impacts==Impact::countAt(s.world.ticks))) return false;
     if(s.world.climate.cells.size()!=cellCount || s.world.climate.sheet.h.size()!=iceSize) return false;
     if(s.world.climate.caves.size()!=caveCount) return false;
-    for(const auto& cave:s.world.climate.caves) if(!cave.valid()) return false;
+    for(int id=0;id<caveCount;++id) if(!s.world.climate.caves[id].valid(cave::plans()[id])) return false;
     for(double h:s.world.climate.sheet.h) if(!(h>=0 && h<12000.)) return false;
     for(const auto& c:s.world.climate.cells) if(!c.valid()) return false;
     return true;
@@ -110,19 +124,19 @@ inline bool write(const fs::path& path,const Save& s) {
     put(s.world.climate.history.escaped);
     put(s.world.climate.history.start);
     for(const auto& c:s.world.climate.cells) profile(c,put);
-    for(const auto& cave:s.world.climate.caves) { put(cave.wall); put(cave.frost); }
+    for(const auto& state:s.world.climate.caves) interior(state,put);
     for(const auto& c:s.world.climate.cells) depths(c,put);
     for(const auto& c:s.world.climate.cells) geology(c,put);
     if(data.size()!=bytes-4) return false;
     put(uint32_t(0));
     const auto hash=checksum(data);
     memcpy(data.data()+bytes-4,&hash,4);
-    // Retain a v0.5–v0.13 file once, before the first format upgrade.
+    // Retain a v0.5–v0.14 file once, before the first format upgrade.
     std::error_code err;
     const auto old=fs::file_size(path,err);
-    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes || old==v4Bytes || old==v5Bytes || old==v6Bytes || old==v7Bytes || old==v8Bytes || old==v9Bytes || old==v10Bytes)) {
+    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes || old==v4Bytes || old==v5Bytes || old==v6Bytes || old==v7Bytes || old==v8Bytes || old==v9Bytes || old==v10Bytes || old==v11Bytes)) {
         auto backup=path;
-        backup+=(old==v10Bytes ? ".pre-0.14" : old==v9Bytes ? ".pre-0.13" : old==v8Bytes ? ".pre-0.12" : old==v7Bytes ? ".pre-0.11" : old==v6Bytes ? ".pre-0.10" : old==v5Bytes ? ".pre-0.9" : old==v4Bytes ? ".pre-0.8.1" : old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
+        backup+=(old==v11Bytes ? ".pre-0.15" : old==v10Bytes ? ".pre-0.14" : old==v9Bytes ? ".pre-0.13" : old==v8Bytes ? ".pre-0.12" : old==v7Bytes ? ".pre-0.11" : old==v6Bytes ? ".pre-0.10" : old==v5Bytes ? ".pre-0.9" : old==v4Bytes ? ".pre-0.8.1" : old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
         fs::copy_file(path,backup,fs::copy_options::skip_existing,err);
         if(err) return false;
     }
@@ -152,7 +166,7 @@ inline bool write(const fs::path& path,const Save& s) {
 inline bool read(const fs::path& path,Save& dest) {
     std::ifstream in(path,std::ios::binary|std::ios::ate);
     const auto size=std::streamoff(in.tellg());
-    if(size!=std::streamoff(bytes) && size!=std::streamoff(v10Bytes) && size!=std::streamoff(v9Bytes) && size!=std::streamoff(v8Bytes) && size!=std::streamoff(v7Bytes) && size!=std::streamoff(v6Bytes) && size!=std::streamoff(v5Bytes) && size!=std::streamoff(v4Bytes) && size!=std::streamoff(v3Bytes) &&
+    if(size!=std::streamoff(bytes) && size!=std::streamoff(v11Bytes) && size!=std::streamoff(v10Bytes) && size!=std::streamoff(v9Bytes) && size!=std::streamoff(v8Bytes) && size!=std::streamoff(v7Bytes) && size!=std::streamoff(v6Bytes) && size!=std::streamoff(v5Bytes) && size!=std::streamoff(v4Bytes) && size!=std::streamoff(v3Bytes) &&
         size!=std::streamoff(legacyBytes) && size!=std::streamoff(v2Bytes)) return false;
     std::vector<char> data(static_cast<size_t>(size));
     in.seekg(0);
@@ -167,7 +181,7 @@ inline bool read(const fs::path& path,Save& dest) {
     };
     uint32_t tag,format,n,mode,paused;
     get(tag); get(format); get(n); get(mode); get(paused);
-    if(tag!=magic || !((format==version && data.size()==bytes) || (format==10 && data.size()==v10Bytes) || (format==9 && data.size()==v9Bytes) || (format==8 && data.size()==v8Bytes) || (format==7 && data.size()==v7Bytes) || (format==6 && data.size()==v6Bytes) || (format==5 && data.size()==v5Bytes) || (format==4 && data.size()==v4Bytes) ||
+    if(tag!=magic || !((format==version && data.size()==bytes) || (format==11 && data.size()==v11Bytes) || (format==10 && data.size()==v10Bytes) || (format==9 && data.size()==v9Bytes) || (format==8 && data.size()==v8Bytes) || (format==7 && data.size()==v7Bytes) || (format==6 && data.size()==v6Bytes) || (format==5 && data.size()==v5Bytes) || (format==4 && data.size()==v4Bytes) ||
         (format==3 && data.size()==v3Bytes) ||
         (format==1 && data.size()==legacyBytes) || (format==2 && data.size()==v2Bytes)) || n!=count || mode>2 || paused>1) return false;
     Save s;
@@ -267,8 +281,15 @@ inline bool read(const fs::path& path,Save& dest) {
         if(!c.validBase()) return false;
         c.stratify();
     }
-    if(format>=9) {
-        for(auto& cave:s.world.climate.caves) { get(cave.wall); get(cave.frost); }
+    std::vector<std::array<double,2>> oldCaves;
+    if(format>=12) {
+        for(auto& state:s.world.climate.caves) interior(state,get);
+    } else if(format>=9) {
+        oldCaves.resize(caveCount);
+        for(auto& pair:oldCaves) {
+            get(pair[0]); get(pair[1]);
+            if(!(pair[0]>=70. && pair[0]<500. && pair[1]>=0. && pair[1]<1.e7)) return false;
+        }
     }
     if(format>=10) {
         for(auto& c:s.world.climate.cells) depths(c,get);
@@ -278,7 +299,6 @@ inline bool read(const fs::path& path,Save& dest) {
             if(!c.validBase()) return false;
             c.medium(grid()[i].inertia).seed(c.subsurface,c.core,c.subsurface.at(soil::tenCm));
         }
-        if(format<9) s.world.climate.initCaves();
     }
     if(format>=11) {
         for(auto& c:s.world.climate.cells) geology(c,get);
@@ -286,6 +306,12 @@ inline bool read(const fs::path& path,Save& dest) {
         // A pre-geology save has no buried inventory. Bootstrap once,
         // keeping all stored thermal nodes and surface reservoirs intact.
         for(auto& c:s.world.climate.cells) c.strata.stone=c.ground;
+    }
+    if(format>=3 && format<12) {
+        // Old cave frost is conserved in kg despite the new wall areas.
+        // Debit the atmosphere for the newly resolved interior gas once.
+        for(const auto& c:s.world.climate.cells) if(!c.valid()) return false;
+        s.world.climate.initCaves(oldCaves);
     }
     if(off!=data.size()-4 || !valid(s)) return false;
     dest=s;

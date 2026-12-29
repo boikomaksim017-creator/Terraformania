@@ -23,6 +23,11 @@ struct Cavern {
         return fmax(2.25*depth,1.39*halfWidth);
     }
 
+    // Signed coordinate along the tube. Each side narrows between the
+    // skylight and a gallery. The two necks need not have the same span.
+    double neck(int side) const { return mouth/major+.16+.046*sin(phase+side*2.); }
+    int room(double a) const { return a<-neck(0) ? 0 : a>neck(1) ? 2 : 1; }
+    int roomAt(double n,double e) const { return room((n*cos(azimuth)+e*sin(azimuth))/major); }
     VoidSpan section(int id,double n,double e) const {
         const double a=(n*cos(azimuth)+e*sin(azimuth))/major;
         const double b=(e*cos(azimuth)-n*sin(azimuth))/minor;
@@ -34,9 +39,30 @@ struct Cavern {
         const double arch=sqrt(1.-u);
         const double waviness=.055*sin(13.*a+9.*b+phase)+.03*sin(31.*a-16.*b)
                               +.018*sin(75.*a+23.*b)+.009*sin(157.*a-91.*b);
-        const double roof=depth*(.66-arch*(.39+waviness))*smooth((r-1.)/(.16+.065*sin(phase)));
-        const double floor=depth*(.66+arch*(.37-.52*waviness-.15*smooth(1.-r)));
+        const int side=a>0. ? 1 : 0;
+        const double throat=smooth(1.-fabs(fabs(a)-neck(side))/.115);
+        const double narrowing=throat*(.61+.23*cos(phase+side*2.));
+        const double roof=depth*(.66-arch*(.39+waviness)*(1.-narrowing))*smooth((r-1.)/(.16+.065*sin(phase)));
+        const double floor=depth*(.66+arch*(.37-.52*waviness-.15*smooth(1.-r))*(1.-narrowing));
         return {id,roof,floor,n,e};
+    }
+    VoidSpan sectionAB(double a,double b) const {
+        return section(0,major*a*cos(azimuth)-minor*b*sin(azimuth),
+                         major*a*sin(azimuth)+minor*b*cos(azimuth));
+    }
+    // Trace backwards from the actual floor point. A ray reaching the
+    // mouth can still run into a ridge of talus or the arched passage.
+    bool sunlit(const VoidSpan& v,Vec dir) const {
+        const double up=site.dot(dir);
+        if(up<=0.) return false;
+        const double dn=v.floor*north.dot(dir)/up,de=v.floor*east.dot(dir)/up;
+        if(hypot(v.north+dn,v.east+de)>mouth) return false;
+        const int steps=8+int(16.*hypot(dn,de)/mouth);
+        for(int i=1;i<steps;++i) {
+            const double t=double(i)/steps;
+            if(!section(0,v.north+t*dn,v.east+t*de).contains(v.floor*(1.-t))) return false;
+        }
+        return true;
     }
 };
 

@@ -1,4 +1,5 @@
 #include "../src/save.hpp"
+#include "caves.hpp"
 #include "../src/ground.hpp"
 #include <cassert>
 #include <cstdio>
@@ -7,56 +8,12 @@
 
 using namespace mars;
 namespace fs=std::filesystem;
-static void checkCaveExchange(World& w) {
-    const auto& cave=caverns().front();
-    auto column=w.climate.at(cave.site);
-    auto& lower=column.layers.front();
-    lower.temperature=232.;
-    const soil::Contact contact(cave.axisDepth());
-    column.subsurface.t.fill(220.);
-    column.collectAir();
-    CaveState state{161.,0.};
-    const double area=50.*cave.walls();
-    auto balance=[&](double flux) {
-        const auto air=lower;
-        const auto rock=column.subsurface;
-        const double initial=column.strata.water();
-        const auto m=column.medium(207.);
-        const auto before=column;
-        const auto old=state;
-        state.exchange(cave,column,area,flux,3600.,m);
-        const double mass=state.frost-old.frost;
-        assert(fabs(mass+(lower.gas[Vapour]-air.gas[Vapour]+(column.strata.water()-initial))*50.)<1.e-9);
-        double stored=0.;
-        for(int i=1;i<=soil::n;++i) {
-            const double change=column.subsurface.at(i)-rock.at(i);
-            if(i!=contact.a && i!=contact.a+1 && soil::bedAt(i)!=soil::layer(cave.axisDepth())) assert(change==0.);
-            stored+=m.heat[i]*change;
-        }
-        const int j=soil::layer(cave.axisDepth());
-        stored+=soil::waterCp*column.meanBed(j)*(column.strata.bed[j].vapour-before.strata.bed[j].vapour);
-        const double heat=CaveState::capacity*(state.wall-old.wall)-mass*latentH2O+
-            soil::waterCp*(state.frost*state.wall-old.frost*old.wall)+50.*(stored+lower.heat()-air.heat());
-        assert(fabs(heat-3600.*flux*cave.aperture()/cave.walls())<2.e-4);
-        assert(state.valid() && lower.gas[Vapour]>=0.);
-        column.collectAir();
-    };
-    balance(0.);
-    assert(state.frost>0. && state.wall>161. && lower.temperature<232. && contact.temperature(column.subsurface)<220.);
-    state.wall=260.;
-    balance(80.);
-    assert(state.frost==0.);
-    auto budget=w.climate.budget();
-    w.climate.caves[0].frost=1.;
-    assert(fabs((w.climate.budget().water()-budget.water())-cave.walls())<2000.);
-    w.climate.caves[0].frost=0.;
-}
 int main() {
     // Match separate runs, pauses and continuation from a saved simulation.
     assert(atlas.load());
     Save original;
     checkCaveExchange(original.world);
-    const auto initial=original.world.climate.caves[0].wall;
+    const auto initial=original.world.climate.caves[0].zone[1].skin[cave::Wall].t;
     original.world.climate.cells[cellIndex(originLon,0.)].strata.drive=5;
     const auto t0=original.world.temperature(0),t1=original.world.temperature(length*.5);
     original.camera.span=1.5;
@@ -91,11 +48,14 @@ int main() {
         assert(left==right);
     }
     assert(b.world.climate.cells[cellIndex(originLon,0.)].strata.work>0.);
-    assert(initial!=b.world.climate.caves[0].wall);
+    assert(initial!=b.world.climate.caves[0].zone[1].skin[cave::Wall].t);
     for(int id=0;id<caveCount;++id) {
         const auto& a=original.world.climate.caves[id];
         const auto& fromDisk=b.world.climate.caves[id];
-        assert(a.wall==fromDisk.wall && a.frost==fromDisk.frost);
+        std::vector<double> left,right;
+        storage::interior(a,[&](double v){left.push_back(v);});
+        storage::interior(fromDisk,[&](double v){right.push_back(v);});
+        assert(left==right);
     }
     auto before=b.world.ticks;
     // Damage, truncate, extend and reject a malformed file without applying it.
@@ -125,9 +85,17 @@ int main() {
     strata.drive=1u<<soil::beds;
     assert(!storage::write(path,b));
     strata=pristine;
-    b.world.climate.caves[1].frost=-.01;
+    auto& interior=b.world.climate.caves[1];
+    const auto priorCave=interior;
+    interior.zone[0].air.gas[N2]=-1.;
     assert(!storage::write(path,b));
-    b.world.climate.caves[1].frost=0.;
+    interior=priorCave;
+    interior.entry.net=std::numeric_limits<double>::quiet_NaN();
+    assert(!storage::write(path,b));
+    interior=priorCave;
+    interior.zone[2].skin[1].ice=-.01;
+    assert(!storage::write(path,b));
+    interior=priorCave;
     b.world.climate.cells.back().subsurface.at(soil::n)=std::numeric_limits<double>::quiet_NaN();
     assert(!storage::write(path,b));
     b.world.climate.cells.back().subsurface=original.world.climate.cells.back().subsurface;

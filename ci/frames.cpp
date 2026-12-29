@@ -179,14 +179,14 @@ int main() {
     double instant=seasonTime(211.1*deg);
     for(int i=0;i<3;++i)
         instant+=remainder(19.95-Sun(instant).hour(location.longitude()),24.)*solSeconds/24.;
-    auto soilPanel=[&](const wchar_t* name,Vec p,int depth,int cave,int bed=-1) {
+    auto soilPanel=[&](const wchar_t* name,Vec p,int depth,int caveId,int bed=-1,int room=-1) {
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         fields.update(evening.climate,Chart::natural);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return false;
-            drawPanel(dc,evening.climate,p,0,Chart::natural,evening.seconds(),depth,cave,bed);
+            drawPanel(dc,evening.climate,p,0,Chart::natural,evening.seconds(),depth,caveId,bed,room);
             graphics.ReleaseHDC(dc);
         }
         return panel.Save(name,&png,nullptr)==Gdiplus::Ok;
@@ -208,6 +208,8 @@ int main() {
         std::printf("Soil at 1 cm %.2f C, 5 cm %.2f C, 10 cm %.2f C, 500 m %.2f C\n",
                     point.subsurface.at(3)-273.15,point.subsurface.at(7)-273.15,
                     point.subsurface.at(soil::tenCm)-273.15,point.subsurface.at(soil::n)-273.15);
+        if(minutes==270 && !soilPanel(L"cave-hall.png",caverns()[0].site,-1,0,-1,1)) return 23;
+        if(minutes==1197 && !soilPanel(L"cave-gallery.png",caverns()[0].site,-1,0,-1,0)) return 24;
         if(minutes==270 && !soilPanel(L"depth-night.png",location,soil::tenCm,-1)) return 18;
         if(minutes==780 && !soilPanel(L"depth-day.png",location,soil::tenCm,-1)) return 19;
         if(minutes==1197 && !soilPanel(L"depth-cave.png",caverns()[0].site,soil::n,0)) return 20;

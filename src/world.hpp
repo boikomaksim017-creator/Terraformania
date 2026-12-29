@@ -106,7 +106,8 @@ public:
         auto& c=world.climate.cells[i];
         // Close only the accumulated interval before changing the load.
         if(c.pending>0.) {
-            Climate::exchange(c,c.sunlight/c.pending,c.pending,grid()[i].inertia,&world.climate,i);
+            Climate::exchange(c,c.sunlight/c.pending,c.pending,grid()[i].inertia,&world.climate,i,
+                              world.seconds()-.5*c.pending,false,world.climate.gradient(i));
             c.observe(c.nearAir,false);
             c.pending=c.sunlight=0.;
         }

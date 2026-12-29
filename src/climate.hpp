@@ -12,11 +12,12 @@
 namespace mars {
 struct Budget {
     double escaped=0.,caveIce=0.,underground=0.;
-    Inventory gas{};
+    Inventory gas{},caveGas{};
+    double stock(int species) const { return gas[species]+caveGas[species]; }
     double dry=0,ice=0,soil=0,cloud=0,dryArea=0,iceArea=0;
     double cap[2]{},waterCap[2]{},area[2]{};
-    double carbon() const { return gas[CO2]+dry; }
-    double water() const { return gas[Vapour]+ice+soil+cloud+caveIce+underground; }
+    double carbon() const { return stock(CO2)+dry; }
+    double water() const { return stock(Vapour)+ice+soil+cloud+caveIce+underground; }
     double meanPressure() const { return Mixture(gas).pressure()/planetArea; }
 };
 
@@ -52,11 +53,12 @@ struct Climate {
     std::vector<Column> cells;
     Glacier sheet;
     std::vector<CaveState> caves=std::vector<CaveState>(caveCount);
-    void initCaves() {
+    void initCaves(const std::vector<std::array<double,2>>& legacy={}) {
         for(int i=0;i<cellCount;++i)
             for(int id:caveCells()[i]) {
-                const soil::Contact rock(caverns()[id].axisDepth());
-                caves[id]={rock.temperature(cells[i].subsurface),0.};
+                caves[id]={};
+                const auto old=legacy.empty() ? std::array<double,2>{} : legacy[id];
+                caves[id].fill(cave::plans()[id],cells[i],grid()[i],old[0],old[1]*caverns()[id].walls());
             }
     }
     Climate():cells(cellCount) {
@@ -167,13 +169,30 @@ struct Climate {
                 b.area[pole]+=a*(c.dry>=1. ? 1. : covered);
             }
         }
-        for(int i=0;i<caveCount;++i) b.caveIce+=caves[i].frost*caverns()[i].walls();
+        for(const auto& state:caves) {
+            b.caveIce+=state.ice();
+            for(const auto& z:state.zone) for(int j=0;j<gasCount;++j) b.caveGas[j]+=z.air.gas[j];
+        }
         return b;
+    }
+
+    // Horizontal pressure gradient (Pa/m) projected to the same elevation
+    // before differencing. Sample before any worker changes the atmosphere.
+    double gradient(int i) const {
+        const int row=i/gridW,x=i%gridW;
+        const double spacing=length/gridW;
+        auto atHeight=[&](int k) {
+            return cave::sitePressure(cells[k],grid()[i].elevation-grid()[k].elevation);
+        };
+        const double east=(atHeight(row*gridW+(x+1)%gridW)-atHeight(row*gridW+(x+gridW-1)%gridW))/
+                          (2.*spacing*cos(grid()[i].normal.latitude()));
+        const int a=row?i-gridW:i,b=row<gridH-1?i+gridW:i;
+        return hypot(east,(atHeight(a)-atHeight(b))/(spacing*((b-a)/gridW)));
     }
 
     // Conservative IR sweeps and implicit surface / lower air conduction.
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
-                         Climate* planet=nullptr,int column=0) {
+                         Climate* planet=nullptr,int column=0,double time=0.,bool daily=false,double gradientPa=0.) {
         Mixture mix(c.gas);
         ir::Radiation lw(c,mix);
         lw.downward(c,dt);
@@ -183,20 +202,33 @@ struct Climate {
             l.temperature+=dt*(lw.heating[j]+absorption*solarFlux*sigmaGrid.part[j])/Mixture(l.gas).capacity;
         }
         const double solar=solarFlux*(1.-absorption)*(1.-c.albedo());
-        const double incoming=solar-soil::drive(c,solar,dt)+lw.toGround();
+        const double absorbed=solar-soil::drive(c,solar,dt);
+        double incoming=absorbed+lw.toGround();
         const auto medium=c.medium(inertia);
         double openings=0.,undergroundIR=0.;
         if(planet && !caveCells()[column].empty()) {
-            const double area=grid()[column].area;
+            const auto& cell=grid()[column];
+            const Sun sun(time);
+            const Sky sky(sun);
+            double redirected=0.;
             for(int id:caveCells()[column]) {
-                const auto& cave=caverns()[id];
-                auto& state=planet->caves[id];
-                const double outgoing=ir::emissivity*ir::flux(state.wall);
-                openings+=cave.aperture()/area;
-                undergroundIR+=outgoing*cave.aperture()/area;
-                state.exchange(cave,c,area,incoming-outgoing,dt,medium);
+                const auto& geom=caverns()[id];
+                const auto& plan=cave::plans()[id];
+                cave::Outside env(c,cell,plan.elevation,gradientPa,2.*geom.mouth);
+                cave::LightBudget beam(plan,geom,sun,sky,daily,solarFlux>0. ? absorbed/solarFlux : 0.);
+                // The illuminated portion of this cell cannot supply more
+                // than the absorbed shortwave energy still unallocated.
+                const double available=std::max(0.,absorbed*cell.area-redirected);
+                if(beam.power>available) {
+                    for(auto& q:beam.watts) q*=available/beam.power;
+                    beam.power=available;
+                }
+                openings+=plan.mouth/cell.area;
+                redirected+=beam.power;
+                undergroundIR+=planet->caves[id].exchange(plan,c,env,beam,lw.toGround(),dt,medium)/cell.area;
+                env.commit(c);
             }
-            c.collectAir();
+            incoming=lw.toGround()+(absorbed-redirected/cell.area)/(1.-openings);
             mix=Mixture(c.gas);
         }
 
@@ -304,6 +336,11 @@ struct Climate {
         if(average) for(int y=0;y<gridH;++y) daily[y]=dayMean(sites[y*gridW].normal,sun);
         // Accumulate exact incident energy at 6 s resolution. Integrate
         // short steps in staggered 120 s windows. Close at local midnight.
+        double slopes[cellCount]{};
+        for(int i:caveColumns()) {
+            const uint64_t offset=(i*37+i/gridW)%20;
+            if(midnight[i%gridW] || (firstTick+offset)/20!=(lastTick+offset)/20) slopes[i]=gradient(i);
+        }
         auto solve=[&](Column& c) {
             const int i=int(&c-cells.data());
             const auto& s=sites[i];
@@ -312,7 +349,7 @@ struct Climate {
             c.pending+=dt;
             const uint64_t offset=(i*37+i/gridW)%20;
             if(!midnight[i%gridW] && (firstTick+offset)/20==(lastTick+offset)/20) return;
-            exchange(c,c.sunlight/c.pending,c.pending,s.inertia,this,i);
+            exchange(c,c.sunlight/c.pending,c.pending,s.inertia,this,i,mid+.5*(dt-c.pending),average,slopes[i]);
             c.sunlight=c.pending=0.;
             c.observe(c.nearAir,midnight[i%gridW]);
         };

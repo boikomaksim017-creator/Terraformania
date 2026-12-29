@@ -144,8 +144,8 @@ void checkSpace() {
     fields.update(w.climate,Chart::natural);
     assert(craters.size()==1 && before-Relief().height(x)>.13*hit.diameter);
     const auto after=w.climate.budget();
-    assert(after.escaped>1000. && after.gas[O2]<initial.gas[O2]);
-    assert(fabs(initial.gas[O2]-after.gas[O2]-after.escaped)<300.);
+    assert(after.escaped>1000. && after.stock(O2)<initial.stock(O2));
+    assert(fabs(initial.stock(O2)-after.stock(O2)-after.escaped)<300.);
     atlas.select(-1.);
     fields.updateTrack();
     assert(craters.empty());
@@ -176,8 +176,8 @@ void checkSave() {
     assert(dst.world.climate.cells[47].gas==src.world.climate.cells[47].gas);
     dst.world.climate.history.escaped=-1.;
     assert(!storage::write(path,dst));
-    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u}) {
-        // Recreate the packed v0.5 through v0.13.0 layouts, including the checksum.
+    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u}) {
+        // Recreate the packed v0.5 through v0.14.0 layouts, including the checksum.
         std::vector<char> old;
         auto put=[&](auto v){
             const auto p=reinterpret_cast<const char*>(&v);
@@ -216,8 +216,9 @@ void checkSave() {
         }
         if(version==7) for(int i=0;i<cellCount;++i) { put(.4); put(.2); put(.3); }
         if(version>=8) for(const auto& c:src.world.climate.cells) storage::profile(c,put);
-        if(version>=9) for(const auto& cave:src.world.climate.caves) { put(cave.wall); put(cave.frost); }
+        if(version>=9) for(int id=0;id<caveCount;++id) { put(197.); put(.003); }
         if(version>=10) for(const auto& c:src.world.climate.cells) storage::depths(c,put);
+        if(version>=11) for(const auto& c:src.world.climate.cells) storage::geology(c,put);
         put(uint32_t(0));
         const auto hash=storage::checksum(old);
         memcpy(old.data()+old.size()-4,&hash,4);
@@ -248,12 +249,14 @@ void checkSave() {
         assert(storage::write(path,dst));
         if(version>=9) {
             const auto& c=dst.world.climate;
-            assert(c.caves[17].wall==src.world.climate.caves[17].wall);
-            assert(c.caves[17].frost==src.world.climate.caves[17].frost);
-            if(version==10) {
+            assert(c.caves[17].zone[0].skin[cave::Wall].t==197.);
+            assert(fabs(c.caves[17].ice()-.003*caverns()[17].walls())<1.e-9);
+            const auto prior=src.world.climate.budget(),now=c.budget();
+            for(int k=0;k<gasCount;++k) assert(fabs(now.stock(k)-prior.gas[k])<1.e-11*(1.+prior.gas[k]));
+            if(version>=10) {
                 for(int i=0;i<cellCount;++i) {
                     assert(c.cells[i].subsurface.t==src.world.climate.cells[i].subsurface.t);
-                    assert(c.cells[i].strata.valid() && c.cells[i].strata.stone==c.cells[i].ground);
+                    assert(c.cells[i].strata.valid() && c.cells[i].strata.stone==(version==10 ? c.cells[i].ground : src.world.climate.cells[i].strata.stone));
                 }
             } else assert(c.cells[0].subsurface.at(soil::n)>c.cells[0].core);
             Save resumed;
@@ -261,7 +264,7 @@ void checkSave() {
             resumed.world.integrate(600); dst.world.integrate(600);
             assert(resumed.world.climate.cells[0].subsurface.t==dst.world.climate.cells[0].subsurface.t);
         }
-        auto backup=path; backup+=(version==10 ? ".pre-0.14" : version==9 ? ".pre-0.13" : version==8 ? ".pre-0.12" : version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
+        auto backup=path; backup+=(version==11 ? ".pre-0.15" : version==10 ? ".pre-0.14" : version==9 ? ".pre-0.13" : version==8 ? ".pre-0.12" : version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
         assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
     }
     assert(std::filesystem::remove(path));
@@ -272,5 +275,5 @@ int main() {
     checkGeography();
     checkSpace();
     checkSave();
-    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.13.0 saves passed.");
+    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.14.0 saves passed.");
 }

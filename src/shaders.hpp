@@ -18,7 +18,7 @@ struct Rect { float4 bounds, colour; };
 StructuredBuffer<float2> edges : register(t0);
 StructuredBuffer<Rock> rocks : register(t1);
 StructuredBuffer<Rect> marks : register(t2);
-struct Lighting { float4 gain; float2 deposit; float4 bedding; float rock, ambient; float4 cavity, vault; };
+struct Lighting { float4 gain; float2 deposit; float4 bedding; float rock, ambient; float4 cavity, vault; float2 coating; };
 StructuredBuffer<Lighting> sunlight : register(t3);
 Texture2D<float4> atlas : register(t4);
 Texture2D<float4> climate : register(t5);
@@ -256,9 +256,10 @@ float4 psMain(Vertex v) : SV_TARGET {
         float lip=saturate(1.-(cave.y-v.pos.y)/vault.z);
         float arch=saturate(1.-(v.pos.y-cave.x)/vault.z)*(1.-vault.x);
         float k=vault.y+vault.x*vault.w*(1.-z)*(1.-z);
-        float3 rockTint=lerp(rgb(0xb46a43),rgb(0xc3d3dc),cave.w);
+        float2 coating=sunlight[x].coating;
+        float3 rockTint=lerp(rgb(0xb46a43),rgb(0xc3d3dc),lip>arch ? cave.w : coating.x);
         float3 rim=lerp(rgb(0x140f11),rockTint,saturate(lip*cave.z+arch*vault.y));
-        return float4(lerp(rim,rgb(0xbc7751),k*(1.-lip)),1.);
+        return float4(lerp(rim,lerp(rgb(0xbc7751),rgb(0xc3d3dc),coating.y),k*(1.-lip)),1.);
     }
     float d=floor(v.pos.y)-edge.x;
     float amount=saturate(min(1.,cap.x+cap.y-d)-max(0.,-d));

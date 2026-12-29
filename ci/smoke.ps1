@@ -47,7 +47,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.14.0'
+            Wait-MarsTitle 'v0.15.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -57,6 +57,14 @@ try {
             Send-MarsKey 0x43 # C
             Wait-MarsTitle 'Пещера №1 '
             Wait-MarsTitle 'иней'
+            Send-MarsKey 0x56 # V, select the two galleries and return to the hall
+            Wait-MarsTitle 'Камера 2'
+            Send-MarsKey 0x22
+            Wait-MarsTitle 'Камера 3'
+            Send-MarsKey 0x22
+            Wait-MarsTitle 'Камера 1'
+            Send-MarsKey 0x21
+            Wait-MarsTitle 'Камера 3'
             Send-MarsKey 0x55 # U, soil at a cave
             Wait-MarsTitle 'Глубина 10 см'
             Send-MarsKey 0x22 # Page Down

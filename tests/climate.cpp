@@ -14,7 +14,7 @@ static void compare(const Budget& b,const Budget& initial) {
     assert(drift(b.carbon(),initial.carbon())<1.e-10);
     for(int j=0;j<gasCount;++j) if(j!=Vapour && j!=CO2) {
         const double lost=j==O2 ? b.escaped-initial.escaped : 0.;
-        assert(drift(b.gas[j]+lost,initial.gas[j])<1.e-10);
+        assert(drift(b.stock(j)+lost,initial.stock(j))<1.e-10);
     }
 }
 static void checkLayer(const Column& c) {
@@ -451,8 +451,18 @@ int main() {
         continuous.integrate(w.ticks-continuous.ticks);
         const auto hourly=continuous.climate.budget();
         compare(hourly,initial);
-        for(const auto& cave:w.climate.caves) assert(cave.valid());
-        for(const auto& cave:continuous.climate.caves) assert(cave.valid());
+        double extreme=0.,maxPressure=0.,maxIce=0.;
+        for(int id=0;id<caveCount;++id) {
+            const auto& a=w.climate.caves[id]; const auto& other=continuous.climate.caves[id];
+            const auto& plan=cave::plans()[id];
+            assert(a.valid(plan) && other.valid(plan));
+            maxIce=fmax(maxIce,fabs(a.ice()-other.ice()));
+            for(int j=0;j<cave::rooms;++j) {
+                extreme=fmax(extreme,fabs(a.zone[j].air.t-other.zone[j].air.t));
+                maxPressure=fmax(maxPressure,fabs(a.zone[j].pressure(plan.room[j])-other.zone[j].pressure(plan.room[j])));
+            }
+        }
+        std::printf("Cave max Y-hourly differences: %.3f K / %.3f Pa / %.5g kg frost per cave\n",extreme,maxPressure,maxIce);
         std::printf("H2O in caves, seasonal %.6g kg, hourly %.6g kg\n",balance.caveIce,hourly.caveIce);
         const auto point=radial(105.*deg,46.*deg);
         const auto& fast=w.climate.at(point);

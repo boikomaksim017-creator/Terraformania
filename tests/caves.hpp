@@ -1,0 +1,124 @@
+#pragma once
+#include "../src/world.hpp"
+#include <cassert>
+#include <cstdio>
+
+namespace mars {
+inline void checkCaveExchange(World& w) {
+    using namespace cave;
+    for(int id=0;id<caveCount;++id) {
+        const auto& g=plans()[id];
+        double sky=0.;
+        for(auto& room:g.room) {
+            assert(room.volume>0. && room.centre>0.);
+            for(const auto& part:room.part) {
+                sky+=part.sky;
+                assert(part.depth>soil::z[1] && part.depth<soil::z[soil::n]);
+                assert(part.area>0. && part.sky>=0. && part.sky<part.area);
+            }
+        }
+        assert(fabs(sky-g.mouth)<1.e-9*g.mouth);
+        for(auto& throat:g.passage) assert(throat.area>0. && throat.level>0. && throat.height>0.);
+    }
+    const auto& plan=plans()[0]; const auto& geom=caverns()[0];
+    const auto& site=grid()[cellIndex(geom.site.longitude(),geom.site.latitude())];
+    const auto axis=geom.section(0,0.,0.);
+    assert(geom.sunlit(axis,geom.site) && !geom.sunlit(axis,geom.site*(-1.)));
+    assert(!geom.sunlit(axis,unit(geom.site+geom.north*2.)));
+    Sun sun;
+    sun.dir=geom.site;
+    const auto noon=LightBudget(plan,geom,sun,Sky(sun),false,.7);
+    assert(noon.watts[faces+Floor]>0. && fabs(noon.power/(.7*sun.flux*plan.mouth)-1.)<2.e-6);
+    sun.dir=geom.site*(-1.);
+    assert(LightBudget(plan,geom,sun,Sky(sun),false,.7).power==0.);
+
+    // Reservoir flows at equal total pressure, then after a pressure pulse.
+    for(double p:{610.,6000.,100000.}) {
+        Parcel a,b;
+        a.t=245.; b.t=180.;
+        a.gas[N2]=p*2.*gases[N2].molar/(gasConstant*a.t);
+        b.gas[CO2]=p*2.*gases[CO2].molar/(gasConstant*b.t);
+        const double heat=a.heat()+b.heat(),nitrogen=a.gas[N2];
+        const Passage opening{.13,0.,.5};
+        auto still=a,lower=b;
+        assert(connect(still,2.,0.,lower,2.,0.,opening,60.,0.,true).both==0.);
+        const auto f=connect(a,2.,0.,b,2.,0.,opening,60.);
+        assert(f.both>0. && a.gas[CO2]>0. && b.gas[N2]>0.);
+        assert(fabs((a.heat()+b.heat())/heat-1.)<1.e-13);
+        assert(fabs(a.gas[N2]+b.gas[N2]-nitrogen)<1.e-11);
+        assert(connect(still,1.,0.,lower,2.,0.,opening,10.).net>0.);
+    }
+
+    auto base=w.climate.at(geom.site);
+    auto sample=w.climate.caves[0];
+    sample.zone[0].air.gas[CH4]=.5; // finite tracer pulse, no continuous source
+    sample.zone[1].air.gas[Vapour]+=.15;
+    sample.zone[1].skin[Floor].t=159.;
+    sample.zone[0].skin[Ceiling].t=246.;
+    sample.zone[0].skin[Ceiling].ice=.01;
+    auto run=[&](Ports ports) {
+        Column c=base;
+        auto local=site;
+        local.area=plan.area*3.;
+        Outside ext(c,local,plan.elevation,.0001,2.*geom.mouth);
+        const auto before=ext.air;
+        const double initial=ext.p;
+        auto s=sample;
+        const auto& beam=noon;
+        const double dt=600.,infrared=30.;
+        const auto medium=c.medium(site.inertia);
+        const double emitted=s.exchange(plan,c,ext,beam,infrared,dt,medium,ports);
+        assert(s.valid(plan));
+        assert(s.zone[1].skin[Floor].ice>0. && s.zone[0].skin[Ceiling].ice<.01);
+        assert(s.zone[1].skin[Floor].t>159. && s.zone[0].skin[Ceiling].t<246.);
+        assert(s.zone[1].air.gas[CH4]>0.);
+        // Compare small changes instead of subtracting the entire geothermal reservoir.
+        double stored=ext.air.heat()-before.heat();
+        Inventory delta{};
+        for(int k=0;k<gasCount;++k) delta[k]=ext.air.gas[k]-before.gas[k];
+        for(int j=0;j<rooms;++j) {
+            const auto& a=sample.zone[j]; const auto& b=s.zone[j];
+            stored+=b.air.heat()-a.air.heat();
+            for(int k=0;k<gasCount;++k) delta[k]+=b.air.gas[k]-a.air.gas[k];
+            for(int f=0;f<faces;++f) {
+                const auto& part=plan.room[j].part[f];
+                stored+=capacity(b.skin[f],part)*b.skin[f].t-capacity(a.skin[f],part)*a.skin[f].t;
+            }
+        }
+        const double ice=s.ice()-sample.ice();
+        stored-=ice*latentH2O;
+        delta[Vapour]+=ice;
+        for(int j=0;j<soil::beds;++j) {
+            const double moved=(c.strata.bed[j].vapour-base.strata.bed[j].vapour)*ext.area;
+            delta[Vapour]+=moved;
+            stored+=moved*soil::waterCp*c.meanBed(j);
+        }
+        for(int i=1;i<=soil::n;++i) stored+=medium.heat[i]*ext.area*(c.node(i)-base.node(i));
+        const double received=dt*((beam.power+infrared*plan.mouth)*ports.shaft-emitted);
+        std::printf("Cave opening %.0f, cracks %.0f: net %.5g kg/s, dE residual %.6g J, dH2O %.3g kg\n",
+                    ports.shaft,ports.cracks,s.entry.net,stored-received,delta[Vapour]);
+        for(double d:delta) assert(fabs(d)<1.e-8);
+        assert(fabs(stored-received)<5.);
+        assert(ext.p==initial);
+        double total=0.;
+        for(auto q:s.light) total+=q;
+        assert(total==beam.power*ports.shaft);
+        if(ports.shaft==0. && ports.cracks==0.) assert(ext.air.gas==before.gas && ext.air.t==before.t && emitted==0.);
+        if(ports.cracks) assert(s.leak[0].both>0.);
+        return ext.air.gas[CH4]-before.gas[CH4];
+    };
+    assert(run({0.,0.})==0.);
+    const double leak=run({0.,1.});
+    assert(leak>0. && run({1.,1.})>0.);
+    // Turn the illumination off and test thermal memory of the floor.
+    auto test=[&](bool pulse) {
+        auto c=base;
+        auto s=w.climate.caves[0];
+        Outside env(c,site,plan.elevation,0.,2.*geom.mouth);
+        for(int i=0;i<4;++i)
+            s.exchange(plan,c,env,!i && pulse ? noon : LightBudget{},0.,600.,c.medium(site.inertia));
+        return s.zone[1].skin[Floor].t;
+    };
+    assert(test(true)>test(false));
+}
+} // namespace mars

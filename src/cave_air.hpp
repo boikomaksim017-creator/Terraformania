@@ -1,0 +1,110 @@
+#pragma once
+#include "cave_geometry.hpp"
+
+namespace mars::cave {
+// All masses in an underground control volume are kg, not kg/m².
+// Use the same sensible enthalpy reference as the external column.
+struct Parcel {
+    Inventory gas{};
+    double t=210.;
+    double heat() const { return Mixture(gas).capacity*t; }
+    double pressure(double volume) const { return gasConstant*Mixture(gas).moles*t/volume; }
+};
+struct Skin {
+    double t=210.,ice=0.; // K, kg on this patch
+};
+struct Zone {
+    Parcel air;
+    std::array<Skin,faces> skin{};
+    double ice() const { return skin[0].ice+skin[1].ice+skin[2].ice; }
+    double space(const Chamber& g) const { return g.volume-ice()/densityIce; }
+    double pressure(const Chamber& g) const { return air.pressure(space(g)); }
+    double humidity(const Chamber& g) const {
+        return air.gas[Vapour]*gasConstant*air.t/(space(g)*gases[Vapour].molar*saturationPa(air.t));
+    }
+};
+struct Flow {
+    double net=0.,both=0.; // signed net kg/s and one branch of countercurrent flow
+    bool valid() const { return std::isfinite(net) && std::isfinite(both) && both>=0.; }
+};
+struct Ports {
+    double shaft=1.,cracks=1.; // fractions of open area for isolation experiments
+};
+inline double sitePressure(const Column& c,double dz) {
+    const Mixture mix(c.gas);
+    return mix.pressure()*exp(-gravity*dz*mix.molar()/(gasConstant*c.air));
+}
+
+struct Outside {
+    Parcel air;
+    double area,p,wind;
+    Outside(const Column& c,const Site& cell,double height,double gradient,double fetch)
+        :area(cell.area),p(sitePressure(c,height-cell.elevation)) {
+        const auto& base=c.layers.front();
+        air.t=base.temperature;
+        for(int k=0;k<gasCount;++k) air.gas[k]=base.gas[k]*area;
+        const double rho=p*Mixture(air.gas).molar()/(gasConstant*air.t);
+        // Kinetic pressure gained over the width of the entrance.
+        wind=sqrt(2.*gradient*fetch/rho);
+    }
+    void commit(Column& c) const {
+        auto& base=c.layers.front();
+        for(int k=0;k<gasCount;++k) base.gas[k]=air.gas[k]/area;
+        base.temperature=air.t;
+        c.collectAir();
+    }
+    double volume() const { return gasConstant*Mixture(air.gas).moles*air.t/p; }
+};
+
+// Exact exchange of donor enthalpies. A ventilation circuit can turn over
+// the same gas many times in one climate step, including in a sealed pair.
+inline void carry(Parcel& a,Parcel& b,const Mixture& ma,const Mixture& mb,double ab,double ba) {
+    const double fa=ab/ma.mass,fb=ba/mb.mass;
+    for(int k=0;k<gasCount;++k) {
+        const double delta=fb*b.gas[k]-fa*a.gas[k];
+        a.gas[k]+=delta;
+        b.gas[k]-=delta;
+    }
+    const double ca=fa*ma.capacity,cb=fb*mb.capacity;
+    const double diff=b.t-a.t;
+    a.t+=cb*diff/(ma.capacity-ca+cb);
+    b.t-=ca*diff/(mb.capacity-cb+ca);
+}
+
+inline Flow connect(Parcel& a,double va,double za,Parcel& b,double vb,double zb,
+                    Passage link,double dt,double wind=0.,bool shaft=false,bool driftOnly=false) {
+    if(link.area<=0.) return {};
+    const Mixture ma(a.gas),mb(b.gas);
+    const double ra=ma.mass/va,rb=mb.mass/vb;
+    const double pa=gasConstant*ma.moles*a.t/va,pb=gasConstant*mb.moles*b.t/vb;
+    // Compare at one elevation. The wind impinges on the shaft and
+    // aspirates the smaller surface cracks (negative signed wind).
+    const double dp=pa-pb+gravity*((link.level-za)*ra-(link.level-zb)*rb)+.5*ra*wind*fabs(wind);
+    const double head=fabs(dp),rho=dp>0.?ra:rb;
+    const double mass=dp>0.?ma.mass:mb.mass;
+    const double response=(dp>0.?pa:pb)/mass*(1.+(dp>0.?va/vb:vb/va));
+    // Backward orifice law: m² = 2 rho (Cd A dt)² (|dp| - m dP/dm).
+    // The donor itself is a finite reservoir. Use the implicit depletion
+    // of the mobile fraction if a large external head persists.
+    const double k=.62*link.area*dt;
+    const double delta=response-head/mass;
+    const double impulse=2.*head/(response+head/mass+sqrt(delta*delta+2.*head/(rho*k*k)));
+    const double net=copysign(impulse,dp);
+    if(driftOnly) {
+        carry(a,b,ma,mb,std::max(0.,net),std::max(0.,-net));
+        return {net/dt,0.};
+    }
+    // Opposite streams under a density contrast. In a vertical shaft
+    // dense gas underneath lighter gas is stably stratified.
+    const double buoyant=shaft?std::max(0.,ra-rb):fabs(ra-rb);
+    const double convection=.16*sqrt(gravity*link.height*buoyant*(ra+rb)*.5);
+    const double stirring=.035*fabs(wind)*ra;
+    const double inverse=1./ma.mass+1./mb.mass;
+    const double exchanged=-expm1(-link.area*(2.*dt)*(convection+stirring)*inverse)/inverse;
+    // Remaining parcels after the signed displacement. Keep incoming
+    // and outgoing mixtures simultaneous on each edge.
+    const double crossflow=exchanged*(1.-fabs(net)/mass);
+    carry(a,b,ma,mb,crossflow+std::max(0.,net),crossflow+std::max(0.,-net));
+    return {net/dt,crossflow/dt};
+}
+} // namespace mars::cave

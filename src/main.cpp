@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.14.0";
+constexpr wchar_t title[]=L"Марс · v0.15.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -39,7 +39,8 @@ std::unique_ptr<mars::Climate> observed;
 uint64_t lastGeneration=0;
 HWND panel=nullptr;
 int selectedLayer=0,selectedDepth=mars::soil::tenCm;
-bool soilView=false,geologyView=false;
+bool soilView=false,geologyView=false,caveView=false;
+int inspected=0,selectedRoom=1;
 int bedIndex=2;
 // A calendar jump runs in short batches on a private copy. The previous
 // world remains available to the renderer and autosave until completion.
@@ -66,7 +67,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_ERASEBKGND) return 1;
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
-        if(key==VK_ESCAPE || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
+        if(key==VK_ESCAPE || key=='V' || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
            key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
@@ -82,7 +83,8 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     refreshFields();
     const int cave=soilView && !orbit.enabled && camera.span<18000. ? mars::cavityAt(camera.x).id : -1;
     mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,chart,shownTime,
-                    soilView ? selectedDepth : -1,cave,geologyView ? bedIndex : -1);
+                    soilView ? selectedDepth : -1,caveView ? inspected : cave,geologyView ? bedIndex : -1,
+                    caveView ? selectedRoom : -1);
     SetStretchBltMode(dc,HALFTONE);
     SetBrushOrgEx(dc,0,0,nullptr);
     StretchBlt(dc,0,0,client.right,client.bottom,buffer,0,0,mars::panelWidth,mars::panelHeight,SRCCOPY);
@@ -92,8 +94,9 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     EndPaint(w,&paintInfo);
     return 0;
 }
-void openPanel(HWND w,bool soil=false,bool geology=false) {
-    const bool closing=panel && IsWindowVisible(panel) && soilView==soil && geologyView==geology;
+void openPanel(HWND w,bool soil=false,bool geology=false,bool interior=false) {
+    const bool closing=panel && IsWindowVisible(panel) && soilView==soil && geologyView==geology && caveView==interior;
+    caveView=interior;
     geologyView=geology;
     soilView=soil;
     if(!panel) {
@@ -150,8 +153,9 @@ void caption(HWND w) {
             refreshFields();
             const auto& state=observed->caves[cut.id];
             wchar_t cave[116]{};
-            swprintf_s(cave,L"   ·   Пещера №%d   ·   дно %.1f м   ·   стенки %+.1f °C   ·   иней %.3g г/м²",
-                       cut.id+1,cut.floor,state.wall-273.15,1000.*state.frost);
+            swprintf_s(cave,L"   ·   Пещера №%d   ·   дно %.1f м   ·   стенки %+.1f °C   ·   иней %.3g г/м²   V",
+                       cut.id+1,cut.floor,state.meanWall(mars::cave::plans()[cut.id])-273.15,
+                       1000.*state.ice()/mars::cave::plans()[cut.id].area);
             wcscat_s(geo,cave);
         }
     }
@@ -180,7 +184,8 @@ void caption(HWND w) {
     } else swprintf_s(text,L"%ls  %ls   |   %ls   |   O · орбиты   I · атмосфера   U · грунт   L · породы   F1 · помощь",title,status,geo);
     if(panel && IsWindowVisible(panel)) {
         wchar_t label[56]{};
-        if(geologyView) swprintf_s(label,L"   |   Пласт %d",bedIndex+1);
+        if(caveView) swprintf_s(label,L"   |   Камера %d",selectedRoom+1);
+        else if(geologyView) swprintf_s(label,L"   |   Пласт %d",bedIndex+1);
         else if(soilView) {
             wchar_t depth[32]{};
             mars::depthLabel(depth,selectedDepth);
@@ -540,10 +545,26 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
                 return 0;
             }
+            if(key=='V') {
+                if(data & (1L<<30)) return 0;
+                if(!caveView || !panel || !IsWindowVisible(panel)) {
+                    const int here=orbit.enabled ? -1 : mars::cavityAt(camera.x).id;
+                    if(here>=0) inspected=here;
+                    else {
+                        const auto& geom=mars::caverns()[inspected];
+                        openSection(w,geom.site,geom.span(),-.30);
+                    }
+                    selectedRoom=1;
+                }
+                openPanel(w,false,false,true);
+                caption(w);
+                return 0;
+            }
             if(key=='C') {
                 if(data & (1L<<30)) return 0;
                 const int here=orbit.enabled ? -1 : mars::cavityAt(camera.x).id;
                 const int id=here<0 ? 0 : (here+1)%mars::caveCount;
+                inspected=id;
                 const auto& cave=mars::caverns()[id];
                 openSection(w,cave.site,cave.span(),-.30);
                 if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
@@ -575,7 +596,9 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 if(key=='I' || key=='U' || key=='L') openPanel(w,key=='U',key=='L');
                 else {
                     if(!panel || !IsWindowVisible(panel)) openPanel(w);
-                    if(geologyView)
+                    if(caveView)
+                        selectedRoom=(selectedRoom+(key==VK_NEXT?1:2))%3;
+                    else if(geologyView)
                         bedIndex=std::clamp(bedIndex+(key==VK_NEXT?1:-1),0,mars::soil::beds-1);
                     else if(soilView)
                         selectedDepth=int(mars::clamp(selectedDepth+(key==VK_NEXT?1:-1),0.,mars::soil::n));
@@ -621,6 +644,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"В заголовке показаны координаты центра, местное солнечное\n"
                         L"время, сезон в этом полушарии и солнечная долгота Ls.\n\n"
                         L"C    Следующая пещера    ·    Приближение к дну колесом\n"
+                        L"V    Микроклимат пещеры     PgUp / PgDn    Зал и галереи\n"
                         L"G    Разрезы ледников на севере и юге, по очереди\n"
                         L"K    Подземный лёд     L    Породы     PgUp / PgDn    Пласт\n"
                         L"R    На панели L включить / выключить перемешивание соседних пластов\n"
