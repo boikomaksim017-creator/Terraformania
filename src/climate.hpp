@@ -1,6 +1,10 @@
 #pragma once
 #include "glacier.hpp"
 #include "space.hpp"
+#include <algorithm>
+#ifdef _MSC_VER
+#include <execution>
+#endif
 
 namespace mars {
 struct Budget {
@@ -58,12 +62,19 @@ struct Climate {
             // Initial deposits at northern spring equinox, never applied again.
             const double plateau=(s.elevation*.001+(lat>0 ? 3.75 : -3.25));
             const double polar=smooth((fabs(lat)-77.)/5.)*smooth(.54+plateau*1.35);
-            c.core=175.-8.*s.normal.z*s.normal.z-.001*s.elevation;
+            // Annual radiative equilibrium as a seed. Sample equal time
+            // intervals of the orbit, without an altitude temperature offset.
+            double incoming=0.;
+            for(int month=0;month<24;++month) {
+                const Sun season((month+.5)*year/24.);
+                incoming+=season.flux*dayMean(s.normal,season)/24.;
+            }
             c.dry=420.*smooth((lat-58.+plateau*.3)/21.)+4000.*polar*smooth((-lat-84.)/5.);
             c.bound=.043+.32*smooth((fabs(lat)-31.)/39.);
-            c.ground=217.-60.*s.normal.z*s.normal.z-.001*s.elevation;
+            c.ground=pow(incoming*(1.-c.albedo())/(ir::emissivity*ir::sigma),.25);
+            c.core=c.ground;
             if(c.dry>0) c.ground=dryPoint(Mixture(c.gas).partial(c.gas[CO2],CO2));
-            c.air=202.+.48*(c.ground-205.);
+            c.air=c.ground;
             c.substrate=c.ground;
             c.nearAir=c.air;
             // A cold start partitions initial water between air and surface.
@@ -77,6 +88,45 @@ struct Climate {
     }
 
     const Column& at(Vec p) const { return cells[cellIndex(p.longitude(),p.latitude())]; }
+    // Diagnostic column. Start from the regional substrate and project the
+    // mixed gas inventory hydrostatically to the actual MOLA elevation.
+    // Re-solve one local sol against the current regional free atmosphere;
+    // a camera or a panel can never create extra mass in the global grid.
+    Column local(Vec point,double seconds) const {
+        const double lon=point.longitude(),lat=point.latitude();
+        const int index=cellIndex(lon,lat);
+        const Site& cell=grid()[index];
+        Column c=cells[index];
+        const Mixture mix(c.gas);
+        const double dz=atlas.elevation(lon,lat)-cell.elevation;
+        const double ratio=exp(-gravity*dz*mix.molar()/(gasConstant*c.air));
+        for(auto& gas:c.gas) gas*=ratio;
+        const double ti=atlas.thermalInertia(lon,lat);
+        const double mantle=polarSample(sheet.h,point)*(c.bulk>0. ? c.sheetMass()/c.bulk : 0.);
+        c.bulk=mantle*densityIce;
+        c.loss=0.;
+        c.fraction=mantle>0. ? 1. : 0.;
+        const double duration=fmin(seconds,solSeconds);
+        c.ground=c.dry>0. ? dryPoint(Mixture(c.gas).partial(c.gas[CO2],CO2)) : c.substrate;
+        c.nearAir=c.air;
+        c.observe(surfaceAir(c,Mixture(c.gas)),true);
+        double start=seconds-duration;
+        const int steps=int(ceil(duration/(solSeconds/96.)));
+        const double dt=steps ? duration/steps : 0.;
+        double hour=Sun(start).hour(lon);
+        for(int i=0;i<steps;++i) {
+            const Sun sun(start+(i+.5)*dt);
+            const double cosZenith=fmax(0.,point.dot(sun.dir));
+            const double light=cosZenith*sun.flux*Sky(sun).transmission(point);
+            exchange(c,light,dt,ti>0. ? ti : cell.inertia);
+            c.air=cells[index].air;
+            double nextHour=Sun(start+(i+1)*dt).hour(lon);
+            c.observe(surfaceAir(c,Mixture(c.gas)),nextHour<hour);
+            hour=nextHour;
+        }
+        return c;
+    }
+
     Budget budget() const {
         Budget b;
         b.escaped=history.escaped;
@@ -106,41 +156,57 @@ struct Climate {
 
     // Energy per unit area. Linearised thermal radiation and sensible exchange
     // are implicit to keep the diurnal cycle stable at accelerated time scales.
-    static void exchange(Column& c,double solarFlux,double dt) {
-        constexpr double sigma=5.670374419e-8, surfaceEmissivity=.95;
+    static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,bool update=true) {
         Mixture mix(c.gas);
-        const double ir=1.-exp(-mix.depth);
-        const double absorption=.07+.07*ir;
-        // Four coupled heat reservoirs. Capacities J/(m² K), conductances
-        // W/(m² K). The thin surface exchanges heat with a deeper slab.
-        // Frost affects reflectance long before it can store much heat.
-        const double icy=saturate(c.fraction+c.ice/40.+c.dry/100.);
-        const double skin=11500.+75000.*icy,deep=90000.+85000.*icy;
-        const double conductivity=1.30+2.7*icy;
+        const auto lw=ir::evaluate(c,mix,update);
+        // Background solar absorption by suspended dust (grey). Do not
+        // scale this with bulk gas mass or count thermal lines as sunlight.
+        constexpr double absorption=.07;
+        // Thermal admittance for a periodic half-space: I sqrt(omega/2).
+        // One half skin depth for the surface, 3 skin depths below it.
+        // Match the thermal inertia of a snow/ice mantle progressively
+        // over one diffusion depth, independently of its optical albedo.
+        const double diffusion=sqrt(2.*solSeconds/tau);
+        const double water=c.fraction+(1.-c.fraction)*(-expm1(-c.ice*1600./(1800.*diffusion)));
+        const double dry=-expm1(-c.dry*850./(750.*diffusion));
+        const double active=((1.-water)*inertia+water*1800.)*(1.-dry)+750.*dry;
+        const double skin=.5*active*diffusion,deep=3.*active*diffusion;
+        const double conductivity=active/diffusion;
         const double k=conductivity*deep/(deep+dt*conductivity);
         const double pressureFactor=sqrt(mix.pressure()/610.);
         const double lower=.56*pressureFactor,upper=.19*pressureFactor;
         const double nearHeat=.0045*mix.capacity;
         const double airHeat=mix.capacity-nearHeat;
         const double g=c.ground,t=c.air,n=c.nearAir;
-        const double groundLoss=surfaceEmissivity*sigma*g*g*g;
-        const double airLoss=ir*sigma*t*t*t;
+        const double groundLoss=ir::emissivity*ir::flux(g)/g;
+        const double airLoss=lw.airLoss()/t;
         // Eliminate the deep slab and low air temperature increments
         // from the backward Euler system. All internal fluxes cancel.
         const double nn=nearHeat+dt*(lower+upper);
         const double gn=dt*lower/nn,an=dt*upper/nn;
         const double qn=lower*(g-n)+upper*(t-n);
         const double qg=solarFlux*(1.-absorption)*(1.-c.albedo())-groundLoss*g+
-                        airLoss*t+lower*(n-g)+k*(c.substrate-g)+gn*qn;
-        const double qa=solarFlux*absorption+ir*groundLoss*g-2.*airLoss*t+upper*(n-t)+an*qn;
+                        lw.toGround()+lower*(n-g)+k*(c.substrate-g)+gn*qn;
+        const double qa=solarFlux*absorption+lw.absorbed-lw.airLoss()+upper*(n-t)+an*qn;
         const double gg=skin+dt*(4.*groundLoss+k+lower*(1.-gn));
-        const double aa=airHeat+dt*(8.*airLoss+upper*(1.-an));
-        const double ga=dt*(4.*airLoss+upper*gn),ag=dt*(4.*ir*groundLoss+lower*an);
+        const double aa=airHeat+dt*(4.*airLoss+upper*(1.-an));
+        const double ga=dt*(4.*lw.toGround()/t+upper*gn),ag=dt*(4.*lw.absorbed/g+lower*an);
         const double effective=gg-ga*ag/aa;
         double next=g+dt*(qg+ga*qa/aa)/effective;
         // Limit CO2 exchange both by available energy and by local stocks.
         const double freeze=dryPoint(mix.partial(c.gas[CO2],CO2));
-        double moved=clamp((freeze-next)*effective/latentCO2,-c.dry,.8*c.gas[CO2]);
+        double moved=fmax(-c.dry,(freeze-next)*effective/latentCO2);
+        // Heavy deposition lowers the frost point itself. Solve the coupled
+        // pressure/latent heat equilibrium rather than losing all the gas.
+        if(moved>0. || (moved<0. && -moved<c.dry)) {
+            double lo=moved>0. ? 0. : moved,hi=moved>0. ? fmin(c.gas[CO2],moved) : 0.;
+            for(int i=0;i<15;++i) {
+                const double m=.5*(lo+hi),moles=(c.gas[CO2]-m)/gases[CO2].molar;
+                const double pp=gravity*(mix.mass-m)*moles/(mix.moles-m/gases[CO2].molar);
+                if(next+m*latentCO2/effective<dryPoint(pp)) lo=m; else hi=m;
+            }
+            moved=.5*(lo+hi);
+        }
         c.dry+=moved;
         c.gas[CO2]-=moved;
         next+=moved*latentCO2/effective;
@@ -208,13 +274,32 @@ struct Climate {
         auto exported=[&](const Inventory& gas) {
             return dryRate*Mixture(gas).capacity+(wetRate-dryRate)*gas[Vapour]*gases[Vapour].cp;
         };
-        double daily[gridH]{};
+        const uint64_t start=uint64_t(round((mid-.5*dt)/6.));
+        const uint64_t end=start+uint64_t(round(dt/6.));
+        double daily[gridH]{},weight[cellCount]{},areaSum=0.;
         if(average) for(int y=0;y<gridH;++y) daily[y]=dayMean(sites[y*gridW].normal,sun);
+        // Each column has its own inventory. All area integrals below
+        // still run in a fixed order, including on multicore machines.
+        auto solve=[&](Column& c) {
+            const int i=int(&c-cells.data());
+            const auto& s=sites[i];
+            const double cosine=average ? daily[i/gridW] : fmax(0.,s.normal.dot(sun.dir));
+            // Stagger absorption updates between cells, independent of frame rate.
+            const uint64_t offset=(i*37)%100;
+            exchange(c,fmax(0.,sun.flux*cosine-loss[i]),dt,s.inertia,
+                     (start+offset)/100!=(end+offset)/100);
+            const auto local=Mixture(c.gas);
+            weight[i]=exp(-gravity*s.elevation*local.molar()/(gasConstant*c.air));
+        };
+#ifdef _MSC_VER
+        std::for_each(std::execution::par,cells.begin(),cells.end(),solve);
+#else
+        std::for_each(cells.begin(),cells.end(),solve);
+#endif
         for(int i=0;i<cellCount;++i) {
             const auto& s=sites[i];
-            auto& c=cells[i];
-            const double cosine=average ? daily[i/gridW] : fmax(0.,s.normal.dot(sun.dir));
-            exchange(c,fmax(0.,sun.flux*cosine-loss[i]),dt);
+            const auto& c=cells[i];
+            areaSum+=s.area*weight[i];
             const double shipped=s.area*exported(c.gas);
             capacity+=shipped;
             energy+=shipped*c.air;
@@ -227,7 +312,7 @@ struct Climate {
         // Debit only the representable change, including at the 6 s step.
         const double escape=total[O2]>0. ? fmin(1.,escapeRate(sun)*dt/total[O2]) : 0.;
         double removed=0.;
-        for(double& v:total) v/=planetArea;
+        for(double& v:total) v/=areaSum;
         for(int i=0;i<cellCount;++i) {
             auto& c=cells[i];
             auto& gas=c.gas;
@@ -235,7 +320,7 @@ struct Climate {
             // Each gas carries sensible heat out at its local temperature.
             const double retained=localCapacity-exported(gas);
             for(int j=0;j<gasCount;++j)
-                gas[j]+=(total[j]*sites[i].weight-gas[j])*(j==Vapour ? wetRate : dryRate);
+                gas[j]+=(total[j]*weight[i]-gas[j])*(j==Vapour ? wetRate : dryRate);
             const double previous=gas[O2];
             gas[O2]-=previous*escape;
             removed+=(previous-gas[O2])*sites[i].area;

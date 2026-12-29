@@ -7,7 +7,7 @@ constexpr int gridW=120,gridH=60,cellCount=gridW*gridH;
 constexpr double planetArea=2.*tau*radius*radius;
 struct Site {
     Vec normal;
-    double area,elevation,weight;
+    double area,elevation,weight,inertia;
 };
 
 inline int cellIndex(double longitude,double latitude) {
@@ -29,8 +29,18 @@ inline const std::vector<Site>& grid() {
                     z+=atlas.elevation(lon+u*da/3.,lat+v*da/3.)/9.;
             }
             double a=radius*radius*da*(sin(lat+.5*da)-sin(lat-.5*da));
-            double weight=exp(-z/10700.);
-            result[i]={radial(lon,lat),a,z,weight};
+            double sum=0.,pixels=0.;
+            if(!atlas.inertia.empty()) {
+                for(int v=0;v<12;++v) for(int u=0;u<12;++u) {
+                    const int j=(i/gridW)*12+v;
+                    const double strip=sin((j+.5)*tau/Atlas::w);
+                    const auto value=atlas.inertia[atlas.idx(12*(i%gridW)+u,j)];
+                    if(value) { sum+=value*strip; pixels+=strip; }
+                }
+            }
+            // Reference hydrostatic distribution for the cold start only.
+            const double weight=exp(-z/10700.);
+            result[i]={radial(lon,lat),a,z,weight,pixels>0 ? sum/pixels : 207.};
             total+=weight*a;
         }
         for(auto& site:result) site.weight*=planetArea/total;

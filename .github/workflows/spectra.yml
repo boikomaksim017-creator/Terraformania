@@ -1,0 +1,23 @@
+name: Mars spectral tables
+on:
+  push:
+    branches: [data/thermal-v010]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tables:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install numpy==2.3.5
+      - run: python3 -u data/thermal.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: Mars-thermal
+          path: build/thermal/output/
+          if-no-files-found: error

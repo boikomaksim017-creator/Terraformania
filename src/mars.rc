@@ -1,2 +1,4 @@
 101 RCDATA "mola.bin"
 102 RCDATA "polar.bin"
+103 RCDATA "inertia.bin"
+104 RCDATA "spectra.bin"

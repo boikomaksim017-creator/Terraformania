@@ -117,6 +117,87 @@ static void checkGlaciers() {
     for(double z:air.sheet.h) assert(z>=0.);
     compare(air.budget(),after);
 }
+static void checkSpectrum() {
+    Column c;
+    c.ground=260.;
+    c.air=c.nearAir=200.;
+    auto flux=[&](Gas gas,double pressure,Gas add=N2,double amount=0.) {
+        c.gas={};
+        c.gas[gas]=pressure/gravity-amount;
+        c.gas[add]+=amount;
+        Mixture mix(c.gas);
+        assert(fabs(mix.pressure()-pressure)<1.e-7);
+        auto r=ir::transfer(c,mix);
+        const double surface=ir::emissivity*ir::flux(c.ground);
+        assert(r.absorbed>=0 && r.absorbed<=surface && r.down>=0 && r.space>0);
+        // Net ground + air + escaping flux (W/m²), including IR reflection.
+        assert(fabs((r.toGround()-surface)+(r.absorbed-r.airLoss())+r.space)<1.e-9);
+        return r;
+    };
+    const auto carbon=flux(CO2,610.),nitrogen=flux(N2,610.);
+    assert(carbon.down>nitrogen.down && carbon.space<nitrogen.space);
+    std::printf("HITRAN 610 Pa, 260/200 K: CO2 %.4f, N2 %.4f W/m2 to space\n",carbon.space,nitrogen.space);
+    const auto dense=flux(CO2,100000.),hydrogen=flux(CO2,100000.,H2,25.);
+    assert(dense.down>carbon.down && hydrogen.down>dense.down);
+    assert(flux(CO2,100000.,CH4,25.).space<dense.space);
+    std::printf("HITRAN 100 kPa: CO2 %.4f, CO2 + H2 %.4f W/m2 to space\n",dense.space,hydrogen.space);
+    for(Gas gas:ir::lineGas) assert(flux(gas,610.).absorbed>0.);
+    // The strongest band of CO2 must be near 15 micrometres.
+    flux(CO2,610.);
+    const auto depth=ir::absorption(c,Mixture(c.gas));
+    assert(depth.lines[4]>depth.lines[7] && depth.lines[4]>depth.lines[1]);
+    const auto first=ir::evaluate(c,Mixture(c.gas),true);
+    const auto repeat=ir::evaluate(c,Mixture(c.gas),false);
+    assert(fabs(first.space-repeat.space)<1.e-9);
+    c.air=130.;
+    const auto high=layerAt(c,7);
+    assert(high.temperature<128. && high.temperature==profileTemperature(c,Mixture(c.gas),boundaries[7]));
+}
+
+static void checkSites(const World& scene,Vec point) {
+    auto range=[&](double inertia) {
+        Column c=scene.climate.at(point);
+        double lo=500.,hi=0.;
+        for(int i=0;i<720;++i) {
+            const Sun sun(scene.seconds()+(i+.5)*solSeconds/240.);
+            Climate::exchange(c,sun.flux*fmax(0.,point.dot(sun.dir)),solSeconds/240.,inertia);
+            if(i>=480) { lo=fmin(lo,c.ground); hi=fmax(hi,c.ground); }
+        }
+        return hi-lo;
+    };
+    const double dust=range(42.),ref=range(207.),rock=range(1500.);
+    assert(ref>70. && ref<120. && rock<ref && ref<dust);
+    std::printf("Same forcing, ground swing at I=42 / 207 / 1500: %.2f / %.2f / %.2f K\n",dust,ref,rock);
+    ClimateMap view;
+    auto idx=cellIndex(point.longitude(),point.latitude());
+    const auto& cell=scene.climate.cells[idx];
+    const auto mixture=Mixture(cell.gas);
+    view.update(scene.climate,Chart::pressure);
+    assert(fabs(view.pixels[idx].value-mixture.pressure()/1200.)<1.e-6);
+    view.update(scene.climate,Chart::temperature);
+    assert(fabs(view.pixels[idx].value-(surfaceAir(cell,mixture)-133.15)/160.)<1.e-6);
+    const auto before=scene.climate.budget();
+    const auto a=radial(227.125*deg,17.375*deg),b=radial(227.875*deg,15.125*deg);
+    assert(&scene.climate.at(a)==&scene.climate.at(b));
+    assert(fabs(atlas.thermalInertia(a.longitude(),a.latitude())-92.)<.001);
+    assert(fabs(atlas.thermalInertia(b.longitude(),b.latitude())-71.)<.001);
+    assert(atlas.thermalInertia(0.,0.)==atlas.thermalInertia(tau,0.));
+    const auto sample=[&](Vec p) {
+        const auto local=scene.climate.local(p,scene.seconds());
+        assert(local.valid());
+        const double pressure=Mixture(local.gas).pressure();
+        std::printf("MOLA %.0f m, pressure %.2f Pa, ground %.2f C, low air %.2f C\n",
+            atlas.elevation(p.longitude(),p.latitude()),pressure,local.ground-273.15,layerAt(local,0).temperature-273.15);
+        return local;
+    };
+    auto peak=sample(a),slope=sample(b),basin=sample(radial(70.*deg,-42.*deg));
+    assert(Mixture(peak.gas).pressure()<Mixture(slope.gas).pressure());
+    assert(Mixture(slope.gas).pressure()<Mixture(basin.gas).pressure());
+    assert(peak.ground!=slope.ground && peak.nearAir!=slope.nearAir);
+    assert(scene.climate.local(a,scene.seconds()).ground==peak.ground);
+    compare(before,scene.climate.budget());
+}
+
 static void checkSol() {
     const double lon=267.13*deg;
     const Vec site=radial(lon,1.60*deg);
@@ -124,6 +205,8 @@ static void checkSol() {
     time+=(10.+37./60.-Sun(time).hour(lon))*solSeconds/24.;
     World scene;
     scene.integrate(uint64_t(round(time/6.)),true);
+    checkSites(scene,site);
+    double fine=0.;
     for(uint64_t stride:{60u,600u}) {
         World w=scene;
         double low[3]={500,500,500},high[3]{};
@@ -149,12 +232,17 @@ static void checkSol() {
         }
         const double ground=high[0]-low[0],nearGround=high[1]-low[1],upper=high[2]-low[2];
         std::printf("Step %.0f s, daily ranges %.2f / %.2f / %.2f K\n",stride*6.,ground,nearGround,upper);
-        assert(crossed && ground>70. && ground<120. && nearGround>45. && upper>35.);
+        // The measured TES cell is very dusty (I ≈ 42). Check convergence
+        // separately from the reference material tested below.
+        assert(crossed && ground>100. && ground<155. && nearGround>45. && upper>35.);
+        if(stride==60) fine=ground;
+        else assert(fabs(ground-fine)<7.);
         assert(ground>nearGround && nearGround>upper);
     }
 }
 int main() {
     assert(atlas.load());
+    checkSpectrum();
     checkSol();
     checkExchange();
     checkGlaciers();
@@ -244,6 +332,7 @@ int main() {
         assert(a.gas==b.gas && a.air==b.air && a.ground==b.ground && a.dry==b.dry &&
                a.ice==b.ice && a.bound==b.bound && a.haze==b.haze && a.dust==b.dust &&
                a.core==b.core && a.bulk==b.bulk && a.loss==b.loss && a.nearAir==b.nearAir &&
+               a.absorb==b.absorb && a.back==b.back && a.out==b.out &&
                a.substrate==b.substrate && a.minGround==b.minGround && a.maxGround==b.maxGround &&
                a.minAir==b.minAir && a.maxAir==b.maxAir);
     }

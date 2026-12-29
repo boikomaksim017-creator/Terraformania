@@ -9,7 +9,7 @@ inline const wchar_t* heightsText[]={L"0–10 м",L"10–100 м",L"100 м – 1 
     L"5–15 км",L"15–50 км",L"50–100 км",L"выше 100 км"};
 
 inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,double time=0.) {
-    const auto& c=climate.at(p);
+    const auto c=climate.local(p,time);
     const auto a=layerAt(c,layer);
     const auto b=climate.budget();
     const auto local=fields.section(p);
@@ -44,7 +44,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         SelectObject(dc,fonts[style]);
         TextOutW(dc,x,y,value,int(wcslen(value)));
     };
-    text(24,16,2,ink,false,L"Атмосфера и лёд Марса");
+    text(24,16,2,ink,false,L"Атмосфера и поверхность");
     text(736,19,1,warm,true,L"%.2f°%ls   %.2f°E",fabs(p.latitude()/deg),p.z<0?L"S":L"N",p.longitude()/deg);
     text(24,50,0,cold,false,L"Слой %d / 8     %ls",layer+1,heightsText[layer]);
     text(736,50,3,grey,true,L"PgUp / PgDn   высота      ·      I   закрыть");
@@ -99,8 +99,8 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         text(24,574,0,ink,false,L"%ls",legends[int(chart)]);
         // Values in both ice maps are log(1 + thickness / reference).
         static const wchar_t* labels[][5]={
-            {}, {L"−110", L"−80", L"−50", L"−20", L"+10"},
-            {L"200",L"400",L"600",L"800",L"1 000"},
+            {}, {L"−140", L"−100", L"−60", L"−20", L"+20"},
+            {L"0",L"300",L"600",L"900",L"1 200"},
             {L"0",L"25",L"50",L"75",L"100"},
             {L"0",L"0,1",L"0,2",L"0,3",L"0,4"},
             {L"0",L"1 мм",L"10 м",L"1 км",L"4 км"},
@@ -153,12 +153,20 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         else text(24,646,0,ink,false,L"В этой ячейке расчётная скорость течения равна нулю.");
         text(24,672,3,grey,false,L"В основе толщины лежит оцифрованная карта отложений. Пылевые прослойки смоделированы.");
     } else {
-        text(24,621,0,ink,false,L"Многолетняя полярная толща в этой точке отсутствует.");
-        text(24,646,0,cold,false,L"G    Разрезы северного и южного ледников");
-        text(24,672,3,grey,false,L"В площадь шапок входят участки с ≥ 1 кг/м² льда H₂O или CO₂.");
+        const double ti=atlas.thermalInertia(p.longitude(),p.latitude());
+        const auto& cell=grid()[cellIndex(p.longitude(),p.latitude())];
+        const double inertia=ti>0. ? ti : cell.inertia;
+        const auto radiation=ir::transfer(c,air);
+        text(24,618,0,ink,false,L"Тепловая инерция  ·  %ls",ti>0. ? L"TES" : L"оценка");
+        text(736,618,1,cold,true,L"%.0f Дж/(м²·К·√с)",inertia);
+        text(24,645,0,grey,false,L"ИК от атмосферы");
+        text(325,645,1,warm,true,L"%.1f Вт/м²",radiation.down);
+        text(376,645,0,grey,false,L"ИК в космос");
+        text(736,645,1,ink,true,L"%.1f Вт/м²",radiation.space);
+        text(24,672,3,grey,false,L"Расчёт точки по высоте MOLA. На картах показаны средние условия ячейки 3° × 3°.");
     }
     rect(24,699,712,1,line);
-    text(24,711,0,grey,false,L"Замеры за текущий сол");
+    text(24,711,0,grey,false,L"Оценка за текущий сол");
     text(433,711,1,warm,true,L"Грунт  %.1f … %.1f °C",c.minGround-273.15,c.maxGround-273.15);
     text(736,711,1,cold,true,L"Воздух у земли  %.1f … %.1f °C",c.minAir-273.15,c.maxAir-273.15);
     SelectObject(dc,oldFont);

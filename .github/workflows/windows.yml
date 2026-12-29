@@ -24,7 +24,7 @@ jobs:
           ./security/defender.ps1 -Stage Build
           "MARS_BUILD_HASH=$((Get-FileHash 'build/Mars.exe').Hash)" >> $env:GITHUB_ENV
 
-      - name: Check daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
+      - name: Check HITRAN, MGS TES, local pressure, daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
         run: |
           $failed = @()
           foreach ($test in 'relief','scale','ground','engine','planet','climate') {
@@ -63,7 +63,7 @@ jobs:
             } finally { $png.Dispose() }
           }
 
-          foreach ($name in 'atmosphere','glacier','cycle') {
+          foreach ($name in 'atmosphere','glacier','cycle','olympus','slope') {
             $panel = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
             try {
               if ($panel.Width -ne 760 -or $panel.Height -ne 744 -or

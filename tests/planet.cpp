@@ -176,8 +176,8 @@ void checkSave() {
     assert(dst.world.climate.cells[47].gas==src.world.climate.cells[47].gas);
     dst.world.climate.history.escaped=-1.;
     assert(!storage::write(path,dst));
-    for(uint32_t version:{1u,2u,3u,4u,5u}) {
-        // Recreate the packed v0.5 through v0.8.1 layouts, including the checksum.
+    for(uint32_t version:{1u,2u,3u,4u,5u,6u}) {
+        // Recreate the packed v0.5 through v0.9.0 layouts, including the checksum.
         std::vector<char> old;
         auto put=[&](auto v){
             const auto p=reinterpret_cast<const char*>(&v);
@@ -208,7 +208,12 @@ void checkSave() {
             for(const auto& c:src.world.climate.cells) { put(c.loss); put(c.core); }
             for(double height:src.world.climate.sheet.h) put(height);
         }
-        if(version==5) for(const auto& c:src.world.climate.cells) storage::thermal(c,put);
+        if(version>=5) for(const auto& c:src.world.climate.cells) storage::thermal(c,put);
+        if(version==6) {
+            put(uint32_t(src.orbit.target));
+            put(src.world.climate.history.escaped);
+            put(src.world.climate.history.start);
+        }
         put(uint32_t(0));
         const auto hash=storage::checksum(old);
         memcpy(old.data()+old.size()-4,&hash,4);
@@ -217,7 +222,11 @@ void checkSave() {
         out.close();
         assert(storage::read(path,dst) && dst.orbit.enabled==(version>=2));
         assert(dst.world.ticks==src.world.ticks);
-        assert(dst.world.climate.history.start==1 && dst.world.climate.history.escaped==0.);
+        if(version==6) {
+            assert(dst.orbit.target==src.orbit.target);
+            assert(dst.world.climate.history.escaped==src.world.climate.history.escaped);
+            assert(dst.world.climate.history.start==src.world.climate.history.start);
+        } else assert(dst.world.climate.history.start==1 && dst.world.climate.history.escaped==0.);
         if(version<3) assert(dst.world.temperature(0)==201.);
         else {
             const auto& c=dst.world.climate;
@@ -233,7 +242,7 @@ void checkSave() {
             assert(c.sheet.h[0]==atlas.polar[0]);
         }
         assert(storage::write(path,dst));
-        auto backup=path; backup+=(version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
+        auto backup=path; backup+=(version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
         assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
     }
     assert(std::filesystem::remove(path));
@@ -244,5 +253,5 @@ int main() {
     checkGeography();
     checkSpace();
     checkSave();
-    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.8.1 saves passed.");
+    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.9.0 saves passed.");
 }

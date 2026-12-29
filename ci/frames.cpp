@@ -161,8 +161,8 @@ int main() {
         std::printf("%ls %dx%d\n",scene.name,view.w,view.h);
     }
     if(!result && (!gpu.cache.misses || gpu.builds!=9)) result=8;
-    for(int shot=0;shot<4;++shot) {
-        const bool glacier=shot==1,cycle=shot==2;
+    for(int shot=0;shot<6;++shot) {
+        const bool glacier=shot==1,cycle=shot==2 || shot>=4;
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         {
             Gdiplus::Graphics graphics(&panel);
@@ -171,12 +171,14 @@ int main() {
             const auto chart=shot==3 ? Chart::natural : cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
             const auto& climate=cycle ? site.climate : glacier ? summer : daily.climate;
             fields.update(climate,chart);
-            const Vec p=cycle ? radial(267.13*deg,1.6*deg) :
+            const Vec p=shot==4 ? radial(227.125*deg,17.375*deg) :
+                        shot==5 ? radial(227.875*deg,15.125*deg) :
+                        cycle ? radial(267.13*deg,1.6*deg) :
                         glacier ? radial(357.82*deg,81.01*deg) : radial(270.*deg,12.*deg);
-            drawPanel(dc,climate,p,cycle ? 1 : 0,chart,cycle ? siteTime : glacier ? seasonTime(90*deg) : daily.seconds());
+            drawPanel(dc,climate,p,shot==2 ? 1 : 0,chart,cycle ? siteTime : glacier ? seasonTime(90*deg) : daily.seconds());
             graphics.ReleaseHDC(dc);
         }
-        if(panel.Save(shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
+        if(panel.Save(shot==4 ? L"olympus.png" : shot==5 ? L"slope.png" : shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
     }
     Gdiplus::GdiplusShutdown(token);
     return result;

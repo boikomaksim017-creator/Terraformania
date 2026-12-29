@@ -6,6 +6,7 @@
 #include <windows.h>
 #endif
 #include "terrain.hpp"
+#include "radiation.hpp"
 #include <vector>
 #include <cstdio>
 
@@ -15,7 +16,7 @@ struct Material { float east,north,tone,elevation; };
 struct Atlas {
     static constexpr int w=1440,h=720;
     std::vector<int16_t> samples;
-    std::vector<uint16_t> polar;
+    std::vector<uint16_t> polar,inertia;
     std::vector<Material> material;
     short section[count]{};
 
@@ -23,9 +24,22 @@ struct Atlas {
         return (y<0?0:y>=h?h-1:y)*w+(x<0?x+w:x>=w?x-w:x);
     }
     double get(int x,int y) const { return samples[idx(x,y)]; }
+    // Putzig TES. Zero marks no retrieval. Renormalise valid corner weights.
+    double thermalInertia(double lon,double lat) const {
+        auto [i,j,u,v]=cell(lon,lat);
+        double sum=0.,area=0.;
+        for(int y=0;y<2;++y) for(int x=0;x<2;++x) {
+            double a=(x?u:1.-u)*(y?v:1.-v);
+            double ti=inertia[idx(i+x,j+y)];
+            if(ti>0.) { sum+=a*ti; area+=a; }
+        }
+        return area>0. ? sum/area : 0.;
+    }
     bool load() {
+        if(!ir::tables.load()) return false;
         samples.resize(w*h);
         polar.resize(iceSize);
+        inertia.resize(w*h);
 #ifdef _WIN32
         auto data=FindResourceW(nullptr,MAKEINTRESOURCEW(101),MAKEINTRESOURCEW(10));
         if(!data || SizeofResource(nullptr,data)!=w*h*2) return false;
@@ -37,6 +51,11 @@ struct Atlas {
         p=LockResource(LoadResource(nullptr,data));
         if(!p) return false;
         memcpy(polar.data(),p,iceSize*2);
+        data=FindResourceW(nullptr,MAKEINTRESOURCEW(103),MAKEINTRESOURCEW(10));
+        if(!data || SizeofResource(nullptr,data)!=w*h*2) return false;
+        p=LockResource(LoadResource(nullptr,data));
+        if(!p) return false;
+        memcpy(inertia.data(),p,w*h*2);
 #else
         auto f=std::fopen("src/mola.bin","rb");
         if(!f) return false;
@@ -48,6 +67,11 @@ struct Atlas {
         const auto m=std::fread(polar.data(),2,iceSize,f);
         std::fclose(f);
         if(m!=iceSize) return false;
+        f=std::fopen("src/inertia.bin","rb");
+        if(!f) return false;
+        const auto ni=std::fread(inertia.data(),2,w*h,f);
+        std::fclose(f);
+        if(ni!=w*h) return false;
 #endif
         // Derive slopes and a restrained reflectance proxy from measured
         // elevation. No satellite colour image is implied. The slopes are

@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.9.0";
+constexpr wchar_t title[]=L"Марс · v0.10.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -134,7 +134,11 @@ void caption(HWND w) {
         const auto& active=gpu ? gpu->cache : cache;
         double percent=100.*double(active.hits)/double(active.hits+active.misses+1);
         wchar_t extra[120]{};
-        if(!orbit.enabled) swprintf_s(extra,L"  %.1f K  LOD %ls  кэш %.0f%%",info.kelvin,reduced?L"−":L"1",percent);
+        if(!orbit.enabled) {
+            refreshFields();
+            const auto local=observed->local(p,info.display);
+            swprintf_s(extra,L"  %.1f K  LOD %ls  кэш %.0f%%",local.ground,reduced?L"−":L"1",percent);
+        }
         swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
            title,status,gpu ? (warp ? L"D3D11 WARP" : L"D3D11") : L"CPU",fps,frameMs,
            geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);

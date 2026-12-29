@@ -4,7 +4,7 @@
 namespace mars {
 enum class Chart { natural,temperature,pressure,humidity,soil,water,dry };
 constexpr const wchar_t* legends[]={
-    L"Рельеф",L"Воздух   −110 … +10 °C", L"Давление   200 … 1 000 Па",
+    L"Рельеф",L"Воздух   −140 … +20 °C", L"Давление   0 … 1 200 Па",
     L"Влажность   0 … 100 %", L"Вода в грунте   0 … 0,4 кг/м²",
     L"Лёд H₂O   0 … 4 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог."
 };
@@ -67,8 +67,8 @@ struct ClimateMap {
             const double water=c.ice/densityIce,dry=c.dry/densityCO2;
             double v=0;
             switch(chart) {
-                case Chart::temperature: v=(surfaceAir(c,Mixture(c.gas))-163.15)/120.; break;
-                case Chart::pressure: v=(Mixture(c.gas).pressure()-200.)/800.; break;
+                case Chart::temperature: v=(surfaceAir(c,Mixture(c.gas))-133.15)/160.; break;
+                case Chart::pressure: v=Mixture(c.gas).pressure()/1200.; break;
                 case Chart::humidity: v=humidity(c,Mixture(c.gas)); break;
                 case Chart::soil: v=c.bound/.4; break;
                 case Chart::water: v=iceScale(water); break;
