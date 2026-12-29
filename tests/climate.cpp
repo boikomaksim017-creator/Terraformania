@@ -1,6 +1,7 @@
 #include "../src/save.hpp"
 #include "../src/maps.hpp"
 #include <cassert>
+#include <algorithm>
 #include <cstdio>
 #include <chrono>
 #include <string>
@@ -66,9 +67,52 @@ static void checkExchange() {
     assert(fabs(frostPoint(saturationPa(195.))-195.)<.001);
     assert(fabs(dryPoint(610.)-148.)<.01);
 }
+static void checkGlaciers() {
+    Climate air;
+    fields.update(air,Chart::water);
+    auto h=[](double lon,double lat) { return fields.section(radial(lon*deg,lat*deg)).water; };
+    assert(h(357.82,81.01)>1300 && h(357.82,81.01)<1600);
+    assert(fabs(h(357.82,80.999999)-h(357.82,81.000001))<.01);
+    assert(fabs(h(-.000001,81.)-h(.000001,81.))<.01);
+    assert(h(0.,90.)==h(211.,90.) && h(0.,-90.)==h(133.,-90.));
+    assert(h(1.,-85.90)>3400 && h(0.,-90.)>1500 && h(0.,65.)<.01);
+    const auto initial=air.budget();
+    const double north=initial.waterCap[0]/densityIce/1.e9,south=initial.waterCap[1]/densityIce/1.e9;
+    std::printf("SHARAD %.0f km3, MARSIS %.0f km3; %.1f m at 81.01 N, 357.82 E\n",
+                north,south,h(357.82,81.01));
+    assert(north>800000 && north<860000 && south>1400000 && south<1800000);
+    assert(air.sheet.motion(radial(deg,-85.90*deg),air.cells).mmPerYear>0.);
+    assert(Glacier::mobility(1000.,200.)>Glacier::mobility(1000.,165.));
+    assert(Glacier::mobility(0.,190.)==0.);
+    auto& c=air.cells[0];
+    c.ice=c.dry=0.;
+    c.ground=249.; c.air=235.;
+    const auto wet=c.sheetMass()+c.gas[Vapour]+c.bound+c.haze;
+    Climate::exchange(c,350.,300.);
+    assert(c.loss>0 && c.sheetMass()<c.bulk);
+    assert(fabs(c.sheetMass()+c.ice+c.gas[Vapour]+c.bound+c.haze-wet)<1.e-8);
+    auto after=air.budget();
+    air.sheet.advance(air.cells,solSeconds);
+    compare(air.budget(),after);
+    assert(c.loss==0.);
+    // Isolate a thick donor across longitude zero. Actual flow, independent
+    // of sublimation, must reach lower neighbours on both sides of the seam.
+    for(auto& d:air.cells) { d.ice=d.dry=0.; d.core=211.; }
+    for(double& z:air.sheet.h) z=0.;
+    const int peak=iceW*24;
+    air.sheet.h[peak]=3700.;
+    air.sheet.collect(air.cells);
+    after=air.budget();
+    air.sheet.advance(air.cells,solSeconds);
+    assert(air.sheet.h[peak]<3700. && air.sheet.h[westOf(peak)]>0. && air.sheet.h[peak+1]>0.);
+    assert(air.sheet.h[peak+iceW]>0. && air.sheet.h[peak-iceW]>0.);
+    for(double z:air.sheet.h) assert(z>=0.);
+    compare(air.budget(),after);
+}
 int main() {
     assert(atlas.load());
     checkExchange();
+    checkGlaciers();
     World w;
     double area=0;
     for(auto& site:grid()) area+=site.area;
@@ -79,9 +123,9 @@ int main() {
     const int equator=cellCount/2;
     sample.cells[equator].ice=0; sample.cells[equator].dry=0;
     sample.cells[equator+1].ice=densityIce*.001; sample.cells[equator+1].dry=densityCO2*.006;
-    sample.cells[equator+2].ice=densityIce*1000.; sample.cells[equator+2].dry=densityCO2*3.;
+    sample.cells[equator+2].ice=densityIce*4000.; sample.cells[equator+2].dry=densityCO2*3.;
     for(int i=0;i<gridW;++i) {
-        sample.cells[i].ice=(i==0 ? densityIce*1000. : 0.);
+        sample.cells[i].ice=(i==0 ? densityIce*4000. : 0.);
         sample.cells[i].dry=(i==0 ? densityCO2*3. : 0.);
     }
     for(auto mode:{Chart::dry,Chart::water}) {
@@ -92,7 +136,7 @@ int main() {
         double sum=0;
         for(int i=0;i<gridW;++i) sum+=fields.pixels[i].value;
         assert(fabs(sum-1.)<1.e-6 && fields.pixels[1].value==fields.pixels[gridW-1].value);
-        assert(fields.depth[0].water==1000 && fields.depth[0].dry==3 && fields.depth[1].water==0);
+        assert(fields.depth[0].water==4000 && fields.depth[0].dry==3 && fields.depth[1].water==0);
     }
     checkLayer(w.climate.cells[cellCount/2]);
     double lowest=initial.meanPressure(),highest=lowest,maxRH=0;
@@ -142,12 +186,18 @@ int main() {
     src.world=w;
     assert(storage::write(path,src) && storage::read(path,dst));
     assert(std::filesystem::remove(path));
-    src.world.integrate(610); dst.world.integrate(610);
+    src.world.integrate(15000); dst.world.integrate(15000);
+    assert(src.world.climate.sheet.h==dst.world.climate.sheet.h);
+    assert(!std::equal(w.climate.sheet.h.begin(),w.climate.sheet.h.end(),atlas.polar.begin()));
+    Save bad=dst;
+    bad.world.climate.sheet.h[4]=-1.;
+    assert(!storage::write(path,bad));
     for(int i=0;i<cellCount;++i) {
         const auto& a=src.world.climate.cells[i];
         const auto& b=dst.world.climate.cells[i];
         assert(a.gas==b.gas && a.air==b.air && a.ground==b.ground && a.dry==b.dry &&
-               a.ice==b.ice && a.bound==b.bound && a.haze==b.haze && a.dust==b.dust);
+               a.ice==b.ice && a.bound==b.bound && a.haze==b.haze && a.dust==b.dust &&
+               a.core==b.core && a.bulk==b.bulk && a.loss==b.loss);
     }
     compare(dst.world.climate.budget(),initial);
     std::puts("Conservation, all layers, frost, gas fractions, humidity and full climate restore passed.");

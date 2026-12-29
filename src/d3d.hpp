@@ -22,8 +22,8 @@ class DirectRenderer {
     ComPtr<ID3D11BlendState> blendState;
     ComPtr<ID3D11Buffer> constants;
 
-    ComPtr<ID3D11ShaderResourceView> map,weatherMap;
-    ComPtr<ID3D11Texture2D> weather;
+    ComPtr<ID3D11ShaderResourceView> map,weatherMap,sheetMap;
+    ComPtr<ID3D11Texture2D> weather,sheetTexture;
     unsigned uploaded=~0u;
     ComPtr<ID3D11SamplerState> sampler;
     unsigned surveyVersion=0;
@@ -134,6 +134,10 @@ class DirectRenderer {
         t.Usage=D3D11_USAGE_DEFAULT;
         if(FAILED(device->CreateTexture2D(&t,nullptr,&weather)) ||
            FAILED(device->CreateShaderResourceView(weather.Get(),nullptr,&weatherMap))) return false;
+        t.Width=iceW; t.Height=iceH*2;
+        t.Format=DXGI_FORMAT_R32_FLOAT;
+        if(FAILED(device->CreateTexture2D(&t,nullptr,&sheetTexture)) ||
+           FAILED(device->CreateShaderResourceView(sheetTexture.Get(),nullptr,&sheetMap))) return false;
         D3D11_SAMPLER_DESC d{};
         d.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
         d.AddressU=D3D11_TEXTURE_ADDRESS_WRAP;
@@ -199,15 +203,17 @@ public:
         };
         set(data.front,g.front,g.r);
         set(data.right,g.right,fields.chart==Chart::natural ? 0. : 1.);
-        set(data.up,g.up,0.);
+        set(data.up,g.up,fields.chart==Chart::water ? 1. : 0.);
         set(data.solar,sun.dir,sun.flux/590.);
         bind(w,h);
         if(uploaded!=fields.revision) {
             ctx->UpdateSubresource(weather.Get(),0,nullptr,fields.pixels.data(),UINT(gridW*sizeof(Reading)),0);
+            ctx->UpdateSubresource(sheetTexture.Get(),0,nullptr,fields.glacier.data(),UINT(iceW*sizeof(float)),0);
             uploaded=fields.revision;
         }
         ctx->PSSetShaderResources(4,1,map.GetAddressOf());
         ctx->PSSetShaderResources(5,1,weatherMap.GetAddressOf());
+        ctx->PSSetShaderResources(6,1,sheetMap.GetAddressOf());
         ctx->PSSetSamplers(0,1,sampler.GetAddressOf());
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);
         draw(3,1);

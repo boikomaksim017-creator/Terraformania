@@ -17,10 +17,11 @@ struct Rect { float4 bounds, colour; };
 StructuredBuffer<float2> edges : register(t0);
 StructuredBuffer<Rock> rocks : register(t1);
 StructuredBuffer<Rect> marks : register(t2);
-struct Lighting { float4 gain; float2 deposit; };
+struct Lighting { float4 gain; float2 deposit; float4 bedding; };
 StructuredBuffer<Lighting> sunlight : register(t3);
 Texture2D<float4> atlas : register(t4);
 Texture2D<float4> climate : register(t5);
+Texture2D<float> polar : register(t6);
 SamplerState linearMap : register(s0);
 struct Vertex {
     float4 pos : SV_POSITION;
@@ -135,6 +136,18 @@ float3 globe(float2 p) {
     float power=sqrt((.63*direct+.37*direct/(mu+direct+.04)+.034*dust)*solar.w);
     float air=(1.-mu)*(1.-mu)*(1.-mu)*dust;
     float4 cell=climate.SampleLevel(linearMap,float2(lon,-2.*lat)/6.28318530718+float2(0,.5),0);
+    float row=(1.57079632679-abs(lat))*229.183118052;
+    if(row<84.) {
+        float v=(clamp(row,.5,83.5)+(lat<0. ? 84. : 0.))/168.;
+        float h=polar.SampleLevel(linearMap,float2(lon/6.28318530718,v),0);
+        cell.x+=(1.-cell.x)*curve(h/.05);
+        if(upAxis.w>.5) {
+            float level=h<=.001 ? .25*log(1.+h*100000.)/log(101.) :
+                        h<=10. ? .25+.25*log(max(.001,h)*1000.)/log(10000.) :
+                        .5+.5*log(1.+(h-10.)/600.)/log(7.65);
+            cell.z=max(cell.z,saturate(level));
+        }
+    }
     if(rightAxis.w>.5) {
         float t=cell.z*4.;
         float3 c=t<1. ? lerp(rgb(0x122637),rgb(0x236377),t) :
@@ -158,6 +171,36 @@ float3 expose(float3 c,float4 light,float depth) {
     }
     return c*lerp(light.x,light.y,saturate(depth))*float3(1,1.04,1.10)+float3(0,1,3)/255.;
 }
+uint mixBits(uint v) {
+    v=(v^(v>>16))*0x7feb352du;
+    v=(v^(v>>15))*0x846ca68bu;
+    return v^(v>>16);
+}
+float band(float z,float width,float footprint) {
+    if(footprint>=width) return .5;
+    const float t=z/width;
+    const int k=int(floor(t));
+    const float f=t-float(k);
+    const float a=float(mixBits(uint(k))&65535u)/65535.;
+    const float b=float(mixBits(uint(k+1))&65535u)/65535.;
+    return .5+(a+(b-a)*f*f*(3.-2.*f)-.5)*min(1.,2.-2.*footprint/width);
+}
+float3 bedding(float4 s,float d) {
+    const float meters=d*s.y;
+    if(s.z<=0.) return rgb(0x9ca6a8);
+    const float z=s.x+meters*(1.+s.w);
+    const float px=s.y;
+    const float packet=band(z+378.,83.,px);
+    const float bed=band(z-113.,17.,px);
+    const float fine=band(z+81.,4.7,px);
+    const float dust=band(z+10.,1.25,px);
+    const float lamina=band(z,.23,px);
+    const float crust=band(z+865.,36.,px);
+    const float dirt=.025+.34*packet*packet+.47*bed*bed*bed*(.45+crust)+.22*crust*crust*crust+
+                     .37*fine*fine*fine+.29*dust*dust*dust+.15*lamina*lamina;
+    const float basal=min(1.,max(0.,1.-(s.z-meters)/55.));
+    return lerp(rgb(0xc1ccce),rgb(0x684431),saturate(dirt+.32*basal*basal));
+}
 float4 psMain(Vertex v) : SV_TARGET {
     if(layer==3) return float4(globe(v.pos.xy),1.);
     if(layer==2) return marks[v.id].colour;
@@ -172,7 +215,8 @@ float4 psMain(Vertex v) : SV_TARGET {
     float amount=saturate(min(1.,cap.x+cap.y-d)-max(0.,-d));
     float depth=v.pos.y>=edge.y ? -1. : (v.pos.y-edge.x)/clamp(scale*.025,1.8,10.);
     float dry=saturate(min(1.,cap.y-d)-max(0.,-d));
-    float3 ice=lerp(rgb(0x9ca6a8),rgb(0xe2ddd1),dry/max(.001,amount));
+    float3 water=bedding(sunlight[x].bedding,d+.5-cap.y);
+    float3 ice=lerp(water,rgb(0xe2ddd1),dry/max(.001,amount));
     float3 soil=lerp(landscape(v.pos.xy),ice,v.pos.y<edge.y ? amount : 0.);
     return float4(expose(soil,sunlight[x].gain,depth),1.);
 }

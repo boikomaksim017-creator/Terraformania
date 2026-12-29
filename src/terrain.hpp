@@ -16,6 +16,7 @@ constexpr double start = 2344.0 * step;
 
 // Owned by the render thread. A change of section invalidates cached geometry.
 inline const short* survey=heights;
+inline double sheetLift[count]{};
 inline unsigned surveyId=0;
 inline double surveyLon=-1.;
 inline double wrap(double x) { return x - length * floor(x / length); }
@@ -32,8 +33,9 @@ inline double measuredHeight(double x) {
     int i = int(t);
     double f = t - i;
     if (i == count) i = 0;
-    double a = survey[i ? i-1 : count-1], b = survey[i];
-    double c = survey[(i+1)%count], d = survey[(i+2)%count];
+    auto point=[](int j) { return survey[j]+sheetLift[j]; };
+    double a=point(i ? i-1 : count-1), b=point(i);
+    double c=point((i+1)%count), d=point((i+2)%count);
     double m = tangent(b-a,c-b), n = tangent(c-b,d-c);
     return b + f * (m + f * (3*(c-b)-2*m-n + f*(m+n-2*(c-b))));
 }
@@ -299,4 +301,3 @@ struct Surface {
     }
 };
 } // namespace mars
-

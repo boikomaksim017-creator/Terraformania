@@ -6,6 +6,7 @@ namespace mars {
 struct Light {
     float surface,soil,sky,twilight;
     float water,dry; // pixels from the top of the deposit to the mineral bed
+    float horizon,interval,basal,fraction; // bedding origin, m/px, thickness, strain
     float thickness() const { return water+dry; }
 };
 
@@ -20,10 +21,14 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
     const double rise=fmax(0.,up)/fmax(.0001,fabs(along));
     const double power=sqrt(sun.flux/590.);
     double horizon=1.e12;
+    Relief relief(1./scale);
     out.resize(view.w);
     for(int k=0;k<view.w;++k) {
         const int x=dir>0 ? k : view.w-1-k;
-        const double a=asin(clamp((x+.5-view.w*.5)/(radius*scale),-1.,1.));
+        const double offset=(x+.5-view.w*.5)/scale;
+        double a=asin(clamp(offset/radius,-1.,1.));
+        if(cam.span<radius*.28)
+            a=asin(clamp(offset/(radius+relief.height(cam.x+a*radius)),-1.,1.));
         const double altitude=up*cos(a)+along*sin(a);
         const double sky=smooth((altitude+.24)/.42);
         const double low=smooth((altitude+.17)/.19)*(1.-smooth(altitude/.24));
@@ -38,12 +43,70 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
         double soil=.085+.33*sky+.56*power*sqrt(fmax(0.,altitude));
         double air=.045+power*(.52*sky+.55*sqrt(fmax(0.,altitude)));
         const double toward=saturate(.45+along*(x/double(view.w)-.5)*1.1);
-        const auto pos=track.at(cam.x+a*radius);
+        const double site=cam.x+a*radius;
+        const auto pos=track.at(site);
         const auto depth=fields.section(pos);
+        // Trace a regional bedding surface through the section. Small
+        // erosional relief cuts into it. Deeper packets bend towards the bed.
+        double datum=0.,strain=0.;
+        const double h=polarSample(fields.glacier,pos);
+        if(h>0.) {
+            const double regional=.5*(polarSample(fields.glacier,track.at(site-22000.))+
+                                       polarSample(fields.glacier,track.at(site+22000.)));
+            strain=clamp(.24*(regional-h)/fmax(h,100.),-.2,.2);
+            const double u=radius*(pos.x*.83+pos.y*.54),v=radius*(pos.y*.96-pos.x*.28);
+            const double fold=15.*sin(u/3400.+.8*sin(v/7600.))+4.*sin(v/780.+u/1400.)+
+                              1.1*sin(u/207.+.65*sin(v/320.));
+            strain+=.016*sin(u/1450.+v/3100.)+.005*sin(v/290.);
+            const double erosion=relief.height(site)-measuredHeight(site);
+            datum=fold-erosion*.76-(h-polarSample(atlas.polar,pos))-depth.water+h;
+        }
         out[x]={float(lit),float(soil),float(air),float(low*toward*toward*(1.-smooth(cam.span/100000.))),
-                float(scale*depth.water),float(scale*depth.dry)};
+                float(scale*depth.water),float(scale*depth.dry),float(datum),
+                float(1./scale),float(h),float(strain)};
     }
 }
+// Dust packets at several physical scales. Fade subpixel laminae instead
+// of undersampling them. Identical integer sequence in the D3D shader.
+inline float band(float z,float width,float footprint) {
+    if(footprint>=width) return .5f;
+    const float t=z/width;
+    const int k=int(floorf(t));
+    const float f=t-float(k);
+    const float a=float(mixBits(uint32_t(k))&65535u)/65535.f;
+    const float b=float(mixBits(uint32_t(k+1))&65535u)/65535.f;
+    return .5f+(a+(b-a)*f*f*(3.f-2.f*f)-.5f)*fminf(1.f,2.f-2.f*footprint/width);
+}
+inline float dustAt(float z,float px) {
+    const float packet=band(z+378.f,83.f,px);
+    const float bed=band(z-113.f,17.f,px);
+    const float fine=band(z+81.f,4.7f,px);
+    const float dust=band(z+10.f,1.25f,px);
+    const float lamina=band(z,.23f,px);
+    const float crust=band(z+865.f,36.f,px);
+    return .025f+.34f*packet*packet+.47f*bed*bed*bed*(.45f+crust)+.22f*crust*crust*crust+
+           .37f*fine*fine*fine+.29f*dust*dust*dust+.15f*lamina*lamina;
+}
+// Nearby columns usually traverse the same strata. Cache the material
+// coordinate at 1/16 px for this frame; each column still bends independently.
+struct Laminae {
+    struct Entry { int key=-2147483647; float value=0; };
+    std::vector<Entry> cache;
+    Pixel colour(const Light& s,float d) {
+        if(s.basal<=0.f) return 0x9ca6a8;
+        if(cache.empty()) cache.resize(32768);
+        const float meters=d*s.interval;
+        const float z=s.horizon+meters*(1.f+s.fraction);
+        const int key=int(floorf(z*(16.f/s.interval)));
+        auto& e=cache[uint32_t(key)&32767u];
+        if(e.key!=key) {
+            e.key=key;
+            e.value=dustAt((float(key)+.5f)*(s.interval/16.f),s.interval);
+        }
+        const float base=fminf(1.f,fmaxf(0.f,1.f-(s.basal-meters)/55.f));
+        return mix(0xc1ccce,0x684431,saturate(e.value+.32f*base*base));
+    }
+};
 inline Pixel exposure(Pixel c,const Light& s,float depth) {
     const float r=float(c>>16),g=float((c>>8)&255),b=float(c&255);
     float red,green,blue;
@@ -71,6 +134,7 @@ struct Gain {
 };
 inline void illuminate(Surface& view,const Camera& camera,const Sun& sun,std::vector<Light>& light) {
     lighting(view,camera,sun,light);
+    Laminae strata;
     const float inv=1.f/float(fmax(1.8,fmin(10.,view.h*.025/camera.span)));
     struct ExposureRange { Gain air,ground; int first,last,end; };
     std::vector<ExposureRange> columns(view.w);
@@ -89,7 +153,8 @@ inline void illuminate(Surface& view,const Camera& camera,const Sun& sun,std::ve
                 double amount=saturate(fmin(1.,s.water+s.dry-d)-fmax(0.,-d));
                 double dry=saturate(fmin(1.,s.dry-d)-fmax(0.,-d));
                 auto& p=view.pixels[size_t(y)*view.w+x];
-                p=mix(p,mix(0x9ca6a8,0xe2ddd1,dry/fmax(.001,amount)),amount);
+                const auto water=strata.colour(s,float(d+.5)-s.dry);
+                p=amount==1. && !dry ? water : mix(p,mix(water,0xe2ddd1,dry/fmax(.001,amount)),amount);
             }
         }
         columns[x]={{gain(s.sky*(1.015f-.49f*k)),gain(s.sky*(1.18f+.13f*k)),gain(s.sky*(1.28f+.77f*k)),

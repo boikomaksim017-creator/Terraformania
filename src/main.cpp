@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.7.1";
+constexpr wchar_t title[]=L"Марс · v0.8.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -48,13 +48,14 @@ mars::Vec centerPoint(double time) {
 void refreshFields() {
     if(sim->readClimate(lastGeneration,*observed) || mars::fields.chart!=chart)
         mars::fields.update(*observed,chart);
+    else mars::fields.updateTrack();
 }
 LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_ERASEBKGND) return 1;
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
         if(key==VK_ESCAPE || key=='I') { ShowWindow(w,SW_HIDE); return 0; }
-        if(key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
+        if(key=='G' || key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
         }
@@ -118,7 +119,7 @@ void caption(HWND w) {
         swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
            title,status,gpu ? (warp ? L"D3D11 WARP" : L"D3D11") : L"CPU",fps,frameMs,
            geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);
-    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   I · атмосфера   F1 · помощь",title,status,geo);
+    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   G · ледники   I · атмосфера   F1 · помощь",title,status,geo);
     if(panel && IsWindowVisible(panel)) {
         wchar_t label[56]{};
         swprintf_s(label,L"   |   Слой %d",selectedLayer+1);
@@ -203,13 +204,15 @@ void switchView(HWND w,bool original=false) {
     caption(w);
     invalidate(w);
 }
-void openSection(HWND w,mars::Vec point) {
+void openSection(HWND w,mars::Vec point,double span=180000.,double shift=0.) {
     const double lon=point.longitude();
     mars::atlas.select(lon);
     sim->configure(lon,sim->sample(camera.x).speed);
     camera=mars::Camera{};
     camera.x=mars::wrap(point.latitude()*mars::radius);
-    camera.span=180000.;
+    camera.span=span;
+    camera.shift=shift;
+    orbit.enabled=true;
     switchView(w);
 }
 void changeTime(HWND w,WPARAM key) {
@@ -377,6 +380,14 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             if(key==VK_F10 && !(data&(1L<<29))) return 0;
             break;
         case WM_KEYDOWN:
+            if(key=='G') {
+                if(data & (1L<<30)) return 0;
+                const bool south=!orbit.enabled && centerPoint(shownTime).z>.93;
+                if(south) openSection(w,mars::radial(mars::deg,-85.9*mars::deg),6400.,-.295);
+                else openSection(w,mars::radial(357.82*mars::deg,81.01*mars::deg),2650.,-.295);
+                if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
+                return 0;
+            }
             if(key=='I' || key==VK_PRIOR || key==VK_NEXT) {
                 if(data & (1L<<30)) return 0;
                 if(key=='I') openPanel(w);
@@ -413,6 +424,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"Y    Следующий сезон     ·     1–4    ×60 / ×600 / ×3600 / ×36000\n"
                         L"В заголовке показаны координаты центра, местное солнечное\n"
                         L"время, сезон в этом полушарии и солнечная долгота Ls.\n\n"
+                        L"G    Разрезы ледников на севере и юге, по очереди\n"
                         L"I    Состав атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
                         L"F2    Рельеф     F4    Температура воздуха     F6    Давление\n"
                         L"F7    Влажность     F8    Вода в грунте     F10 / F11    Лёд H₂O / CO₂\n\n"

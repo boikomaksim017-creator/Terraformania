@@ -4,7 +4,7 @@
 #include <cstdarg>
 
 namespace mars {
-constexpr int panelWidth=760,panelHeight=634;
+constexpr int panelWidth=760,panelHeight=704;
 inline const wchar_t* heightsText[]={L"0–10 м",L"10–100 м",L"100 м – 1 км",L"1–5 км",
     L"5–15 км",L"15–50 км",L"50–100 км",L"выше 100 км"};
 
@@ -12,6 +12,10 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
     const auto& c=climate.at(p);
     const auto a=layerAt(c,layer);
     const auto b=climate.budget();
+    const auto local=fields.section(p);
+    const double glacier=polarSample(fields.glacier,p);
+    const double initial=polarSample(atlas.polar,p);
+    const double elevation=atlas.elevation(p.longitude(),p.latitude());
     const Mixture air(c.gas),total(b.gas);
     constexpr COLORREF bg=RGB(19,24,28),line=RGB(53,61,64),ink=RGB(234,233,226),
                         grey=RGB(167,181,186),warm=RGB(237,173,124),cold=RGB(130,204,204);
@@ -40,7 +44,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
         SelectObject(dc,fonts[style]);
         TextOutW(dc,x,y,value,int(wcslen(value)));
     };
-    text(24,16,2,ink,false,L"Атмосфера Марса");
+    text(24,16,2,ink,false,L"Атмосфера и лёд Марса");
     text(736,19,1,warm,true,L"%.2f°%ls   %.2f°E",fabs(p.latitude()/deg),p.z<0?L"S":L"N",p.longitude()/deg);
     text(24,50,0,cold,false,L"Слой %d / 8     %ls",layer+1,heightsText[layer]);
     text(736,50,3,grey,true,L"PgUp / PgDn   высота      ·      I   закрыть");
@@ -72,10 +76,10 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
     readout(L"Точка инея",L"%.1f °C",a.condensation-273.15);
     readout(L"Поверхность",L"%.1f °C",c.ground-273.15);
     readout(L"Вода в грунте",L"%.4g кг/м²",c.bound);
-    readout(L"Водяной лёд",L"%.4g м",c.ice/densityIce,cold);
-    readout(L"Сухой лёд",L"%.4g м",c.dry/densityCO2,warm);
+    readout(L"Водяной лёд",L"%.4g м",local.water,cold);
+    readout(L"Сухой лёд",L"%.4g м",local.dry,warm);
     readout(L"Альбедо",L"%.1f %%",100*c.albedo());
-    readout(L"Высота MOLA",L"%.0f м",atlas.elevation(p.longitude(),p.latitude()));
+    readout(L"Высота MOLA",L"%.0f м",elevation);
     rect(24,419,712,1,line);
     text(24,435,0,ink,false,L"Вся планета");
     text(736,436,1,grey,true,L"%.1f Па    %.4g кг воздуха    %.4g кг пара",b.meanPressure(),total.mass,b.gas[Vapour]);
@@ -99,7 +103,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
             {L"200",L"400",L"600",L"800",L"1 000"},
             {L"0",L"25",L"50",L"75",L"100"},
             {L"0",L"0,1",L"0,2",L"0,3",L"0,4"},
-            {L"0",L"1 мм",L"10 см",L"10 м",L"1 км"},
+            {L"0",L"1 мм",L"10 м",L"1 км",L"4 км"},
             {L"0",L"6 мм",L"5 см",L"40 см",L"3 м"}
         };
         static_assert(sizeof labels/sizeof *labels==int(Chart::dry)+1);
@@ -113,8 +117,8 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
                 const double mm[]={0.,6.,50.,400.,3000.};
                 at=log1p(mm[i])/log(3001.);
             } else if(chart==Chart::water) {
-                const double mm[]={0.,1.,100.,10000.,1000000.};
-                at=log1p(mm[i]*100.)/log(100000001.);
+                const double metres[]={0.,.001,10.,1000.,4000.};
+                at=iceScale(metres[i]);
             }
             int x=290+int(round(420.*at));
             rect(x,577,1,4,grey);
@@ -125,7 +129,22 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
             text(x-size.cx/2,582,3,ink,false,L"%ls",label);
         }
     } else text(24,572,0,grey,false,L"F4   воздух     F6   давление     F7   влажность     F8   грунт     F10   лёд H₂O     F11   лёд CO₂");
-    text(24,605,3,grey,false,L"Слои рассчитаны по столбу газа. В площадь шапок входят участки с ≥ 1 кг/м² льда H₂O или CO₂.");
+    rect(24,609,712,1,line);
+    if(glacier>.01 || initial>0.) {
+        const auto m=climate.sheet.motion(p,climate.cells);
+        const wchar_t* source=initial<=0 ? L"Модель" : p.z>=0 ? L"SHARAD" :
+                              p.latitude()<-86.5*deg ? L"Интерполяция у полюса" : L"MARSIS";
+        text(24,620,0,cold,false,L"Ледник · %ls",source);
+        text(736,620,1,ink,true,L"Толщина ≈ %.0f м    Ложе ≈ %.0f м",glacier,elevation-initial);
+        if(m.mmPerYear>0)
+            text(24,646,0,ink,false,L"Расчётное течение    %.3g мм за марсианский год     ·     Азимут %.0f°",m.mmPerYear,m.bearing);
+        else text(24,646,0,ink,false,L"В этой ячейке расчётная скорость течения равна нулю.");
+        text(24,672,3,grey,false,L"В основе толщины лежит оцифрованная карта отложений. Пылевые прослойки смоделированы.");
+    } else {
+        text(24,621,0,ink,false,L"Многолетняя полярная толща в этой точке отсутствует.");
+        text(24,646,0,cold,false,L"G    Разрезы северного и южного ледников");
+        text(24,672,3,grey,false,L"В площадь шапок входят участки с ≥ 1 кг/м² льда H₂O или CO₂.");
+    }
     SelectObject(dc,oldFont);
     for(auto font:fonts) DeleteObject(font);
 }

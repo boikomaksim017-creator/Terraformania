@@ -21,11 +21,12 @@ struct Save {
 
 namespace storage {
 namespace fs=std::filesystem;
-constexpr uint32_t version=3;
+constexpr uint32_t version=4;
 constexpr uint32_t magic=0x5352414d; // MARS, little endian
 constexpr size_t legacyBytes=6*sizeof(uint32_t)+sizeof(uint64_t)+(count+3)*sizeof(double);
 constexpr size_t v2Bytes=legacyBytes+2*sizeof(uint32_t)+4*sizeof(double);
-constexpr size_t bytes=v2Bytes-count*sizeof(double)+3*sizeof(uint32_t)+cellCount*(gasCount+7)*sizeof(double);
+constexpr size_t v3Bytes=v2Bytes-count*sizeof(double)+3*sizeof(uint32_t)+cellCount*(gasCount+7)*sizeof(double);
+constexpr size_t bytes=v3Bytes+(2*cellCount+iceSize)*sizeof(double);
 template<class C,class IO> inline void visit(C& c,IO io) {
     for(auto& v:c.gas) io(v);
     io(c.ground); io(c.air); io(c.dry); io(c.ice); io(c.bound); io(c.haze); io(c.dust);
@@ -45,7 +46,8 @@ inline bool valid(const Save& s) {
          (s.world.meridian==-1 || (s.world.meridian>=0 && s.world.meridian<=tau)) &&
          s.orbit.longitude>=0 && s.orbit.longitude<=tau &&
          fabs(s.orbit.latitude)<=tau*.25 && s.orbit.zoom>=.6 && s.orbit.zoom<=4.)) return false;
-    if(s.world.climate.cells.size()!=cellCount) return false;
+    if(s.world.climate.cells.size()!=cellCount || s.world.climate.sheet.h.size()!=iceSize) return false;
+    for(double h:s.world.climate.sheet.h) if(!(h>=0 && h<12000.)) return false;
     for(const auto& c:s.world.climate.cells) if(!c.valid()) return false;
     return true;
 }
@@ -64,16 +66,18 @@ inline bool write(const fs::path& path,const Save& s) {
     put(s.orbit.longitude); put(s.orbit.latitude); put(s.orbit.zoom);
     put(uint32_t(gridW)); put(uint32_t(gridH)); put(uint32_t(gasCount));
     for(const auto& c:s.world.climate.cells) visit(c,put);
+    for(const auto& c:s.world.climate.cells) { put(c.loss); put(c.core); }
+    for(double h:s.world.climate.sheet.h) put(h);
     if(data.size()!=bytes-4) return false;
     put(uint32_t(0));
     const auto hash=checksum(data);
     memcpy(data.data()+bytes-4,&hash,4);
-    // Retain a v0.5/v0.6 file once, before the first format upgrade.
+    // Retain a v0.5–v0.7 file once, before the first format upgrade.
     std::error_code err;
     const auto old=fs::file_size(path,err);
-    if(!err && (old==legacyBytes || old==v2Bytes)) {
+    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes)) {
         auto backup=path;
-        backup+=".pre-0.7";
+        backup+=(old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
         fs::copy_file(path,backup,fs::copy_options::skip_existing,err);
         if(err) return false;
     }
@@ -103,7 +107,8 @@ inline bool write(const fs::path& path,const Save& s) {
 inline bool read(const fs::path& path,Save& dest) {
     std::ifstream in(path,std::ios::binary|std::ios::ate);
     const auto size=std::streamoff(in.tellg());
-    if(size!=std::streamoff(bytes) && size!=std::streamoff(legacyBytes) && size!=std::streamoff(v2Bytes)) return false;
+    if(size!=std::streamoff(bytes) && size!=std::streamoff(v3Bytes) &&
+        size!=std::streamoff(legacyBytes) && size!=std::streamoff(v2Bytes)) return false;
     std::vector<char> data(static_cast<size_t>(size));
     in.seekg(0);
     if(!in.read(data.data(),size)) return false;
@@ -117,13 +122,14 @@ inline bool read(const fs::path& path,Save& dest) {
     };
     uint32_t tag,format,n,mode,paused;
     get(tag); get(format); get(n); get(mode); get(paused);
-    if(tag!=magic || !((format==version && data.size()==bytes) || (format==1 && data.size()==legacyBytes) || (format==2 && data.size()==v2Bytes)) || n!=count || mode>2 || paused>1) return false;
+    if(tag!=magic || !((format==version && data.size()==bytes) || (format==3 && data.size()==v3Bytes) ||
+        (format==1 && data.size()==legacyBytes) || (format==2 && data.size()==v2Bytes)) || n!=count || mode>2 || paused>1) return false;
     Save s;
     s.world.paused=paused!=0;
     s.mode=ScaleMode(mode);
     get(s.world.ticks); get(s.camera.x); get(s.camera.span); get(s.camera.shift);
     std::vector<double> legacy;
-    if(format<version) {
+    if(format<3) {
         legacy.resize(count);
         for(double& k:legacy) {
             get(k);
@@ -137,11 +143,31 @@ inline bool read(const fs::path& path,Save& dest) {
         s.orbit.enabled=enabled!=0; s.world.speed=int(speed);
         get(s.world.meridian); get(s.orbit.longitude); get(s.orbit.latitude); get(s.orbit.zoom);
     }
-    if(format==version) {
+    if(format>=3) {
         uint32_t w,h,ng;
         get(w); get(h); get(ng);
         if(w!=gridW || h!=gridH || ng!=gasCount) return false;
-        for(auto& c:s.world.climate.cells) visit(c,get);
+        auto& climate=s.world.climate;
+        for(auto& c:climate.cells) visit(c,get);
+        if(format==3) {
+            // Replace only the old synthetic equinox pedestal; carry over
+            // net accumulation or erosion, gases, temperatures and CO2.
+            for(int i=0;i<cellCount;++i) {
+                auto& c=climate.cells[i];
+                if(!c.valid()) return false;
+                const auto& site=grid()[i];
+                const double lat=site.normal.latitude()/deg;
+                const double plateau=site.elevation*.001+(lat>0 ? 3.75 : -3.25);
+                const double polar=smooth((fabs(lat)-77.)/5.)*smooth(.54+plateau*1.35);
+                const double delta=c.ice-densityIce*polar*(lat>0 ? 700. : 850.);
+                c.loss=clamp(-delta,0.,c.bulk);
+                c.ice=fmax(0.,delta);
+            }
+        } else {
+            for(auto& c:climate.cells) { get(c.loss); get(c.core); }
+            for(double& h:climate.sheet.h) get(h);
+            climate.sheet.collect(climate.cells);
+        }
     } else {
         // Old saves only contain one line of surface temperatures. Bootstrap
         // the surrounding season, then assimilate each sampled cell once.

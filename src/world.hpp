@@ -29,7 +29,10 @@ struct World {
             // even when using the daily mean flux in a long calendar jump.
             const uint64_t n=average ? fullDay/3 : (steps<600 ? steps : 600);
             climate.advance(seconds()+double(n)*3.,double(n)*6.,average);
+            const auto priorSol=uint64_t(seconds()/solSeconds);
             ticks+=n;
+            if(uint64_t(seconds()/solSeconds)!=priorSol)
+                climate.sheet.advance(climate.cells,solSeconds);
             steps-=n;
         }
     }

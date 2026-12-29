@@ -1,44 +1,7 @@
 #pragma once
-#include "atlas.hpp"
-#include "air.hpp"
+#include "glacier.hpp"
 
 namespace mars {
-constexpr int gridW=120,gridH=60,cellCount=gridW*gridH;
-constexpr double planetArea=2.*tau*radius*radius;
-struct Site {
-    Vec normal;
-    double area,elevation,weight;
-};
-
-inline int cellIndex(double longitude,double latitude) {
-    int x=int(positive(longitude)*gridW/tau)%gridW;
-    int y=int(clamp((.25-latitude/tau)*gridW,0.,gridH-1.));
-    return y*gridW+x;
-}
-
-inline const std::vector<Site>& grid() {
-    static const std::vector<Site> sites=[] {
-        std::vector<Site> result(cellCount);
-        const double da=tau/gridW;
-        double total=0;
-        for(int i=0;i<cellCount;++i) {
-            double lon=da*(i%gridW+.5),lat=tau*.25-da*(i/gridW+.5);
-            double z=0;
-            if(!atlas.samples.empty()) {
-                for(int u=-1;u<=1;++u) for(int v=-1;v<=1;++v)
-                    z+=atlas.elevation(lon+u*da/3.,lat+v*da/3.)/9.;
-            }
-            double a=radius*radius*da*(sin(lat+.5*da)-sin(lat-.5*da));
-            double weight=exp(-z/10700.);
-            result[i]={radial(lon,lat),a,z,weight};
-            total+=weight*a;
-        }
-        for(auto& site:result) site.weight*=planetArea/total;
-        return result;
-    }();
-    return sites;
-}
-
 struct Budget {
     Inventory gas{};
     double dry=0,ice=0,soil=0,cloud=0,dryArea=0,iceArea=0;
@@ -59,7 +22,9 @@ inline double dayMean(Vec n,const Sun& sun) {
 
 struct Climate {
     std::vector<Column> cells;
+    Glacier sheet;
     Climate():cells(cellCount) {
+        sheet.collect(cells);
         const auto& sites=grid();
         double total=0;
         for(const auto& item:gases) total+=item.molar*item.initial;
@@ -72,7 +37,7 @@ struct Climate {
             // Initial deposits at northern spring equinox, never applied again.
             const double plateau=(s.elevation*.001+(lat>0 ? 3.75 : -3.25));
             const double polar=smooth((fabs(lat)-77.)/5.)*smooth(.54+plateau*1.35);
-            c.ice=densityIce*polar*(lat>0 ? 700. : 850.);
+            c.core=175.-8.*s.normal.z*s.normal.z-.001*s.elevation;
             c.dry=420.*smooth((lat-58.+plateau*.3)/21.)+4000.*polar*smooth((-lat-84.)/5.);
             c.bound=.043+.32*smooth((fabs(lat)-31.)/39.);
             c.ground=217.-60.*s.normal.z*s.normal.z-.001*s.elevation;
@@ -98,15 +63,17 @@ struct Climate {
             const double a=s.area;
             for(int j=0;j<gasCount;++j) b.gas[j]+=a*c.gas[j];
             b.dry+=a*c.dry;
-            b.ice+=a*c.ice;
+            const double frozen=c.ice+c.sheetMass();
+            b.ice+=a*frozen;
             b.soil+=a*c.bound;
             b.cloud+=a*c.haze;
             if(c.dry>=1.) b.dryArea+=a;
-            if(c.ice>=1.) b.iceArea+=a;
+            const double covered=c.ice>=1. ? 1. : (c.sheetMass()>0 ? c.fraction : 0.);
+            b.iceArea+=a*covered;
             if(fabs(s.normal.z)>=.70710678) {
                 b.cap[pole]+=a*c.dry;
-                b.waterCap[pole]+=a*c.ice;
-                if(c.dry>=1. || c.ice>=1.) b.area[pole]+=a;
+                b.waterCap[pole]+=a*frozen;
+                b.area[pole]+=a*(c.dry>=1. ? 1. : covered);
             }
         }
         return b;
@@ -151,10 +118,14 @@ struct Climate {
         const double rate=dt/(dt+6000.);
         double change=(c.gas[Vapour]-target)*rate;
         if(change<0) {
-            const double available=fmin(c.ice,.000002*dt)*(1.-c.dryCover());
+            const double limit=.000002*dt;
+            const double available=fmin(c.ice+fmin(c.sheetMass(),limit*c.fraction),limit)*(1.-c.dryCover());
             change=fmax(change,-available);
         }
-        c.ice+=change;
+        // Sublimate loose frost before eroding the underlying sheet.
+        const double eroded=fmax(0.,-change-c.ice);
+        c.loss=fmin(c.bulk,c.loss+eroded);
+        c.ice=fmax(0.,c.ice+change);
         c.gas[Vapour]-=change;
         const double soilGoal=.38*saturate(c.gas[Vapour]/fmax(1.e-12,target));
         const double bind=clamp((soilGoal-c.bound)*(dt/(dt+8.*solSeconds))*(1.-c.dryCover()),
@@ -162,6 +133,7 @@ struct Climate {
         c.bound+=bind;
         c.gas[Vapour]-=bind;
         c.ground=next+(change+bind)*latentH2O/effective;
+        c.core+=(c.ground-c.core)*dt/(dt+50.*year);
 
         // Airborne ice is a reservoir for future cloud transport. Settle it
         // locally. Supersaturation can persist briefly during rapid cooling.

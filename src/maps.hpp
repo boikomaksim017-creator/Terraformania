@@ -6,12 +6,18 @@ enum class Chart { natural,temperature,pressure,humidity,soil,water,dry };
 constexpr const wchar_t* legends[]={
     L"Рельеф",L"Воздух   −100 … −40 °C", L"Давление   200 … 1 000 Па",
     L"Влажность   0 … 100 %", L"Вода в грунте   0 … 0,4 кг/м²",
-    L"Лёд H₂O   0 … 1 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог."
+    L"Лёд H₂O   0 … 4 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог."
 };
 inline double humidity(const Column& c,const Mixture& air) {
     return air.partial(c.gas[Vapour],Vapour)/saturationPa(c.air);
 }
 
+// Piecewise log scale: leave half the palette for structure within the caps.
+inline double iceScale(double h) {
+    return h<=.001 ? .25*log1p(h*100000.)/log(101.) :
+           h<=10. ? .25+.25*log(h*1000.)/log(10000.) :
+           .5+.5*log1p((h-10.)/600.)/log(7.65);
+}
 struct Reading { float ice,dry,value,haze; };
 struct Deposit { float water,dry; };
 
@@ -22,8 +28,32 @@ struct ClimateMap {
     unsigned revision=0;
     std::vector<Reading> pixels=std::vector<Reading>(cellCount);
     std::vector<Deposit> depth=std::vector<Deposit>(cellCount);
+    std::vector<Deposit> thick=std::vector<Deposit>(cellCount);
+    std::vector<float> glacier=std::vector<float>(iceSize);
+    unsigned trackId=~0u;
+    void updateTrack() {
+        if(trackId==surveyId) return;
+        const Track track(surveyLon);
+        bool changed=false;
+        for(int i=0;i<count;++i) {
+            const auto p=track.at(i*step);
+            const double shift=polarSample(glacier,p)-polarSample(atlas.polar,p);
+            if(fabs(shift-sheetLift[i])>.0001) {
+                sheetLift[i]=shift;
+                changed=true;
+            }
+        }
+        if(changed) ++surveyId;
+        trackId=surveyId;
+    }
     void update(const Climate& state,Chart mode) {
         chart=mode;
+        for(int i=0;i<iceSize;++i) {
+            const float h=float(state.sheet.depth(i,state.cells));
+            if(h!=glacier[i]) trackId=~0u;
+            glacier[i]=h;
+        }
+        updateTrack();
         for(int i=0;i<cellCount;++i) {
             const auto& c=state.cells[i];
             const double water=c.ice/densityIce,dry=c.dry/densityCO2;
@@ -33,13 +63,16 @@ struct ClimateMap {
                 case Chart::pressure: v=(Mixture(c.gas).pressure()-200.)/800.; break;
                 case Chart::humidity: v=humidity(c,Mixture(c.gas)); break;
                 case Chart::soil: v=c.bound/.4; break;
-                case Chart::water: v=log1p(water*100000.)/log(100000001.); break;
-                case Chart::dry: v=log1p(dry*1000.)/log(3001.);; break;
+                case Chart::water: v=iceScale(water); break;
+                case Chart::dry: v=log1p(dry*1000.)/log(3001.); break;
                 default: break;
             }
-            pixels[i]={float(c.iceCover()),float(c.dryCover()),float(saturate(v)),
+            pixels[i]={float(1.-exp(-c.ice/.032)),float(c.dryCover()),float(saturate(v)),
                        float(1.-exp(-c.haze*80.))};
             depth[i]={float(water),float(dry)};
+            // Keep only the shallow rim local. Broader seasonal deposits
+            // must not form metre-high cliffs at the climate boundaries.
+            thick[i]={float(fmax(0.,water-.06)),float(fmax(0.,dry-.06))};
         }
         // Longitude cells get very narrow at high latitudes. Give the
         // displayed ice field a comparable footprint east-west and north-
@@ -75,7 +108,7 @@ struct ClimateMap {
     // At ground scale, feather the cell boundary over one metre on each
     // side. This is a display footprint, not transport between reservoirs.
     // Use world distances so the margin does not follow the camera or zoom.
-    Deposit section(Vec p) const {
+    Deposit frost(Vec p) const {
         const double lon=p.longitude(),lat=p.latitude();
         const int index=cellIndex(lon,lat);
         const int x=index%gridW,y=index/gridW;
@@ -83,19 +116,32 @@ struct ClimateMap {
         constexpr double cellWidth=length/gridW;
         const double northSouth=(.5-fabs(dy))*cellWidth;
         const double eastWest=(.5-fabs(dx))*cellWidth*cos(lat);
-        if(northSouth>=1. && eastWest>=1.) return depth[index];
         const int otherX=(x+(dx<0 ? gridW-1 : 1))%gridW;
         const int otherY=int(clamp(y+(dy<0 ? -1 : 1),0,gridH-1));
-        auto blendDepth=[](Deposit a,Deposit b,double distance) {
-            const float t=float(smooth(.5-.5*distance));
+        auto blendDepth=[](Deposit a,Deposit b,double weight) {
+            const float t=float(weight);
             return Deposit{a.water+(b.water-a.water)*t,a.dry+(b.dry-a.dry)*t};
         };
-        auto row=[&](int j) {
-            return blendDepth(depth[j*gridW+x],depth[j*gridW+otherX],eastWest);
+        auto thin=[&](int i) {
+            return Deposit{depth[i].water-thick[i].water,depth[i].dry-thick[i].dry};
         };
-        return blendDepth(row(y),row(otherY),northSouth);
+        auto row=[&](int j) {
+            const int a=j*gridW+x,b=j*gridW+otherX;
+            auto edge=blendDepth(thin(a),thin(b),smooth(.5-.5*eastWest));
+            auto cap=blendDepth(thick[a],thick[b],fabs(dx));
+            return std::array<Deposit,2>{edge,cap};
+        };
+        const auto a=row(y),b=row(otherY);
+        auto edge=blendDepth(a[0],b[0],smooth(.5-.5*northSouth));
+        auto cap=blendDepth(a[1],b[1],fabs(dy));
+        return {edge.water+cap.water,edge.dry+cap.dry};
     }
-    Reading sample(Vec p) const {
+    Deposit section(Vec p) const {
+        auto dep=frost(p);
+        dep.water+=float(polarSample(glacier,p));
+        return dep;
+    }
+    Reading sample(Vec p) const { // seasonal field plus the local perennial sheet
         double x=p.longitude()*gridW/tau-.5, y=(.25-p.latitude()/tau)*gridW-.5;
         int i=int(floor(x)),j=int(floor(y));
         auto get=[&](int a,int b) {
@@ -105,8 +151,15 @@ struct ClimateMap {
             return Reading{a.ice+t*(b.ice-a.ice),a.dry+t*(b.dry-a.dry),
                            a.value+t*(b.value-a.value),a.haze+t*(b.haze-a.haze)};
         };
-        return mixReading(mixReading(get(i,j),get(i+1,j),float(x-i)),
+        Reading c=mixReading(mixReading(get(i,j),get(i+1,j),float(x-i)),
                           mixReading(get(i,j+1),get(i+1,j+1),float(x-i)),float(y-j));
+        const double h=polarSample(glacier,p);
+        if(h>0.) {
+            c.ice+=float((1.-c.ice)*smooth(h/.05));
+            if(chart==Chart::water)
+                c.value=float(fmax(c.value,saturate(iceScale(h))));
+        }
+        return c;
     }
 };
 inline ClimateMap fields;

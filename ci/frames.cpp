@@ -52,6 +52,8 @@ int main() {
         {L"rocks.png",1280,720,10,ScaleMode::ruler,0,0},
         {L"closeup.png",1100,640,Camera::minSpan,ScaleMode::grid,0,0},
         {L"ice.png",1100,640,2400.,ScaleMode::grid,seasonTime(90*deg),90},
+        {L"sharad.png",1440,810,2650.,ScaleMode::ruler,seasonTime(90*deg),81.01},
+        {L"marsis.png",1440,810,6400.,ScaleMode::ruler,seasonTime(270*deg),-85.90},
         {L"ice-margin.png",1712,896,2.49,ScaleMode::ruler,.16*solSeconds,69}
     };
     int result=0;
@@ -74,14 +76,21 @@ int main() {
             if(!gpu.globe(scene.width,scene.height,orbit,scene.time)) return 11;
         } else {
             if(scene.lat==90.) { atlas.select(0.); camera.x=length*.25; }
+            if(scene.lat==81.01 || scene.lat==-85.90) {
+                atlas.select((scene.lat>0 ? 357.82 : 1.)*deg);
+                camera.x=wrap(scene.lat*deg*radius);
+                camera.shift=-.295;
+            }
             if(scene.lat==69.) {
                 // Reproduce the reported margin independently of season drift.
                 atlas.select(168.18*deg);
                 camera.x=69.*deg*radius+.28;
                 camera.shift=-.10;
+                std::fill(fields.thick.begin(),fields.thick.end(),Deposit{});
                 for(int i=0;i<cellCount;++i)
                     fields.depth[i]=i/gridW<7 ? Deposit{.01f,.045f} : Deposit{};
             }
+            fields.updateTrack();
             camera.span=scene.span;
             drawLandscape(reference,camera,nullptr,1.1,&sun);
             drawScale(reference,camera,scene.mode);
@@ -115,17 +124,20 @@ int main() {
         if(frame.Save(scene.name,&png,nullptr)!=Gdiplus::Ok) { result=3; break; }
         std::printf("%ls %dx%d\n",scene.name,view.w,view.h);
     }
-    if(!result && (!gpu.cache.misses || gpu.builds!=5)) result=8;
-    {
+    if(!result && (!gpu.cache.misses || gpu.builds!=7)) result=8;
+    for(bool glacier:{false,true}) {
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return 12;
-            drawPanel(dc,daily.climate,radial(270.*deg,12.*deg),0,Chart::humidity);
+            const auto chart=glacier ? Chart::water : Chart::humidity;
+            const auto& climate=glacier ? summer : daily.climate;
+            fields.update(climate,chart);
+            drawPanel(dc,climate,glacier ? radial(357.82*deg,81.01*deg) : radial(270.*deg,12.*deg),0,chart);
             graphics.ReleaseHDC(dc);
         }
-        if(panel.Save(L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
+        if(panel.Save(glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
     }
     Gdiplus::GdiplusShutdown(token);
     return result;

@@ -26,7 +26,7 @@ bool measure(std::ofstream& report,const char* scene,double limit,Work work) {
 int main() {
     std::ofstream report("build/performance.md");
     if(!report) return 1;
-    report<<"### Mars v0.7.1 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
+    report<<"### Mars v0.8.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
           <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
     if(!atlas.load()) return 1;
     World world;
@@ -49,6 +49,20 @@ int main() {
             return s.pixels[i*3813];
         });
     }
+    atlas.select(357.82*deg);
+    camera.x=81.01*deg*radius;
+    camera.span=2650.; camera.shift=-.295;
+    const Sun summer( seasonTime(90.*deg) );
+    ok &= measure(report,"SHARAD section",115.,[&](int i){
+        camera.pan(1.75,0,s.h);
+        drawLandscape(s,camera,&cache,1.1,&summer);
+        drawScale(s,camera,ScaleMode::grid);
+        return s.pixels[i*3813];
+    });
+    ok &= measure(report,"Glaciers (one sol)",25.,[&](int i){
+        world.climate.sheet.advance(world.climate.cells,solSeconds);
+        return unsigned(world.climate.sheet.h[iceW+i]);
+    });
     ok &= measure(report,"Global climate (7,200 cells)",5.,[&](int i){
         world.advance();
         return unsigned(world.climate.cells[i].ground*1000.);

@@ -69,7 +69,11 @@ inline double dryPoint(double partialPa) {
 struct Column {
     Inventory gas{}; // kg/m² in the entire atmospheric column
     double ground=210.,air=205.,dry=0.,ice=0.,bound=0.,haze=0.,dust=0.;
-    double iceCover() const { return 1.-exp(-ice/.032); }
+    // Seasonal frost is separate from the perennial reservoir. bulk and
+    // fraction are derived from the sheet; loss is pending sublimation (kg/m²).
+    double bulk=0.,fraction=0.,loss=0.,core=170.;
+    double sheetMass() const { return bulk-loss; }
+    double iceCover() const { return 1.-(1.-(sheetMass()>0 ? fraction : 0.))*exp(-ice/.032); }
     double dryCover() const { return 1.-exp(-dry/4.); }
     double albedo() const {
         const double soil=.22+.29*iceCover();
@@ -79,7 +83,8 @@ struct Column {
         for(double v:gas) if(!(v>=0 && v<1.e5)) return false;
         return gas[CO2]>.0001 && ground>=70 && ground<500 && air>=70 && air<500 &&
             dry>=0 && dry<1.e7 && ice>=0 && ice<1.e7 && bound>=0 && bound<1000 &&
-            haze>=0 && haze<1000 && dust>=0 && dust<1000;
+            haze>=0 && haze<1000 && loss>=0 && loss<=bulk && core>=70 && core<500 &&
+            dust>=0 && dust<1000;
     }
     // A future reaction supplies stoichiometric changes in mol/m². All
     // reactants must be available and the closed gas mass must balance.

@@ -10,10 +10,12 @@
 #include <cstdio>
 
 namespace mars {
+constexpr int iceW=360,iceH=84,iceSize=2*iceW*iceH;
 struct Material { float east,north,tone,elevation; };
 struct Atlas {
     static constexpr int w=1440,h=720;
     std::vector<int16_t> samples;
+    std::vector<uint16_t> polar;
     std::vector<Material> material;
     short section[count]{};
 
@@ -23,18 +25,29 @@ struct Atlas {
     double get(int x,int y) const { return samples[idx(x,y)]; }
     bool load() {
         samples.resize(w*h);
+        polar.resize(iceSize);
 #ifdef _WIN32
         auto data=FindResourceW(nullptr,MAKEINTRESOURCEW(101),MAKEINTRESOURCEW(10));
         if(!data || SizeofResource(nullptr,data)!=w*h*2) return false;
         const void* p=LockResource(LoadResource(nullptr,data));
         if(!p) return false;
         memcpy(samples.data(),p,w*h*2);
+        data=FindResourceW(nullptr,MAKEINTRESOURCEW(102),MAKEINTRESOURCEW(10));
+        if(!data || SizeofResource(nullptr,data)!=iceSize*2) return false;
+        p=LockResource(LoadResource(nullptr,data));
+        if(!p) return false;
+        memcpy(polar.data(),p,iceSize*2);
 #else
         auto f=std::fopen("src/mola.bin","rb");
         if(!f) return false;
         const auto n=std::fread(samples.data(),2,w*h,f);
         std::fclose(f);
         if(n!=w*h) return false;
+        f=std::fopen("src/polar.bin","rb");
+        if(!f) return false;
+        const auto m=std::fread(polar.data(),2,iceSize,f);
+        std::fclose(f);
+        if(m!=iceSize) return false;
 #endif
         // Derive slopes and a restrained reflectance proxy from measured
         // elevation. No satellite colour image is implied. The slopes are

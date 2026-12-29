@@ -47,7 +47,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.7.1'
+            Wait-MarsTitle 'v0.8.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -90,6 +90,10 @@ try {
                 Wait-MarsTitle 'Влажность'
                 Send-MarsKey 0x09
                 Wait-MarsTitle 'Разрез'
+                Send-MarsKey 0x47 # G, SHARAD and MARSIS sections
+                Wait-MarsTitle '81.01°N'
+                Send-MarsKey 0x47
+                Wait-MarsTitle '85.90°S'
                 Send-MarsKey 0x4D # M
                 Send-MarsKey 0x74 # F5
                 Wait-MarsTitle 'Сохранено'
