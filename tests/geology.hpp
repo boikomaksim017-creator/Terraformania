@@ -7,13 +7,32 @@ namespace mars {
 inline void checkGeology() {
     using namespace soil;
     Climate climate;
-    const auto rich=radial(105.*deg,46.*deg);
+    const auto rich=radial(85.5*deg,43.5*deg);
     const auto dry=radial(105.*deg,1.*deg);
     const auto& original=climate.at(rich);
     const auto& area=original.strata;
     assert(area.ice()>20.*densityIce && climate.at(dry).strata.ice()==0.);
     assert(area.bed[0].lens==0. && area.bed[9].lens>0.);
-    for(const auto& site:climate.cells) assert(site.strata.valid());
+    double volume[2]{},areaKm[2]{};
+    for(int i=0;i<cellCount;++i) {
+        const auto& site=grid()[i];
+        const auto& c=climate.cells[i];
+        assert(c.strata.valid());
+        const auto d=deposit(site.normal);
+        const int region=site.normal.longitude()>150.*deg;
+        areaKm[region]+=site.area*d.coverage*1.e-6;
+        double lens=0.;
+        for(auto& bed:c.strata.bed) lens+=bed.lens/rhoIce;
+        assert(fabs(lens-(1.-c.fraction)*.70*d.coverage*d.thickness)<1.e-10);
+        volume[region]+=site.area*lens*1.e-9;
+    }
+    assert(deposit(radial(105.*deg,46.*deg)).coverage==0.);
+    assert(deposit(radial(-160.5*deg,37.5*deg)).coverage>0.);
+    assert(deposit(radial(199.5*deg,34.5*deg)).coverage>0.);
+    assert(deposit(radial(199.5*deg,31.5*deg)).coverage==0.);
+    assert(volume[0]>10000. && volume[0]<14300. && volume[1]>10000. && volume[1]<61000.);
+    std::printf("Utopia/Arcadia model lens: %.2f / %.2f km3, %.2f / %.2f km2\n",
+                volume[0],volume[1],areaKm[0],areaKm[1]);
     fields.update(climate,Chart::buried);
     const int position=cellIndex(rich.longitude(),rich.latitude());
     assert(fabs(fields.pixels[position].value-buriedScale(area.ice()/densityIce))<1.e-6);

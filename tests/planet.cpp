@@ -176,8 +176,8 @@ void checkSave() {
     assert(dst.world.climate.cells[47].gas==src.world.climate.cells[47].gas);
     dst.world.climate.history.escaped=-1.;
     assert(!storage::write(path,dst));
-    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u}) {
-        // Recreate the packed v0.5 through v0.16.0 layouts, including the checksum.
+    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u}) {
+        // Recreate the packed v0.5 through v0.17.0 layouts, including the checksum.
         std::vector<char> old;
         auto put=[&](auto v){
             const auto p=reinterpret_cast<const char*>(&v);
@@ -216,10 +216,16 @@ void checkSave() {
         }
         if(version==7) for(int i=0;i<cellCount;++i) { put(.4); put(.2); put(.3); }
         if(version>=8) for(const auto& c:src.world.climate.cells) storage::profile(c,put);
-        if(version==12) for(auto& state:src.world.climate.caves) storage::interior(state,put);
+        if(version>=12) for(auto& state:src.world.climate.caves) storage::interior(state,put);
         else if(version>=9) for(int id=0;id<caveCount;++id) { put(197.); put(.003); }
         if(version>=10) for(const auto& c:src.world.climate.cells) storage::depths(c,put);
         if(version>=11) for(const auto& c:src.world.climate.cells) storage::geology(c,put);
+        if(version==13) {
+            storage::material(src.world.climate,put);
+            const auto& a=src.world.climate.archive;
+            storage::putSeries(a.recent,put); storage::putSeries(a.annual,put); storage::putSeries(a.longTerm,put);
+            assert(old.size()==storage::v13Bytes-4);
+        }
         put(uint32_t(0));
         const auto hash=storage::checksum(old);
         memcpy(old.data()+old.size()-4,&hash,4);
@@ -248,7 +254,16 @@ void checkSave() {
             assert(c.sheet.h[0]==atlas.polar[0]);
         }
         assert(storage::write(path,dst));
-        if(version==12) {
+        if(version==13) {
+            const auto& c=dst.world.climate;
+            assert(c.archive.recent.values==src.world.climate.archive.recent.values);
+            const auto& cell=c.cells[cellIndex(85.5*deg,43.5*deg)];
+            assert(cell.strata.ice()==src.world.climate.at(radial(85.5*deg,43.5*deg)).strata.ice());
+            for(const auto& cave:c.caves) for(const auto& z:cave.zone) {
+                assert(!z.test.installed);
+                for(auto& p:z.skin) assert(p.t==p.middle && p.t==p.inner);
+            }
+        } else if(version==12) {
             const auto& c=dst.world.climate;
             assert(c.caves[17].ice()==src.world.climate.caves[17].ice());
             assert(c.cells[0].stones.items[2].core==src.world.climate.cells[0].strata.stone);
@@ -270,7 +285,7 @@ void checkSave() {
             resumed.world.integrate(600); dst.world.integrate(600);
             assert(resumed.world.climate.cells[0].subsurface.t==dst.world.climate.cells[0].subsurface.t);
         }
-        auto backup=path; backup+=(version==12 ? ".pre-0.17" : version==11 ? ".pre-0.15" : version==10 ? ".pre-0.14" : version==9 ? ".pre-0.13" : version==8 ? ".pre-0.12" : version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
+        auto backup=path; backup+=(version==13 ? ".pre-0.18" : version==12 ? ".pre-0.17" : version==11 ? ".pre-0.15" : version==10 ? ".pre-0.14" : version==9 ? ".pre-0.13" : version==8 ? ".pre-0.12" : version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
         assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
     }
     assert(std::filesystem::remove(path));

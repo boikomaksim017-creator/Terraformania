@@ -35,6 +35,16 @@ inline void checkInstruments(const mars::World& world) {
     assert(device.section.builds==1);
     assert(device.hover.part==Part::skin && device.hover.index==cave::Floor);
     assert(device.reading==air.skin[cave::Floor].t-273.15);
+    {
+        const probe::Context context(state,world.seconds(),Field::temp);
+        const probe::Profile profile(state,device.hover.p);
+        const probe::Sample skin(context,profile,device.hover,{});
+        probe::Card details;
+        details.describe(skin,true,false);
+        const auto& rows=details.rows;
+        assert(rows.at(rows.size()-2).value==probe::number(air.skin[cave::Floor].middle-273.15)+L" °C");
+        assert(rows.back().value==probe::number(air.skin[cave::Floor].inner-273.15)+L" °C");
+    }
     ui.adaptive=true; ui.lines=true; ui.arrows=true;
     ui.leave(); camera.zoom(.55,0,w,h);
     frame();

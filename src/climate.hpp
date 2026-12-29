@@ -248,7 +248,12 @@ struct Climate {
                 const double blocks=z.stones.energy(.08*parts[cave::Floor].area,thermal::debris);
                 p[BodyHeat]+=blocks;
                 u+=blocks+z.air.heat()+latentH2O*z.air.gas[mars::Vapour]+latentCO2*z.air.gas[CO2];
-                for(int f=0;f<cave::faces;++f) u+=cave::capacity(z.skin[f],parts[f])*z.skin[f].t;
+                u+=z.rockHeat(plan.room[j]);
+                if(z.test.installed) {
+                    const double body=z.test.plate.energy(z.test.body);
+                    p[BodyHeat]+=body;
+                    u+=body+z.test.remaining;
+                }
             }
         }
         p[Ground]-=273.15; p[Air]-=273.15; p[Coldest]-=273.15; p[Hottest]-=273.15;

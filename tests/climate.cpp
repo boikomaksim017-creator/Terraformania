@@ -464,20 +464,26 @@ int main() {
                 maxSheet=fmax(maxSheet,fabs(cold.frost.water.t.back()-warm.frost.water.t.back()));
         }
         std::printf("Thermal max Y-hourly differences: stones %.5g K, sheet base %.5g K\n",maxStone,maxSheet);
-        double extreme=0.,maxPressure=0.,maxIce=0.;
+        double extreme=0.,maxPressure=0.,maxIce=0.,wall10=0.,wall20=0.;
         for(int id=0;id<caveCount;++id) {
             const auto& a=w.climate.caves[id]; const auto& other=continuous.climate.caves[id];
             const auto& plan=cave::plans()[id];
             assert(a.valid(plan) && other.valid(plan));
             maxIce=fmax(maxIce,fabs(a.ice()-other.ice()));
             for(int j=0;j<cave::rooms;++j) {
+                for(int f=0;f<cave::faces;++f) {
+                    const auto& x=a.zone[j].skin[f]; const auto& y=other.zone[j].skin[f];
+                    wall10=fmax(wall10,fabs(x.middle-y.middle));
+                    wall20=fmax(wall20,fabs(x.inner-y.inner));
+                }
                 extreme=fmax(extreme,fabs(a.zone[j].air.t-other.zone[j].air.t));
                 maxPressure=fmax(maxPressure,fabs(a.zone[j].pressure(plan.room[j])-other.zone[j].pressure(plan.room[j])));
             }
         }
+        std::printf("Rock max Y-hourly at 10/20 cm: %.6g / %.6g K\n",wall10,wall20);
         std::printf("Cave max Y-hourly differences: %.3f K / %.3f Pa / %.5g kg frost per cave\n",extreme,maxPressure,maxIce);
         std::printf("H2O in caves, seasonal %.6g kg, hourly %.6g kg\n",balance.caveIce,hourly.caveIce);
-        const auto point=radial(105.*deg,46.*deg);
+        const auto point=radial(85.5*deg,43.5*deg);
         const auto& fast=w.climate.at(point);
         const auto& fine=continuous.climate.at(point);
         assert(fine.valid() && fast.valid() && fine.strata.bed[9].lens>0.);

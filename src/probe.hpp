@@ -169,7 +169,7 @@ struct Sample {
         switch(where.part) {
             case Part::air: return profile.air[where.index].temperature;
             case Part::gas: return zone().air.t;
-            case Part::skin: return zone().skin[where.index].t;
+            case Part::skin: return zone().average(chamber(),where.index).t;
             case Part::surface: return c.ground;
             case Part::rock: return block().skin;
             case Part::water: case Part::dry: return frozenSample(false);
@@ -213,7 +213,7 @@ struct Sample {
         case Field::bound: if(surface) return c.bound; break;
         case Field::water:
             if(surface || a==Part::water) return ice.water;
-            if(a==Part::skin) return zone().skin[where.index].ice/chamber().part[where.index].area/densityIce;
+            if(a==Part::skin) return zone().average(chamber(),where.index).ice/chamber().part[where.index].area/densityIce;
             break;
         case Field::dry: if(surface || a==Part::dry) return ice.dry; break;
         case Field::buried:

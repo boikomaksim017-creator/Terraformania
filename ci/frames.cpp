@@ -216,7 +216,7 @@ int main() {
         if(minutes==780 && firstAir.temperature<=fourthAir.temperature) return 16;
         if(minutes==1197 && firstAir.temperature>=fourthAir.temperature) return 17;
     }
-    if(!soilPanel(L"geology.png",radial(105.*deg,46.*deg),-1,-1,9)) return 21;
+    if(!soilPanel(L"geology.png",radial(85.5*deg,43.5*deg),-1,-1,9)) return 21;
     if(!soilPanel(L"matrix.png",location,-1,-1,0)) return 22;
     for(int shot=0;shot<10;++shot) {
         const bool glacier=shot==1,cycle=shot==2 || shot>=4;
@@ -228,7 +228,7 @@ int main() {
             const auto chart=shot==9 ? Chart::buried : shot==3 ? Chart::natural : cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
             const auto& climate=shot>=6 ? evening.climate : cycle ? site.climate : glacier ? summer : daily.climate;
             fields.update(climate,chart);
-            const Vec p=shot==9 ? radial(105.*deg,46.*deg) : shot>=6 ? location : shot==4 ? radial(227.125*deg,17.375*deg) :
+            const Vec p=shot==9 ? radial(85.5*deg,43.5*deg) : shot>=6 ? location : shot==4 ? radial(227.125*deg,17.375*deg) :
                         shot==5 ? radial(227.875*deg,15.125*deg) :
                         cycle ? radial(267.13*deg,1.6*deg) :
                         glacier ? radial(357.82*deg,81.01*deg) : radial(270.*deg,12.*deg);
@@ -259,7 +259,8 @@ int main() {
         if(!reference.resize(w,h)) return 25;
         const auto& c=(shot==2 || shot==5)?winter:daily.climate;
         const double t=(shot==2 || shot==5)?calendar.seconds():daily.seconds();
-        const Vec p=shot==0?caverns()[0].site:(shot==2 || shot==5)?radial(357.82*deg,81.01*deg):radial(105.*deg,46.*deg);
+        const Vec p=shot==0?caverns()[0].site:(shot==2 || shot==5)?radial(357.82*deg,81.01*deg):
+                    shot==4?radial(105.*deg,46.*deg):radial(85.5*deg,43.5*deg);
         atlas.select(p.longitude());
         fields.update(c,shot==0 || shot>=4?Chart::temperature:shot==2?Chart::dry:Chart::buried);
         camera.x=wrap(p.latitude()*radius);
@@ -274,7 +275,7 @@ int main() {
         ui.y=shot==0?int(h*(.283+.5*cavityAt(camera.x).floor/camera.span)):shot==1?307:shot==2?int(.183*h)-1:h/2;
         ui.adaptive=shot==0;
         ui.lines=shot==0;
-        ui.expanded=shot==1 || shot>=4;
+        ui.expanded=shot<=1 || shot>=4;
         if(shot==4) {
             ui.adaptive=true;
             bool found=false;
