@@ -33,14 +33,14 @@ int main() {
     };
     int result=0;
     for(const auto& scene:scenes) {
-        if(!view.resize(scene.width,scene.height)) { result=2; break; }
+        if(!reference.resize(scene.width,scene.height)) { result=2; break; }
         camera.span=scene.span;
         drawLandscape(reference,camera);
         drawScale(reference,camera,scene.mode);
         if(!gpu.render(scene.width,scene.height,camera,ScaleMode::hidden,96)) return 5;
         const unsigned builds=gpu.builds;
         if(!gpu.render(scene.width,scene.height,camera,scene.mode,96) || gpu.builds!=builds ||
-           !gpu.readback(view)) return 6;
+           !gpu.readback(view) || reference.w!=view.w || reference.h!=view.h) return 6;
         // Allow subpixel coverage and UNORM rounding. Check the rock band and
         // overlay against the software reference, not just for non-blank PNGs.
         double error=0;

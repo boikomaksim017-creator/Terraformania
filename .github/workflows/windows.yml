@@ -45,7 +45,7 @@ jobs:
           New-Item -ItemType Directory build/frames | Out-Null
           Set-Location build/frames
           ../frames.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Frame rendering failed' }
+          if ($LASTEXITCODE -ne 0) { throw "Frame rendering failed (exit code $LASTEXITCODE)" }
           Add-Type -AssemblyName System.Drawing
           foreach ($name in 'planet','terrain','rocks','closeup') {
             $png = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
