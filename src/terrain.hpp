@@ -45,6 +45,7 @@ inline double measuredHeight(double x) {
 // circle participates in terrain queries. Keep the MOLA datum untouched.
 struct Crater {
     double x,offset,diameter;
+    uint64_t impactTick=0;
     double elevation(double along) const {
         double dx=along-x;
         dx-=length*round(dx/length);
@@ -69,7 +70,7 @@ inline void selectImpacts(const SpaceHistory& history) {
         const double offset=impact.site.dot(normal)*radius;
         if(fabs(offset)>impact.diameter*1.6) continue;
         const double angle=atan2(impact.site.dot(track.b),impact.site.dot(track.a));
-        craters.push_back({wrap(angle*radius),offset,impact.diameter});
+        craters.push_back({wrap(angle*radius),offset,impact.diameter,impact.tick});
         changed=true;
     }
     meridian=surveyLon; first=history.start; end=history.impacts;

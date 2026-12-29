@@ -7,6 +7,7 @@
 #include "ground.hpp"
 #include "scale.hpp"
 #include "shaders.hpp"
+#include "instruments.hpp"
 
 namespace mars {
 using Microsoft::WRL::ComPtr;
@@ -121,6 +122,28 @@ class DirectRenderer {
         ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
         ctx->DrawInstanced(4,instances,0,0);
     }
+    Stream overlayBuffer,colourBuffer;
+    unsigned colourRevision=0;
+    std::vector<Mark> overlayInk;
+    bool overlay(const std::vector<probe::Rect>& items,unsigned revision=0) {
+        if(items.empty()) return true;
+        auto& stream=revision ? colourBuffer : overlayBuffer;
+        if(!revision || colourRevision!=revision) {
+            overlayInk.clear();
+            for(const auto& r:items) {
+                const Pixel col=r.colour;
+                overlayInk.push_back({{float(r.x),float(r.y),float(r.x+r.w),float(r.y+r.h),
+                    float(col>>16)/255.f,float((col>>8)&255)/255.f,float(col&255)/255.f,float(r.alpha)/256.f}});
+            }
+            if(!stream.upload(*this,overlayInk)) return false;
+            if(revision) colourRevision=revision;
+        }
+        ctx->VSSetShaderResources(2,1,stream.resource.GetAddressOf());
+        ctx->PSSetShaderResources(2,1,stream.resource.GetAddressOf());
+        ctx->OMSetBlendState(blendState.Get(),nullptr,0xffffffff);
+        draw(2,UINT(items.size()));
+        return true;
+    }
     bool globeResources() {
         if(map && sampler) return true;
         if(atlas.material.empty()) return false;
@@ -197,7 +220,8 @@ public:
         return SUCCEEDED(device->CreateBlendState(&blend,&blendState));
     }
 
-    bool globe(int w,int h,const Orbit& orbit,double seconds,ScaleMode mode=ScaleMode::ruler) {
+    bool globe(int w,int h,const Orbit& orbit,double seconds,ScaleMode mode=ScaleMode::ruler,
+               const probe::Overlay* ink=nullptr) {
         if(!ctx || !resize(w,h) || !globeResources()) return false;
         const GlobeView g(orbit,seconds,w,h);
         const Sun sun(seconds);
@@ -265,9 +289,11 @@ public:
             ctx->OMSetBlendState(blendState.Get(),nullptr,0xffffffff);
             draw(2,UINT(orbitInk.size()));
         }
+        if(ink && !overlay(ink->hud)) return false;
         return !swap || SUCCEEDED(swap->Present(1,0));
     }
-    bool render(int w,int h,const Camera& cam,ScaleMode mode,int dpi,const Sun& sun,double threshold=1.1) {
+    bool render(int w,int h,const Camera& cam,ScaleMode mode,int dpi,const Sun& sun,double threshold=1.1,
+                const probe::Overlay* ink=nullptr) {
         if(!ctx || !resize(w,h)) return false;
         if(surveyVersion!=surveyId || oldThreshold!=threshold || previous.x!=cam.x || previous.span!=cam.span || previous.shift!=cam.shift) {
             const auto v=mesh.project(cam);
@@ -313,7 +339,13 @@ public:
         draw(0,1);
         ctx->OMSetBlendState(blendState.Get(),nullptr,0xffffffff);
         draw(1,UINT(stones.size()));
+        if(ink && !ink->layer.empty()) {
+            if(!overlay(ink->layer,ink->revision)) return false;
+            ctx->VSSetShaderResources(2,1,markBuffer.resource.GetAddressOf());
+            ctx->PSSetShaderResources(2,1,markBuffer.resource.GetAddressOf());
+        }
         draw(2,UINT(marks.size()));
+        if(ink && !overlay(ink->hud)) return false;
         return !swap || SUCCEEDED(swap->Present(1,0));
     }
 

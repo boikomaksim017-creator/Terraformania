@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.15.0";
+constexpr wchar_t title[]=L"Марс · v0.16.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -25,7 +25,9 @@ bool reduced=false;
 mars::Surface image;
 mars::Camera camera;
 mars::Orbit orbit;
-double shownTime=0;
+double shownTime=0,climateTime=0;
+mars::probe::Instruments instruments;
+auto& cursor=instruments.ui;
 POINT pressed{};
 bool moved=false;
 mars::ScaleMode scaleMode=mars::ScaleMode::ruler;
@@ -59,7 +61,7 @@ mars::Vec centerPoint(double time) {
                            mars::Track(mars::surveyLon).at(camera.x);
 }
 void refreshFields() {
-    if(sim->readClimate(lastGeneration,*observed) || mars::fields.chart!=chart)
+    if(sim->readClimate(lastGeneration,*observed,&climateTime) || mars::fields.chart!=chart)
         mars::fields.update(*observed,chart);
     else mars::fields.updateTrack();
 }
@@ -67,7 +69,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_ERASEBKGND) return 1;
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
-        if(key==VK_ESCAPE || key=='V' || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
+        if(key==VK_ESCAPE || key=='N' || key=='Q' || key=='Z' || key=='H' || key=='X' || key=='F' || key==VK_F12 || key=='V' || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
            key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
@@ -82,7 +84,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     auto previousBitmap=SelectObject(buffer,imageBuffer);
     refreshFields();
     const int cave=soilView && !orbit.enabled && camera.span<18000. ? mars::cavityAt(camera.x).id : -1;
-    mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,chart,shownTime,
+    mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,orbit.enabled?chart:mars::Chart::natural,climateTime,
                     soilView ? selectedDepth : -1,caveView ? inspected : cave,geologyView ? bedIndex : -1,
                     caveView ? selectedRoom : -1);
     SetStretchBltMode(dc,HALFTONE);
@@ -129,9 +131,15 @@ void caption(HWND w) {
     const auto now=GetTickCount64();
     const auto info=sim->sample(camera.x);
     const auto status=notice && now<noticeEnd ? notice : info.paused ? L"Пауза" : L"";
+    const auto field=cursor.field(orbit.enabled);
+    wchar_t section[110]=L"Разрез";
+    if(!orbit.enabled && field!=mars::probe::Field::none) {
+        swprintf_s(section,L"Разрез · %ls · %ls",mars::probe::metrics[int(field)].name,
+                   cursor.adaptive?L"авто":L"фикс.");
+    }
     const auto mode=orbit.enabled && orbit.target ? mars::moons[orbit.target-1].name :
                     orbit.enabled && chart==mars::Chart::natural && orbit.zoom<.55 ? L"Орбиты" :
-                    orbit.enabled ? (chart==mars::Chart::natural?L"Глобус":mars::legends[int(chart)]) : L"Разрез";
+                    orbit.enabled ? (chart==mars::Chart::natural?L"Глобус":mars::legends[int(chart)]) : section;
     const mars::Sun sun(info.display);
     const auto p=centerPoint(info.display);
     const wchar_t* seasons[]={L"весна",L"лето",L"осень",L"зима"};
@@ -193,6 +201,7 @@ void caption(HWND w) {
         } else swprintf_s(label,L"   |   Слой %d",selectedLayer+1);
         wcscat_s(text,label);
     }
+    if(cursor.pin.valid()) wcscat_s(text,L"   |   Точка закреплена");
     SetWindowTextW(w,text);
 }
 
@@ -226,6 +235,7 @@ bool restore(const fs::path& path,int width,int h) {
     mars::atlas.select(state.world.meridian);
     sim->restore(state.world);
     chart=mars::Chart::natural;
+    cursor={};
     orbit=state.orbit;
     camera=state.camera;
     if(width>0 && h>0) camera.span=camera.boundedSpan(camera.span,width,h);
@@ -266,7 +276,8 @@ void switchView(HWND w,bool original=false) {
             orbit.zoom=1.;
         }
     }
-    chart=mars::Chart::natural;
+    if(original) { chart=mars::Chart::natural; cursor.extra=mars::probe::Field::none; }
+    if(orbit.enabled && cursor.extra!=mars::probe::Field::none) chart=mars::Chart::natural;
     targetSpan=camera.span;
     timer(w,false);
     notice=nullptr;
@@ -286,6 +297,7 @@ void openSection(HWND w,mars::Vec point,double span=180000.,double shift=0.) {
 }
 void spaceView(HWND w,int target) {
     chart=mars::Chart::natural;
+    cursor.extra=mars::probe::Field::none;
     orbit.enabled=true;
     orbit.target=target;
     orbit.zoom=target ? 1. : mars::Orbit::overview;
@@ -415,8 +427,11 @@ void paint(HWND w,int width,int rows) {
         shownTime=sim->sample(camera.x).display;
         refreshFields();
         const mars::Sun sun(shownTime);
-        if(gpu && !(orbit.enabled ? gpu->globe(width,rows,orbit,shownTime,scaleMode) :
-                   gpu->render(width,rows,camera,scaleMode,dpi,sun,threshold))) {
+        cursor.expanded=keys[VK_SHIFT];
+        instruments.prepare(width,rows,*observed,orbit,camera,climateTime,shownTime,threshold);
+        const auto& ink=instruments.canvas;
+        if(gpu && !(orbit.enabled ? gpu->globe(width,rows,orbit,shownTime,scaleMode,&ink) :
+                   gpu->render(width,rows,camera,scaleMode,dpi,sun,threshold,&ink))) {
             gpu.reset();
             dirty=true;
             notify(w,L"Direct3D недоступен · CPU");
@@ -426,8 +441,10 @@ void paint(HWND w,int width,int rows) {
                 mars::drawGlobe(image,orbit,shownTime,scaleMode);
             } else if(dirty) {
                 mars::drawLandscape(image,camera,&cache,threshold,&sun);
+                ink.paint(image,ink.layer);
                 mars::drawScale(image,camera,scaleMode,dpi);
             }
+            if(dirty) ink.paint(image,ink.hud);
             BITMAPINFO b{};
             b.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
             b.bmiHeader.biWidth=width;
@@ -477,7 +494,21 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             p->ptMinTrackSize={400,300};
             return 0;
         }
+        case WM_RBUTTONDOWN:
+            if(!orbit.target) {
+                cursor.visible=true;
+                cursor.togglePin(GET_X_LPARAM(data),GET_Y_LPARAM(data));
+                invalidate(w);
+                UpdateWindow(w);
+                caption(w);
+            }
+            return 0;
+        case WM_MOUSELEAVE:
+            cursor.leave();
+            invalidate(w);
+            return 0;
         case WM_LBUTTONDOWN:
+            cursor.leave();
             SetFocus(w);
             SetCapture(w);
             dragging=true; moved=false;
@@ -485,6 +516,14 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             targetSpan=camera.span;
             return 0;
         case WM_MOUSEMOVE:
+            if(!dragging && cursor.visible && !orbit.target) {
+                if(cursor.x<0) {
+                    TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT),TME_LEAVE,w,0};
+                    TrackMouseEvent(&track);
+                }
+                cursor.x=GET_X_LPARAM(data); cursor.y=GET_Y_LPARAM(data);
+                invalidate(w);
+            }
             if(dragging && h>0) {
                 POINT point={GET_X_LPARAM(data),GET_Y_LPARAM(data)};
                 moved=moved || abs(point.x-pressed.x)>3 || abs(point.y-pressed.y)>3;
@@ -512,9 +551,9 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
         case WM_CAPTURECHANGED: dragging=false; invalidate(w); return 0;
         case WM_MOUSEWHEEL:
             if(width>0 && h>0) {
-                POINT cursor={GET_X_LPARAM(data),GET_Y_LPARAM(data)};
-                ScreenToClient(w,&cursor);
-                focus=(cursor.x-width*.5)/h;
+                POINT mousePoint={GET_X_LPARAM(data),GET_Y_LPARAM(data)};
+                ScreenToClient(w,&mousePoint);
+                focus=(mousePoint.x-width*.5)/h;
                 double notches=double(GET_WHEEL_DELTA_WPARAM(key))/WHEEL_DELTA;
                 if(orbit.enabled) {
                     orbit.magnify(pow(1.2,notches));
@@ -608,11 +647,41 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 caption(w);
                 return 0;
             }
+            if(key==VK_F12 || key=='N' || key=='Q' || key=='Z' || key=='H' || key=='X' || key=='F') {
+                if(data & (1L<<30)) return 0;
+                if(key==VK_F12) {
+                    cursor.visible=!cursor.visible;
+                    cursor.leave();
+                    if(!cursor.visible) cursor.pin={};
+                    notify(w,cursor.visible?L"Курсор включён":L"Курсор скрыт");
+                } else if(orbit.enabled) {
+                    notify(w,L"Откройте разрез щелчком по Марсу");
+                } else if(key=='N') {
+                    chart=mars::Chart::natural;
+                    cursor.cycle(keys[VK_SHIFT]?-1:1);
+                } else if(key=='X') {
+                    const int count=cursor.extra==mars::probe::Field::grain ? mars::soil::grains : mars::gasCount;
+                    if(cursor.extra==mars::probe::Field::grain || cursor.extra==mars::probe::Field::gas)
+                        cursor.species=(cursor.species+1)%count;
+                    else notify(w,L"N · выберите долю газа или породы");
+                } else if(key=='Q') cursor.adaptive=!cursor.adaptive;
+                else if(key=='Z') cursor.opacity=(cursor.opacity+1)%3;
+                else if(key=='H') {
+                    cursor.lines=!cursor.lines;
+                    notify(w,cursor.lines?L"Изолинии температуры и высоты":L"Изолинии скрыты");
+                } else {
+                    cursor.arrows=!cursor.arrows;
+                    notify(w,cursor.arrows?L"Стрелки теплопереноса вглубь и вверх":L"Стрелки скрыты");
+                }
+                caption(w);
+                invalidate(w);
+                return 0;
+            }
             if(key=='K' || key==VK_F2 || key==VK_F4 || key==VK_F6 || key==VK_F7 ||
                key==VK_F8 || key==VK_F10 || key==VK_F11) {
                 if(data & (1L<<30)) return 0;
-                if(!orbit.enabled) switchView(w);
-                if(orbit.target || orbit.zoom<.55 || orbit.zoom>4.) {
+                cursor.extra=mars::probe::Field::none;
+                if(orbit.enabled && (orbit.target || orbit.zoom<.55 || orbit.zoom>4.)) {
                     if(orbit.target) orbit.center(centerPoint(shownTime),shownTime);
                     orbit.target=0;
                     orbit.zoom=1.;
@@ -650,8 +719,12 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"R    На панели L включить / выключить перемешивание соседних пластов\n"
                         L"U    Температура грунта до 500 м    PgUp / PgDn    Глубина\n"
                         L"I    Профиль атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
-                        L"F2    Рельеф     F4    Температура воздуха     F6    Давление\n"
+                        L"F2    Рельеф     F4    Температура     F6    Давление\n"
                         L"F7    Влажность     F8    Вода в грунте     F10 / F11    Лёд H₂O / CO₂\n\n"
+                        L"Наведение    Измерить     Shift    Подробности     ПКМ    Закрепить / снять\n"
+                        L"F12    Скрыть / вернуть курсор     Tab    Глобус / разрез с картой\n"
+                        L"В разрезе    N / Shift+N    Другие поля     X    Вещество\n"
+                        L"Q    Автошкала     Z    Прозрачность     H    Изолинии     F    Поток тепла\n\n"
                         L"F5    Сохранить     ·     F9    Загрузить",title,MB_OK);
                 } else if(key==VK_TAB || key==VK_HOME) switchView(w,key==VK_HOME);
                 else changeTime(w,key);
@@ -683,6 +756,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             return 0;
         case WM_KEYUP:
             if(key<256) keys[key]=false;
+            if(key==VK_SHIFT) invalidate(w);
             return 0;
         case WM_KILLFOCUS:
             memset(keys,0,sizeof keys);

@@ -1,3 +1,4 @@
+#include "instruments.hpp"
 #include "../src/save.hpp"
 #include "caves.hpp"
 #include "../src/ground.hpp"
@@ -12,6 +13,7 @@ int main() {
     // Match separate runs, pauses and continuation from a saved simulation.
     assert(atlas.load());
     Save original;
+    checkInstruments(original.world);
     checkCaveExchange(original.world);
     const auto initial=original.world.climate.caves[0].zone[1].skin[cave::Wall].t;
     original.world.climate.cells[cellIndex(originLon,0.)].strata.drive=5;

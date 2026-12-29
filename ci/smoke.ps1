@@ -14,6 +14,13 @@ public static class MarsWindow {
     struct Bounds { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")]
     static extern bool GetClientRect(IntPtr window, out Bounds rect);
+    public static bool Probe(IntPtr window) {
+        Bounds r;
+        if(!GetClientRect(window, out r)) return false;
+        IntPtr xy = new IntPtr((r.Right / 2) | ((r.Bottom / 2) << 16));
+        return Post(window,0x200,UIntPtr.Zero,xy) && Post(window,0x204,new UIntPtr(2),xy)
+            && Post(window,0x205,UIntPtr.Zero,xy);
+    }
     public static bool SelectCenter(IntPtr window) {
         Bounds r;
         if(!GetClientRect(window, out r)) return false;
@@ -47,7 +54,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.15.0'
+            Wait-MarsTitle 'v0.16.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -57,6 +64,20 @@ try {
             Send-MarsKey 0x43 # C
             Wait-MarsTitle 'Пещера №1 '
             Wait-MarsTitle 'иней'
+            Send-MarsKey 0x73 # F4 stays in section
+            Wait-MarsTitle 'Разрез · Температура'
+            if (-not [MarsWindow]::Probe($app.MainWindowHandle)) { throw 'Probe failed' }
+            Wait-MarsTitle 'Точка закреплена'
+            Send-MarsKey 0x51 # Q
+            Wait-MarsTitle 'Температура · авто'
+            foreach ($code in 0x5A,0x48,0x46,0x4E) { Send-MarsKey $code }
+            Wait-MarsTitle 'Разрез · Высота MOLA'
+            Send-MarsKey 0x7B
+            Wait-MarsTitle 'Курсор скрыт'
+            Send-MarsKey 0x7B
+            Wait-MarsTitle 'Курсор включён'
+            foreach ($code in 0x48,0x46,0x51,0x71) { Send-MarsKey $code }
+            Wait-MarsTitle 'Разрез'
             Send-MarsKey 0x56 # V, select the two galleries and return to the hall
             Wait-MarsTitle 'Камера 2'
             Send-MarsKey 0x22
@@ -138,7 +159,7 @@ try {
                 Wait-MarsTitle 'Кратер Ø' 90
                 Send-MarsKey 0x4A # J
                 Wait-MarsTitle 'Разрез'
-                Send-MarsKey 0x71
+                Send-MarsKey 0x09 # Tab from impact section
                 Wait-MarsTitle 'Глобус'
                 Send-MarsKey 0x59 # Y, cancel without changing the saved state
                 Wait-MarsTitle 'Расчёт атмосферы'
@@ -152,9 +173,12 @@ try {
                 if (-not [MarsWindow]::SelectCenter($app.MainWindowHandle)) { throw 'Globe click failed' }
                 Wait-MarsTitle 'Разрез'
                 Send-MarsKey 0x76 # F7 from section
-                Wait-MarsTitle 'Влажность'
+                Wait-MarsTitle 'Разрез · Влажность'
                 Send-MarsKey 0x09
-                Wait-MarsTitle 'Разрез'
+                Wait-MarsTitle 'Влажность   0'
+                Send-MarsKey 0x09
+                Wait-MarsTitle 'Разрез · Влажность'
+                Send-MarsKey 0x71
                 Send-MarsKey 0x47 # G, SHARAD and MARSIS sections
                 Wait-MarsTitle '81.01°N'
                 Send-MarsKey 0x47

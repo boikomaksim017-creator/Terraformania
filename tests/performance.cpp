@@ -1,4 +1,5 @@
 #include "../src/ground.hpp"
+#include "../src/instruments.hpp"
 #include "../src/globe.hpp"
 #include "../src/world.hpp"
 #include <algorithm>
@@ -27,7 +28,7 @@ bool measure(std::ofstream& report,const char* scene,double limit,Work work) {
 int main() {
     std::ofstream report("build/performance.md");
     if(!report) return 1;
-    report<<"### Mars v0.15.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
+    report<<"### Mars v0.16.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
           <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
     if(!atlas.load()) return 1;
     World world;
@@ -76,6 +77,20 @@ int main() {
         drawScale(s,camera,ScaleMode::grid);
         return s.pixels[i*3813];
     });
+    fields.update(world.climate,Chart::temperature);
+    probe::Instruments device;
+    device.ui.x=960; device.ui.y=540;
+    device.ui.adaptive=true;
+    ok &= measure(report,"Cave temperature and probe",140.,[&](int i){
+        camera.pan(1.75,0,s.h);
+        device.prepare(s.w,s.h,world.climate,Orbit{},camera,0.,0.);
+        drawLandscape(s,camera,&cache,1.1,&noon);
+        device.canvas.paint(s,device.canvas.layer);
+        drawScale(s,camera,ScaleMode::grid);
+        device.canvas.paint(s,device.canvas.hud);
+        return s.pixels[i*3813];
+    });
+    fields.update(world.climate,Chart::natural);
     atlas.select(357.82*deg);
     fields.updateTrack();
     camera.x=81.01*deg*radius;

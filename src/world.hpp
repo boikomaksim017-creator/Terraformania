@@ -150,8 +150,9 @@ public:
         std::lock_guard<std::mutex> lock(guard);
         out=world;
     }
-    bool readClimate(uint64_t& seen,Climate& out) const {
+    bool readClimate(uint64_t& seen,Climate& out,double* time=nullptr) const {
         std::lock_guard<std::mutex> lock(guard);
+        if(time) *time=world.seconds();
         if(seen==generation) return false;
         out=world.climate;
         seen=generation;

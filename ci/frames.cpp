@@ -239,6 +239,63 @@ int main() {
         }
         if(panel.Save(shot==9 ? L"buried-legend.png" : shot==8 ? L"upper.png" : shot==7 ? L"aloft.png" : shot==6 ? L"evening.png" : shot==4 ? L"olympus.png" : shot==5 ? L"slope.png" : shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
     }
+    // Same science overlay in the window, in CPU reference images and on WARP.
+    const wchar_t* instrumentsFiles[]={L"probe-cave.png",L"probe-depth.png",L"probe-cap.png",L"probe-globe.png"};
+    for(int shot=0;shot<4;++shot) {
+        const int w=1152,h=720;
+        if(!reference.resize(w,h)) return 25;
+        const auto& c=shot==2?winter:daily.climate;
+        const double t=shot==2?calendar.seconds():daily.seconds();
+        const Vec p=shot==0?caverns()[0].site:shot==2?radial(357.82*deg,81.01*deg):radial(105.*deg,46.*deg);
+        atlas.select(p.longitude());
+        fields.update(c,shot==0?Chart::temperature:shot==2?Chart::dry:Chart::buried);
+        camera.x=wrap(p.latitude()*radius);
+        camera.span=shot==0?caverns()[0].span():shot==2?185.:510.;
+        camera.shift=shot==0?-.30:-.40;
+        Orbit orbit;
+        orbit.enabled=shot==3;
+        orbit.center(p,t);
+        probe::Instruments tools;
+        auto& ui=tools.ui;
+        ui.x=w/2;
+        ui.y=shot==0?int(h*(.283+.5*cavityAt(camera.x).floor/camera.span)):shot==1?307:shot==2?int(.183*h)-1:h/2;
+        ui.adaptive=shot==0;
+        ui.lines=shot==0;
+        ui.expanded=shot==1;
+        if(!shot) {
+            ui.togglePin(w/2,int(ceil(h*(.283+cavityAt(camera.x).floor/camera.span))));
+            tools.prepare(w,h,c,orbit,camera,t,t);
+            if(tools.ui.pin.part!=probe::Part::skin) return 26;
+            ui.y=int(h*(.283+.5*cavityAt(camera.x).floor/camera.span));
+        }
+        tools.prepare(w,h,c,orbit,camera,t,t);
+        auto& ink=tools.canvas;
+        if(!tools.hover.valid() || ink.hud.empty() || !std::isfinite(tools.reading)) return 27;
+        if(orbit.enabled) {
+            drawGlobe(reference,orbit,t);
+            if(!gpu.globe(w,h,orbit,t,ScaleMode::ruler,&ink)) return 28;
+        } else {
+            if(ink.layer.empty()) return 29;
+            const Sun sun(t);
+            drawLandscape(reference,camera,nullptr,1.1,&sun);
+            ink.paint(reference,ink.layer);
+            drawScale(reference,camera,ScaleMode::ruler);
+            if(!gpu.render(w,h,camera,ScaleMode::ruler,96,sun,1.1,&ink)) return 30;
+        }
+        ink.paint(reference,ink.hud);
+        if(!gpu.readback(view)) return 31;
+        int outside=0;
+        for(int i=0;i<w*h;++i) {
+            int diff=0;
+            for(int bit=0;bit<24;bit+=8)
+                diff=std::max(diff,abs(int((view.pixels[i]>>bit)&255)-int((reference.pixels[i]>>bit)&255)));
+            outside+=diff>12;
+        }
+        std::printf("%ls: WARP vs CPU, %d pixels above 12 levels, reading %.7g\n",instrumentsFiles[shot],outside,tools.reading);
+        if(outside>w*h/500) return 32;
+        Gdiplus::Bitmap frame(w,h,w*4,PixelFormat32bppRGB,reinterpret_cast<BYTE*>(view.pixels));
+        if(frame.Save(instrumentsFiles[shot],&png,nullptr)!=Gdiplus::Ok) return 33;
+    }
     Gdiplus::GdiplusShutdown(token);
     return result;
 }

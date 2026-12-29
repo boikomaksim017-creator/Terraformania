@@ -1,0 +1,348 @@
+#pragma once
+#include "section.hpp"
+#include <cstdarg>
+#include <tuple>
+
+namespace mars::probe {
+using Text=std::wstring;
+inline Text format(const wchar_t* pattern,...) {
+    wchar_t result[256]{};
+    va_list args;
+    va_start(args,pattern);
+    std::vswprintf(result,256,pattern,args);
+    va_end(args);
+    return result;
+}
+inline Text number(double v) {
+    if(!std::isfinite(v)) return L"нет данных";
+    if(v==0.) return L"0";
+    if(fabs(v)<.01 || fabs(v)>=100000.) return format(L"%.3g",v);
+    return format(fabs(v)<1.?L"%.4g":fabs(v)<100.?L"%.2f":L"%.5g",v);
+}
+inline Text place(Vec p) {
+    return format(L"%.5f°%ls   %.5f°E",fabs(p.latitude()/deg),p.z<0?L"S":L"N",p.longitude()/deg);
+}
+inline Text title(Location p) {
+    switch(p.part) {
+        case Part::air: return format(L"Атмосфера   /   слой %d",p.index+1);
+        case Part::gas: case Part::skin:
+            return format(L"№%d   /   %ls   /   %ls",p.caveId+1,
+                p.room==1?L"зал":p.room==0?L"галерея 1":L"галерея 2",p.part==Part::gas?L"Газ":faces[p.index]);
+        case Part::surface: return p.crater?L"Кратер":L"Поверхность";
+        case Part::rock: return rocks[p.index];
+        case Part::soil: return p.depth>soil::z[soil::n]?L"Недра вне профиля":format(L"Грунт   /   пласт %d",soil::layer(p.depth)+1);
+        case Part::water: return L"Водяной лёд";
+        case Part::dry: return L"Сухой лёд";
+        default: return L"";
+    }
+}
+constexpr Pixel ink=0xf2eee6,muted=0xb3c3ca,teal=0x8cdfd3,orange=0xffbc82,paper=0x101a22;
+struct Card {
+    struct Row { Text key,value; Pixel colour; };
+    std::vector<Row> rows;
+    Text heading,source;
+    void row(Text key,Text value,Pixel colour=ink) { rows.push_back({key,value,colour}); }
+    void metric(Text key,double v,Text unit,Pixel colour=ink) {
+        row(key,number(v)+(std::isfinite(v)?L" "+unit:L""),colour);
+    }
+    void describe(const Sample& s,bool more,bool pinned) {
+        const auto& q=s.where;
+        const auto f=s.env.field;
+        const auto& c=s.c;
+        heading=(pinned?L"◆   ":L"")+title(q);
+        source=q.chamber()?L"Модель полости":q.globe?L"MOLA   ·   климат 3° × 3°":
+               q.frozen()?L"Толщина сглажена   ·   профиль 3° × 3°":
+               q.part==Part::rock?L"Геометрия разреза":L"Ячейка 3° × 3°";
+        if(f!=Field::none) {
+            auto m=s.env.metric();
+            if(q.globe && f==Field::buried) m.name=L"Лёд до 500 м";
+            double v=s.value(f);
+            if(q.globe && f==Field::dry) v=c.dry/densityCO2;
+            if(q.globe && f==Field::water) v=c.ice/densityIce+polarSample(fields.glacier,q.p);
+            metric(m.name,v,m.unit,teal);
+            if(q.globe) {
+                const double t=fields.sample(q.p).value;
+                const double mapped=Scale(f).label(t);
+                if(fabs(v-mapped)>1.e-6)
+                    metric(L"Цвет карты ≈",mapped,m.unit,muted);
+            }
+            if(f==Field::dry && (q.part==Part::surface || q.frozen()))
+                metric(L"T поверхности − T осажд.",s.deltaCO2(),L"К",orange);
+            if(f==Field::buried && !q.globe) metric(L"Всего до 500 м",c.strata.ice()/densityIce,L"м");
+        }
+        if(q.globe || q.part==Part::surface || more || pinned) row(L"Место",place(q.p),muted);
+        if(q.part==Part::surface) {
+            const double elevation=atlas.elevation(q.p.longitude(),q.p.latitude());
+            if(f!=Field::height) metric(L"Высота MOLA",elevation,L"м");
+            if(f==Field::none || more) metric(L"Грунт",c.ground-273.15,L"°C",orange);
+            if(f!=Field::pressure) metric(L"Давление у земли",Mixture(c.gas).pressure(),L"Па");
+            if(more) {
+                const auto p=q.p;
+                const double lon=p.longitude(),lat=p.latitude(),d=tau/Atlas::w;
+                const double east=(atlas.elevation(lon+d,lat)-atlas.elevation(lon-d,lat))/
+                                  (2.*radius*d*fmax(1.e-8,cos(lat)));
+                const double north=(atlas.elevation(lon,lat+d)-atlas.elevation(lon,lat-d))/(2.*radius*d);
+                metric(L"Уклон MOLA",atan(hypot(east,north))/deg,L"°");
+                metric(L"Альбедо",c.albedo()*100.,L"%");
+                metric(L"Воздух",c.nearAir-273.15,L"°C");
+                if(f!=Field::dry) metric(L"Сухой лёд в ячейке",c.dry/densityCO2,L"м");
+                metric(L"Порог CO₂",dryPoint(Mixture(c.gas).partial(c.gas[CO2],CO2))-273.15,L"°C");
+            }
+        } else if(q.part==Part::rock) {
+            metric(L"Ширина",100.*q.width,L"см");
+            metric(L"Высота профиля",100.*q.height,L"см");
+            if(f!=Field::temp) metric(L"Камни в ячейке",s.temperature()-273.15,L"°C");
+            source=q.room<0?L"Температура группы камней 3° × 3°":L"Температура обломка неизвестна";
+            if(more) row(L"Масса камня",L"нет данных");
+        } else {
+            metric(q.part==Part::air?L"Над поверхностью":L"Глубина",fabs(q.depth),L"м");
+            if(f!=Field::temp) metric(L"Температура",s.temperature()-273.15,L"°C",orange);
+            if(q.atmosphere()) {
+                if(f!=Field::pressure) metric(L"Давление",s.value(Field::pressure),L"Па");
+                if(f!=Field::humidity) metric(L"Влажность",s.value(Field::humidity),L"%");
+                if(q.part==Part::air) source=L"Середина слоя по массе   ·   3° × 3°";
+                if(more) {
+                    metric(L"Плотность",1000.*s.value(Field::density),L"г/м³");
+                    for(auto gas:{CO2,N2,Argon,O2,Vapour}) metric(gases[gas].name,s.gasPercent(gas),L"%");
+                }
+            } else if(q.part==Part::skin) {
+                metric(L"Иней",1000.*s.value(Field::water)*densityIce,L"г/м²");
+                metric(L"Свет на поверхности",s.value(Field::solar),L"Вт/м²");
+                source=L"Среднее по поверхности камеры";
+            } else if(q.frozen()) {
+                if(f!=Field::water) metric(L"Лёд H₂O",s.ice.water,L"м");
+                if(f!=Field::dry) metric(L"Лёд CO₂",s.ice.dry,L"м");
+            } else if(q.depth<=soil::z[soil::n]) {
+                const auto& bed=s.material();
+                metric(L"Лёд в пласте",bed.ice(),L"кг/м²");
+                const int main=int(std::max_element(bed.kg.begin(),bed.kg.end())-bed.kg.begin());
+                if(more) {
+                    metric(L"Свободные поры",s.value(Field::pores),L"%");
+                    metric(L"Теплопроводность",s.value(Field::conductivity),L"Вт/(м·К)");
+                    metric(L"Поток вниз",s.value(Field::flow),L"Вт/м²");
+                    for(int i=0;i<soil::grains;++i) metric(grains[i],100.*bed.kg[i]/bed.mass(),L"%");
+                } else metric(grains[main],100.*bed.kg[main]/bed.mass(),L"%");
+                source=L"Профиль 3° × 3°   ·   T по глубине";
+            }
+        }
+        if((q.frozen() || q.part==Part::surface) && polarSample(fields.glacier,q.p)>0.) {
+            if(q.part==Part::surface && f!=Field::water) metric(L"Ледник",polarSample(fields.glacier,q.p),L"м");
+            metric(L"Течение",s.env.state.sheet.motion(q.p,s.env.state.cells).mmPerYear,L"мм/год");
+        }
+        if(q.crater>0.) {
+            metric(L"Диаметр чаши",q.crater,L"м");
+            metric(L"От гребня до дна ≈",.178*q.crater,L"м");
+            metric(L"Возраст",fmax(0.,s.env.sun.time-q.impactTick*6.)/solSeconds,L"сол");
+        }
+    }
+};
+// Glyphs and colour bands are the same alpha rectangles on CPU and D3D11.
+// Only the text cache talks to GDI. No desktop DC is needed for rendering.
+struct HUD {
+    Overlay& canvas;
+    int w,h;
+    static constexpr int pad=12;
+    void box(int x,int y,int width,int height,Pixel col,unsigned alpha=256) {
+        if(width>0 && height>0) canvas.hud.push_back({x,y,width,height,col,alpha});
+    }
+    int label(int x,int base,const Text& value,Pixel colour,int limit,bool draw=true,bool big=false) {
+#ifdef _WIN32
+        static OrbitFont normal(15),heading(17);
+        auto& font=big?heading:normal;
+        const int left=x;
+        for(wchar_t c:value) {
+            const auto& g=font.letter(c);
+            if(x+g.advance>limit) break;
+            if(draw) for(const auto& r:g.runs) box(x+r.x,base+r.y,r.w,1,colour,r.alpha);
+            x+=g.advance;
+        }
+        return x-left;
+#else
+        (void)x; (void)base; (void)colour; (void)limit; (void)draw; (void)big;
+        return int(value.size())*8;
+#endif
+    }
+    int extent(const Text& s) { return label(0,0,s,ink,10000,false); }
+    void panel(int x,int y,int width,int height,Pixel accent) {
+        box(x+3,y+4,width,height,0x000000,60);
+        box(x,y,width,height,paper,247);
+        box(x,y,3,height,accent);
+        box(x+3,y,width-3,1,0x30414a);
+    }
+    void mark(int x,int y,Pixel accent) {
+        for(int i:{-1,1}) {
+            box(x+i*7-3,y-1,7,3,paper); box(x-1,y+i*7-3,3,7,paper);
+            box(x+i*7-2,y,5,1,accent); box(x,y+i*7-2,1,5,accent);
+        }
+    }
+    int card(const Card& card,const Controls& ui,bool pinned,int avoid) {
+        const int width=std::min(w-16,310);
+        const int count=std::min(int(card.rows.size()),std::max(1,(h-84)/20));
+        const int height=64+20*count;
+        const int safeRight=w-(canvas.layer.empty()?0:176);
+        int x=pinned?8:std::max(8,ui.x+width+28<safeRight?ui.x+18:ui.x-width-18);
+        if(!pinned && avoid && x<width+16 && w>2*width+32 && ui.x<width+12)
+            x=width+16;
+        int y=pinned?8:std::max(8,ui.y+height+28<h?ui.y+18:ui.y-height-18);
+        if(!pinned && avoid && x<width+16 && y<avoid && avoid+height<h) y=avoid;
+        const int right=x+width-pad;
+        panel(x,y,width,height,pinned?orange:teal);
+        label(x+pad,y+22,card.heading,pinned?orange:teal,right,true,true);
+        box(x+pad,y+30,width-2*pad,1,0x3c5059);
+        for(int i=0;i<count;++i) {
+            const auto& r=card.rows[i];
+            const int last=right-extent(r.value),base=y+49+i*20;
+            label(x+pad,base,r.key,muted,last-7);
+            label(last,base,r.value,r.colour,right);
+        }
+        label(x+pad,y+height-10,card.source,muted,right);
+        return y+height+6;
+    }
+    void legend(const Context& env,const Scale& scale,const Controls& ui,double value,bool data) {
+        const int width=161,x=w-width-10,y=10;
+        const int height=std::min(338,h-20),length=height-119;
+        if(length<60) return;
+        panel(x,y,width,height,teal);
+        auto m=env.metric();
+        const int right=w-16;
+        label(x+pad,y+23,m.name,ink,right,true,true);
+        label(x+pad,y+44,Text(m.unit)+L"   ·   "+(scale.adaptive?L"авто":scale.logarithmic()?L"лог.":L"фикс."),teal,right);
+        int top=y+61;
+        for(int k=0;k<=length;++k) box(x+pad,top+k,15,1,legendColour(1.-double(k)/length));
+        for(int i=0;i<=4;++i) {
+            const int row=top+length-i*length/4;
+            box(x+28,row,6,1,muted);
+            const double v=scale.label(.25*i);
+            label(x+39,row+5,scale.hi-scale.lo<.1?format(L"%.7g",v):number(v),muted,right);
+        }
+        Text read=L"Нет данных";
+        if(std::isfinite(value)) {
+            const double t=scale.position(value);
+            const int row=top+length-int(round(saturate(t)*length));
+            box(x+8,row-2,22,5,paper); box(x+8,row-1,22,3,orange);
+            read=(t>1.?L"↑ ":t<0.?L"↓ ":L"")+number(value)+L" "+m.unit;
+        } else if(data && ui.x<0) read=L"Наведите курсор";
+        label(x+pad,y+height-28,read,orange,right);
+        label(x+pad,y+height-9,L"Q шкала   Z слой",muted,right);
+    }
+};
+struct Instruments {
+    Controls ui;
+    Overlay canvas;
+    Section section;
+    Location hover;
+    Scale scale{Field::none};
+    double reading=missing;
+    // The observer can move independently of the climate and camera.
+    // Reuse the physical slice and all colour bands between publications.
+    using Key=std::tuple<int,int,unsigned,unsigned,double,double,double,double,
+                         Field,int,bool,bool,int>;
+    Key previous{};
+    bool cached=false;
+
+    void arrows(HUD& hud,const Context& env,const Camera& cam) {
+        // The diffusion solver only resolves vertical transport. Arrows are
+        // sampled on the rock side of each interface and never cross a void.
+        const auto& mesh=section.mesh;
+        for(int x=42;x<mesh.w-18;x+=84) {
+            if(mesh.edge[x].bottom<=mesh.edge[x].top) continue;
+            const Slice s(mesh,section.view,cam,x,false);
+            const auto& pr=section.profile(env.state,s.p);
+            int next=0;
+            for(int y=std::max(14,int(ceil(s.top))+14);y<mesh.h-14 && y<section.view.cy-14;y=next) {
+                next=y+54;
+                const double d=s.depth(y+.5);
+                if(d>soil::z[soil::n]) break;
+                const auto p=s.locate(d,pr);
+                if(p.part!=Part::soil && !p.frozen()) continue;
+                if(s.cut.id>=0 && d+14./s.ppm>=s.cut.roof-s.lip && d-14./s.ppm<=s.cut.floor+s.lip) continue;
+                const auto q=pr.heat(d);
+                if(!std::isfinite(q) || q==0.) continue;
+                const int dir=q>0.?1:-1;
+                hud.box(x-2,y-9,5,19,paper,152);
+                hud.box(x-1,y-9,3,19,ink);
+                for(int i=0;i<6;++i) hud.box(x-i,y+dir*(12-i),2*i+1,1,ink);
+            }
+        }
+    }
+    void marker(HUD& hud,const Orbit& orbit,const Camera& cam,double time) const {
+        const auto& loc=ui.pin;
+        if(!loc.valid()) return;
+        double x,y;
+        if(orbit.enabled) {
+            const GlobeView g(orbit,time,hud.w,hud.h);
+            if(loc.p.dot(g.front)<0.) return;
+            x=g.cx+g.r*loc.p.dot(g.right);
+            y=g.cy-g.r*loc.p.dot(g.up);
+        } else {
+            const Track track(surveyLon);
+            const auto& v=section.view;
+            if(fabs(cross(track.a,track.b).dot(loc.p))*radius*v.scale>1.) return;
+            const double site=atan2(loc.p.dot(track.b),loc.p.dot(track.a))*radius;
+            const double angle=(site-cam.x)/radius;
+            const double r=(radius+Relief(1./v.scale).height(site)-loc.depth)*v.scale;
+            x=hud.w*.5+r*sin(angle); y=v.cy-r*cos(angle);
+        }
+        if(x>=0. && y>=0. && x<hud.w && y<hud.h) hud.mark(int(x),int(y),orange);
+    }
+    void prepare(int w,int h,const Climate& state,const Orbit& orbit,const Camera& cam,
+                 double seconds,double display,double threshold=1.1) {
+        canvas.hud.clear(); hover={}; reading=missing;
+        const Key key{w,h,surveyId,fields.revision,cam.x,cam.span,cam.shift,threshold,
+                      ui.field(orbit.enabled),ui.species,ui.adaptive,ui.lines,ui.opacity};
+        const bool rebuild=orbit.enabled || !cached || key!=previous;
+        if(rebuild) { section.clear(); canvas.reset(); cached=false; }
+        const Field f=ui.field(orbit.enabled);
+        if(orbit.target || w<2 || h<2) return;
+        const bool point=ui.visible && ui.x>=0 && ui.y>=0 && ui.x<w && ui.y<h;
+        const bool layer=!orbit.enabled && f!=Field::none;
+        if(!point && !ui.pin.valid() && !layer) return;
+        const Context env(state,seconds,f,ui.species);
+        HUD hud{canvas,w,h};
+        if(orbit.enabled) {
+            const GlobeView view(orbit,display,w,h);
+            Vec p{};
+            if(point && view.pick(ui.x+.5,ui.y+.5,p) &&
+                (fields.chart!=Chart::natural || !pickMoon(view,Sky(Sun(display)),ui.x+.5,ui.y+.5)))
+                hover=Location::surface(p);
+        } else if(section.mesh.resize(w,h,false)) {
+            hover=section.scan(env,cam,ui,threshold,rebuild);
+            previous=key; cached=true;
+            if(!point) hover={};
+        }
+        if(ui.request) {
+            ui.pin=hover;
+            ui.request=false;
+        }
+        scale=Scale(f);
+        const bool hasData=section.minimum<=section.maximum;
+        if(layer) {
+            if(ui.adaptive) scale.fit(section.minimum,section.maximum);
+            if(rebuild) section.colour(canvas,scale,ui);
+            if(ui.arrows) arrows(hud,env,cam);
+        }
+        marker(hud,orbit,cam,display);
+        int avoid=0;
+        auto inspect=[&](Location q,bool pinned) {
+            if(!q.valid()) return;
+            const auto& pr=section.profile(state,q.p);
+            if(q.part==Part::air) q.index=pr.layer(-q.depth);
+            const Sample s(env,pr,q,fields.section(q.p));
+            Card card;
+            card.describe(s,ui.expanded,pinned);
+            if(!pinned) reading=s.value(f);
+            if(pinned || !ui.pin.valid() || w>=680 || h>=520)
+                avoid=hud.card(card,ui,pinned,avoid);
+        };
+        if(layer) {
+            if(hover.valid()) reading=Sample(env,section.profile(state,hover.p),hover,fields.section(hover.p)).value(f);
+            hud.legend(env,scale,ui,reading,hasData);
+        }
+        const bool same=ui.pin.valid() && hover.valid() && ui.pin.part==hover.part &&
+            fabs(ui.pin.depth-hover.depth)<1.e-6 && ui.pin.p.dot(hover.p)>1.-1.e-15;
+        if(hover.valid()) hud.mark(ui.x,ui.y,teal);
+        inspect(ui.pin,true);
+        if(!same) inspect(hover,false);
+    }
+};
+} // namespace mars::probe
