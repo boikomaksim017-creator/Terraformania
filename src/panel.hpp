@@ -5,7 +5,15 @@
 
 namespace mars {
 constexpr int panelWidth=760,panelHeight=834;
-inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,double time=0.) {
+inline void depthLabel(wchar_t (&value)[32],int i) {
+    const double d=soil::z[i];
+    if(!i) swprintf_s(value,L"0 м");
+    else if(d<.01) swprintf_s(value,L"%.0f мм",1000.*d);
+    else if(d<1.) swprintf_s(value,L"%.3g см",100.*d);
+    else swprintf_s(value,L"%.3g м",d);
+}
+inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,double time=0.,
+                      int depth=-1,int cave=-1) {
     const auto c=climate.local(p,time);
     const auto a=layerAt(c,layer);
     const auto b=climate.budget();
@@ -41,6 +49,108 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         SelectObject(dc,fonts[style]);
         TextOutW(dc,x,y,value,int(wcslen(value)));
     };
+    if(depth>=0) {
+        const int minutes=int(Sun(time).hour(p.longitude())*60.)%1440;
+        text(24,16,2,ink,false,L"Температура по глубине");
+        text(736,19,1,warm,true,L"%02d:%02d    %.2f°%ls  %.2f°E",minutes/60,minutes%60,
+             fabs(p.latitude()/deg),p.z<0?L"S":L"N",p.longitude()/deg);
+        text(24,50,0,cold,false,L"От поверхности до 500 м");
+        text(736,50,3,grey,true,L"PgUp / PgDn   глубина      ·      I   атмосфера      ·      U   закрыть");
+        rect(24,80,712,1,line);
+        auto temp=[&](int i) { return (i ? c.subsurface.at(i) : c.ground)-273.15; };
+        wchar_t label[32]{};
+        depthLabel(label,depth);
+        text(24,95,0,grey,false,L"Поверхность");
+        text(24,117,2,warm,false,L"%+.2f °C",temp(0));
+        text(266,95,0,grey,false,L"Глубина   %ls",label);
+        text(266,117,2,cold,false,L"%+.2f °C",temp(depth));
+        text(518,95,0,grey,false,L"Разница с поверхностью");
+        text(518,117,2,ink,false,L"%+.2f °C",temp(depth)-temp(0));
+        rect(24,159,712,1,line);
+        text(24,175,0,ink,false,L"Профиль температуры, °C");
+        text(462,175,3,grey,true,L"Глубина вниз");
+        text(502,175,0,grey,false,L"Глубина");
+        text(728,175,0,grey,true,L"Температура");
+        rect(483,178,1,459,line);
+        // Plot all nodes. Log(1+z/1 mm) includes z=0 without a singularity.
+        double low=temp(0),high=temp(0);
+        for(int i=1;i<=soil::n;++i) {
+            low=fmin(low,temp(i));
+            high=fmax(high,temp(i));
+        }
+        const double tick=fmax(1.,ceil((high-low)/3.));
+        const double left=floor(low/tick)*tick;
+        auto X=[&](int i) { return 94+int(round(86.*(temp(i)-left)/tick)); };
+        auto Y=[](int i) { return 240+int(round(377.*log1p(1000.*soil::z[i])/log1p(1000.*soil::z[soil::n]))); };
+        for(int j=0;j<=4;++j) {
+            const int x=94+86*j;
+            rect(x,233,1,393,line);
+            text(x+13,207,1,grey,true,L"%.0f",left+j*tick);
+        }
+        for(int j=0;j<=soil::n;++j) {
+            const double d=soil::z[j];
+            if(d!=0. && d!=.002 && d!=.01 && d!=.05 && d!=.10 && d!=.5 &&
+               d!=1. && d!=5. && d!=20. && d!=100. && d!=500.) continue;
+            const int y=Y(j);
+            rect(90,y,355,1,line);
+            depthLabel(label,j);
+            text(80,y-9,3,grey,true,L"%ls",label);
+        }
+        rect(90,Y(depth),355,1,RGB(56,112,115));
+        const auto pen=CreatePen(PS_SOLID,2,cold);
+        const auto oldPen=SelectObject(dc,pen);
+        MoveToEx(dc,X(0),Y(0),nullptr);
+        for(int i=1;i<=soil::n;++i) LineTo(dc,X(i),Y(i));
+        SelectObject(dc,oldPen);
+        DeleteObject(pen);
+        rect(X(0)-3,Y(0)-3,7,7,warm);
+        rect(X(depth)-5,Y(depth)-5,11,11,bg);
+        rect(X(depth)-3,Y(depth)-3,7,7,cold);
+
+        constexpr int rows=13;
+        const int first=int(clamp(depth-rows/2,0.,soil::n+1-rows));
+        for(int r=0;r<rows;++r) {
+            const int i=first+r,y=213+33*r;
+            if(i==depth) {
+                rect(495,y-6,241,30,RGB(28,53,56));
+                rect(495,y-6,2,30,cold);
+            }
+            const auto color=i==depth ? cold : !i ? warm : ink;
+            depthLabel(label,i);
+            text(507,y,1,color,false,L"%ls",label);
+            text(728,y,1,color,true,L"%+.2f °C",temp(i));
+        }
+        rect(24,652,712,1,line);
+        const double inertia=atlas.thermalInertia(p.longitude(),p.latitude());
+        const auto medium=c.medium(inertia>0. ? inertia : grid()[cellIndex(p.longitude(),p.latitude())].inertia);
+        const int edge=depth ? depth : 1;
+        const double flow=medium.k[edge]*(temp(edge-1)-temp(edge));
+        text(24,667,0,grey,false,L"Поток тепла в интервале");
+        depthLabel(label,edge-1);
+        text(231,667,1,ink,false,L"%ls",label);
+        depthLabel(label,edge);
+        text(312,667,1,ink,false,L"—  %ls",label);
+        text(736,667,1,flow>0. ? warm : cold,true,L"%.4g Вт/м²   %ls",fabs(flow),
+             flow>0. ? L"вглубь" : flow<0. ? L"к поверхности" : L"");
+        text(24,703,0,grey,false,L"Поток из недр на глубине 500 м");
+        text(736,703,1,ink,true,L"%.0f мВт/м²   к поверхности",soil::geothermal*1000.);
+        rect(24,737,712,1,line);
+        if(cave>=0) {
+            const auto& chamber=caverns()[cave];
+            const auto& rock=climate.at(chamber.site).subsurface;
+            text(24,750,0,ink,false,L"Пещера №%d    ·    Ось на глубине %.1f м",cave+1,chamber.axisDepth());
+            text(736,750,1,cold,true,L"Стенки %+.2f °C",climate.caves[cave].wall-273.15);
+            text(24,778,3,grey,false,L"Профиль показывает массив рядом с полостью.");
+            text(736,778,1,ink,true,L"Порода у оси %+.2f °C",soil::Contact(chamber.axisDepth()).temperature(rock)-273.15);
+        } else {
+            text(24,750,0,ink,false,L"Глубина отсчитывается от местной поверхности, включая лёд.");
+            text(24,778,3,grey,false,L"График охватывает все уровни. У поверхности масштаб по глубине крупнее.");
+        }
+        text(24,803,3,grey,false,L"Оценка для точки по данным ячейки 3° × 3°. Глубинный тепловой поток принят одинаковым на Марсе.");
+        SelectObject(dc,oldFont);
+        for(auto font:fonts) DeleteObject(font);
+        return;
+    }
     text(24,16,2,ink,false,L"Атмосфера и поверхность");
     text(736,19,1,warm,true,L"%.2f°%ls   %.2f°E",fabs(p.latitude()/deg),p.z<0?L"S":L"N",p.longitude()/deg);
     if(layer==layerCount-1)
@@ -49,7 +159,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         text(24,50,0,cold,false,L"Слой %d / 8     %.0f–%.0f м над грунтом",layer+1,a.base,a.top);
     else
         text(24,50,0,cold,false,L"Слой %d / 8     %.2f–%.2f км над грунтом",layer+1,a.base*.001,a.top*.001);
-    text(736,50,3,grey,true,L"PgUp / PgDn   высота      ·      I   закрыть");
+    text(736,50,3,grey,true,L"PgUp / PgDn   высота      ·      U   грунт      ·      I   закрыть");
     rect(24,80,712,1,line);
     text(24,94,0,grey,false,L"Газ");
     text(167,94,0,grey,true,L"Доля, %%");

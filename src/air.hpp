@@ -1,5 +1,6 @@
 #pragma once
 #include "astro.hpp"
+#include "soil.hpp"
 #include <array>
 #include <cstddef>
 
@@ -105,8 +106,13 @@ struct Column {
         minAir=reset ? lowAir : fmin(minAir,lowAir);
         maxAir=reset ? lowAir : fmax(maxAir,lowAir);
     }
-    double substrate=210.,nearAir=205.; // K, subsurface and lower boundary layer
+    soil::Profile subsurface;
+    double nearAir=205.; // K, lower boundary layer
     double bulk=0.,fraction=0.,loss=0.,core=170.;
+    soil::Medium medium(double inertia) const {
+        return soil::Medium(inertia,dry/densityCO2,ice/densityIce,fraction,
+                            fraction>0. ? sheetMass()/(densityIce*fraction) : 0.);
+    }
     double sheetMass() const { return bulk-loss; }
     double iceCover() const { return 1.-(1.-(sheetMass()>0 ? fraction : 0.))*exp(-ice/.032); }
     double dryCover() const { return 1.-exp(-dry/4.); }
@@ -141,7 +147,7 @@ struct Column {
         for(double v:gas) if(!(v>=0 && v<1.e5)) return false;
         return
             minGround>=70 && minGround<=maxGround && maxGround<500 &&
-            minAir>=70 && minAir<=maxAir && maxAir<500 && Mixture(gas).mass>0 && ground>=70 && ground<500 && substrate>=70 && substrate<500 &&
+            minAir>=70 && minAir<=maxAir && maxAir<500 && Mixture(gas).mass>0 && ground>=70 && ground<500 && subsurface.valid() &&
             nearAir>=70 && nearAir<500 && air>=70 && air<500 &&
             dry>=0 && dry<1.e7 && ice>=0 && ice<1.e7 && bound>=0 && bound<1000 &&
             haze>=0 && haze<1000 && loss>=0 && loss<=bulk && core>=70 && core<500 &&

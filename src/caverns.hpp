@@ -15,6 +15,7 @@ constexpr int caveCount=1200;
 struct Cavern {
     Vec site,north,east;
     double mouth,depth,major,minor,azimuth,phase; // radii and depth in m, angles in rad
+    double axisDepth() const { return .66*depth; }
     double aperture() const { return .5*tau*mouth*mouth; }
     double walls() const { return tau*major*minor+tau*mouth*depth; }
     double span() const {

@@ -53,7 +53,10 @@ struct Climate {
     std::vector<CaveState> caves=std::vector<CaveState>(caveCount);
     void initCaves() {
         for(int i=0;i<cellCount;++i)
-            for(int id:caveCells()[i]) caves[id]={cells[i].core,0.};
+            for(int id:caveCells()[i]) {
+                const soil::Contact rock(caverns()[id].axisDepth());
+                caves[id]={rock.temperature(cells[i].subsurface),0.};
+            }
     }
     Climate():cells(cellCount) {
         sheet.collect(cells);
@@ -82,7 +85,6 @@ struct Climate {
             c.core=c.ground;
             if(c.dry>0) c.ground=dryPoint(Mixture(c.gas).partial(c.gas[CO2],CO2));
             c.air=c.ground;
-            c.substrate=c.ground;
             c.nearAir=c.air;
             // A cold start partitions initial water between air and surface.
             auto mixture=Mixture(c.gas);
@@ -90,6 +92,7 @@ struct Climate {
             double excess=fmax(0.,c.gas[Vapour]-saturationPa(cold)*gases[Vapour].molar/(gravity*mixture.molar()));
             c.gas[Vapour]-=excess;
             c.ice+=excess;
+            c.medium(s.inertia).seed(c.subsurface,c.core,c.core);
             c.stratify();
             c.observe(c.nearAir,true);
         }
@@ -119,7 +122,7 @@ struct Climate {
         c.fraction=mantle>0. ? 1. : 0.;
         if(seconds<=0.) return c;
         const double duration=fmin(seconds,solSeconds);
-        c.ground=c.dry>0. ? dryPoint(Mixture(c.gas).partial(c.gas[CO2],CO2)) : c.substrate;
+        c.ground=c.dry>0. ? dryPoint(Mixture(c.gas).partial(c.gas[CO2],CO2)) : c.subsurface.at(soil::tenCm);
         c.observe(surfaceAir(c,Mixture(c.gas)),true);
         const double initialTime=seconds-duration;
         const int steps=int(ceil(duration/(solSeconds/96.)));
@@ -176,12 +179,6 @@ struct Climate {
             auto& l=c.layers[j];
             l.temperature+=dt*(lw.heating[j]+absorption*solarFlux*sigmaGrid.part[j])/Mixture(l.gas).capacity;
         }
-        // Thermal admittance for a periodic half-space: I sqrt(omega/2).
-        const double diffusion=sqrt(2.*solSeconds/tau);
-        const double water=c.fraction+(1.-c.fraction)*(-expm1(-c.ice*1600./(1800.*diffusion)));
-        const double dry=-expm1(-c.dry*850./(750.*diffusion));
-        const double active=((1.-water)*inertia+water*1800.)*(1.-dry)+750.*dry;
-        const double skin=.5*active*diffusion,deep=3.*active*diffusion;
         const double incoming=solarFlux*(1.-absorption)*(1.-c.albedo())+lw.toGround();
         double openings=0.,undergroundIR=0.;
         if(planet && !caveCells()[column].empty()) {
@@ -192,13 +189,12 @@ struct Climate {
                 const double outgoing=ir::emissivity*ir::flux(state.wall);
                 openings+=cave.aperture()/area;
                 undergroundIR+=outgoing*cave.aperture()/area;
-                state.exchange(cave,c,area,deep,incoming-outgoing,dt);
+                state.exchange(cave,c,area,incoming-outgoing,dt);
             }
             c.collectAir();
             mix=Mixture(c.gas);
         }
-        const double conductivity=active/diffusion;
-        const double k=conductivity*deep/(deep+dt*conductivity);
+        const soil::Step ground(c.medium(inertia),c.subsurface,dt);
         auto& base=c.layers.front();
         const double lower=.56*sqrt(mix.pressure()/610.);
         vertical::Transport transport(c.layers,dt,c.ground,lower);
@@ -206,11 +202,21 @@ struct Climate {
         const Mixture low(base.gas);
         const double conduct=transport.surface;
         const double g=c.ground;
-        const double emission=(1.-openings)*ir::emissivity*ir::flux(g);
-        const double qg=(1.-openings)*incoming-emission
-                        +conduct*(transport.reference-g)+k*(c.substrate-g);
-        const double effective=skin+dt*(4.*emission/g+k+conduct);
-        double next=g+dt*qg/effective;
+        const double radiating=(1.-openings)*ir::emissivity;
+        const double storage=soil::capacity[0]/dt;
+        const double forcing=(1.-openings)*incoming+ground.source+conduct*transport.reference+storage*g;
+        const double linear=storage+ground.load+conduct;
+        // Surface energy residual and derivative in J/m² and J/(m² K).
+        auto cost=[&](double t) { return dt*(linear*t+radiating*ir::flux(t)-forcing); };
+        auto derivative=[&](double t) { return dt*(linear+4.*radiating*ir::sigma*t*t*t); };
+        auto solve=[&](double t,double latent) {
+            for(int j=0;j<16;++j) {
+                const double change=(cost(t)-latent)/derivative(t);
+                t-=change;
+                if(fabs(change)<1.e-9) break;
+            }
+            return t;
+        };
 
         // Surface CO2 equilibrium. Downward replenishment during long
         // steps is limited by the actual mass in the overlying volumes.
@@ -220,17 +226,18 @@ struct Climate {
             return all>0. ? gravity*(mix.mass-mass)*n/all : 0.;
         };
         const double freeze=dryPoint(co2Pressure(0.));
-        double moved=fmax(-c.dry,(freeze-next)*effective/latentCO2);
+        double moved=fmax(-c.dry,cost(freeze)/latentCO2);
         if(moved>0. || (moved<0. && -moved<c.dry)) {
             double lo=moved>0. ? 0. : moved,hi=moved>0. ? fmin(c.gas[CO2],moved) : 0.;
-            for(int i=0;i<18;++i) {
+            for(int i=0;i<22;++i) {
                 const double amount=.5*(lo+hi);
-                if(next+amount*latentCO2/effective<dryPoint(co2Pressure(amount))) lo=amount;
+                if(cost(dryPoint(co2Pressure(amount)))>amount*latentCO2) lo=amount;
                 else hi=amount;
             }
             moved=.5*(lo+hi);
         }
-        next+=moved*latentCO2/effective;
+        double next=solve(g,moved*latentCO2);
+        const double effective=derivative(next);
 
         // Surface water only contacts the lowest volume.
         const double factor=low.moles*gases[Vapour].molar/mix.pressure();
@@ -239,11 +246,11 @@ struct Climate {
         c.loss=fmin(c.bulk,c.loss+eroded);
         c.ice=fmax(0.,c.ice+waterFlux.frost);
         c.bound+=waterFlux.bound;
-        next+=waterFlux.total()*latentH2O/effective;
-        c.substrate+=dt*k*(next-c.substrate)/deep;
+        next=solve(next,moved*latentCO2+waterFlux.total()*latentH2O);
+        ground.finish(c.subsurface,next);
         transport.finish(c.layers,next);
         const auto downHeat=lw.heating;
-        lw.upward(c,undergroundIR+emission*(1.+4.*(next-g)/g),dt);
+        lw.upward(c,undergroundIR+radiating*ir::flux(next),dt);
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
             l.temperature+=dt*(lw.heating[j]-downHeat[j])/Mixture(l.gas).capacity;

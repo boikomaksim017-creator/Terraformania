@@ -21,7 +21,7 @@ struct Save {
 
 namespace storage {
 namespace fs=std::filesystem;
-constexpr uint32_t version=9;
+constexpr uint32_t version=10;
 constexpr uint32_t magic=0x5352414d; // MARS, little endian
 constexpr size_t legacyBytes=6*sizeof(uint32_t)+sizeof(uint64_t)+(count+3)*sizeof(double);
 constexpr size_t v2Bytes=legacyBytes+2*sizeof(uint32_t)+4*sizeof(double);
@@ -31,7 +31,8 @@ constexpr size_t v5Bytes=v4Bytes+6*cellCount*sizeof(double);
 constexpr size_t v6Bytes=v5Bytes+sizeof(uint32_t)+sizeof(double)+sizeof(uint64_t);
 constexpr size_t v7Bytes=v6Bytes+3*cellCount*sizeof(double);
 constexpr size_t v8Bytes=v6Bytes+(2+layerCount*(gasCount+2))*cellCount*sizeof(double);
-constexpr size_t bytes=v8Bytes+2*caveCount*sizeof(double);
+constexpr size_t v9Bytes=v8Bytes+2*caveCount*sizeof(double);
+constexpr size_t bytes=v9Bytes+(soil::n-1)*cellCount*sizeof(double);
 template<class C,class IO> inline void profile(C& c,IO io) {
     io(c.pending); io(c.sunlight);
     for(auto& l:c.layers) {
@@ -39,8 +40,12 @@ template<class C,class IO> inline void profile(C& c,IO io) {
         io(l.temperature); io(l.cloud);
     }
 }
+// The 10 cm node already occupies the legacy thermal field.
+template<class C,class IO> inline void depths(C& c,IO io) {
+    for(int j=1;j<=soil::n;++j) if(j!=soil::tenCm) io(c.subsurface.at(j));
+}
 template<class C,class IO> inline void thermal(C& c,IO io) {
-    io(c.substrate); io(c.nearAir);
+    io(c.subsurface.at(soil::tenCm)); io(c.nearAir);
     io(c.minGround); io(c.maxGround); io(c.minAir); io(c.maxAir);
 }
 template<class C,class IO> inline void visit(C& c,IO io) {
@@ -97,16 +102,17 @@ inline bool write(const fs::path& path,const Save& s) {
     put(s.world.climate.history.start);
     for(const auto& c:s.world.climate.cells) profile(c,put);
     for(const auto& cave:s.world.climate.caves) { put(cave.wall); put(cave.frost); }
+    for(const auto& c:s.world.climate.cells) depths(c,put);
     if(data.size()!=bytes-4) return false;
     put(uint32_t(0));
     const auto hash=checksum(data);
     memcpy(data.data()+bytes-4,&hash,4);
-    // Retain a v0.5–v0.11 file once, before the first format upgrade.
+    // Retain a v0.5–v0.12 file once, before the first format upgrade.
     std::error_code err;
     const auto old=fs::file_size(path,err);
-    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes || old==v4Bytes || old==v5Bytes || old==v6Bytes || old==v7Bytes || old==v8Bytes)) {
+    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes || old==v4Bytes || old==v5Bytes || old==v6Bytes || old==v7Bytes || old==v8Bytes || old==v9Bytes)) {
         auto backup=path;
-        backup+=(old==v8Bytes ? ".pre-0.12" : old==v7Bytes ? ".pre-0.11" : old==v6Bytes ? ".pre-0.10" : old==v5Bytes ? ".pre-0.9" : old==v4Bytes ? ".pre-0.8.1" : old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
+        backup+=(old==v9Bytes ? ".pre-0.13" : old==v8Bytes ? ".pre-0.12" : old==v7Bytes ? ".pre-0.11" : old==v6Bytes ? ".pre-0.10" : old==v5Bytes ? ".pre-0.9" : old==v4Bytes ? ".pre-0.8.1" : old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
         fs::copy_file(path,backup,fs::copy_options::skip_existing,err);
         if(err) return false;
     }
@@ -136,7 +142,7 @@ inline bool write(const fs::path& path,const Save& s) {
 inline bool read(const fs::path& path,Save& dest) {
     std::ifstream in(path,std::ios::binary|std::ios::ate);
     const auto size=std::streamoff(in.tellg());
-    if(size!=std::streamoff(bytes) && size!=std::streamoff(v8Bytes) && size!=std::streamoff(v7Bytes) && size!=std::streamoff(v6Bytes) && size!=std::streamoff(v5Bytes) && size!=std::streamoff(v4Bytes) && size!=std::streamoff(v3Bytes) &&
+    if(size!=std::streamoff(bytes) && size!=std::streamoff(v9Bytes) && size!=std::streamoff(v8Bytes) && size!=std::streamoff(v7Bytes) && size!=std::streamoff(v6Bytes) && size!=std::streamoff(v5Bytes) && size!=std::streamoff(v4Bytes) && size!=std::streamoff(v3Bytes) &&
         size!=std::streamoff(legacyBytes) && size!=std::streamoff(v2Bytes)) return false;
     std::vector<char> data(static_cast<size_t>(size));
     in.seekg(0);
@@ -151,7 +157,7 @@ inline bool read(const fs::path& path,Save& dest) {
     };
     uint32_t tag,format,n,mode,paused;
     get(tag); get(format); get(n); get(mode); get(paused);
-    if(tag!=magic || !((format==version && data.size()==bytes) || (format==8 && data.size()==v8Bytes) || (format==7 && data.size()==v7Bytes) || (format==6 && data.size()==v6Bytes) || (format==5 && data.size()==v5Bytes) || (format==4 && data.size()==v4Bytes) ||
+    if(tag!=magic || !((format==version && data.size()==bytes) || (format==9 && data.size()==v9Bytes) || (format==8 && data.size()==v8Bytes) || (format==7 && data.size()==v7Bytes) || (format==6 && data.size()==v6Bytes) || (format==5 && data.size()==v5Bytes) || (format==4 && data.size()==v4Bytes) ||
         (format==3 && data.size()==v3Bytes) ||
         (format==1 && data.size()==legacyBytes) || (format==2 && data.size()==v2Bytes)) || n!=count || mode>2 || paused>1) return false;
     Save s;
@@ -223,7 +229,7 @@ inline bool read(const fs::path& path,Save& dest) {
         for(auto& c:s.world.climate.cells) thermal(c,get);
     } else {
         for(auto& c:s.world.climate.cells) {
-            c.substrate=.5*(c.ground+c.air);
+            c.subsurface.at(soil::tenCm)=.5*(c.ground+c.air);
             c.nearAir=.75*c.ground+.25*c.air;
             c.observe(c.nearAir,true);
         }
@@ -253,7 +259,17 @@ inline bool read(const fs::path& path,Save& dest) {
     }
     if(format>=9) {
         for(auto& cave:s.world.climate.caves) { get(cave.wall); get(cave.frost); }
-    } else if(format>=3) s.world.climate.initCaves();
+    }
+    if(format>=10) {
+        for(auto& c:s.world.climate.cells) depths(c,get);
+    } else if(format>=3) {
+        for(int i=0;i<cellCount;++i) {
+            auto& c=s.world.climate.cells[i];
+            if(!c.validBase()) return false;
+            c.medium(grid()[i].inertia).seed(c.subsurface,c.core,c.subsurface.at(soil::tenCm));
+        }
+        if(format<9) s.world.climate.initCaves();
+    }
     if(off!=data.size()-4 || !valid(s)) return false;
     dest=s;
     return true;

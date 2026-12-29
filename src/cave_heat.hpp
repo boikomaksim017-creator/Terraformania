@@ -23,7 +23,7 @@ struct CaveState {
     // One well-mixed thermal reservoir. Heat goes both ways through rock
     // and through the opening. The caller diverts net radiation from
     // the surface budget, so a skylight never duplicates incident power.
-    void exchange(const Cavern& cave,Column& c,double area,double deep,
+    void exchange(const Cavern& cave,Column& c,double area,
                     double absorbed,double dt) {
         auto& air=c.layers.front();
         const Mixture low(air.gas);
@@ -32,11 +32,13 @@ struct CaveState {
         const double window=cave.aperture()/cave.walls();
         // Implicit conductances including the finite external heat capacities.
         const double ventilation=.56*sqrt(pressure/610.)*window;
+        const soil::Contact contact(cave.axisDepth()); // chamber axis in Cavern::section
+        const double surrounding=contact.temperature(c.subsurface);
         const double rock=2./cave.depth;
         const double ka=ventilation/(1.+dt*ventilation*ratio/low.capacity);
-        const double kr=rock/(1.+dt*rock*ratio/deep);
+        const double kr=rock/(1.+dt*rock*ratio*contact.inverseCapacity());
         const double g=capacity+dt*(ka+kr);
-        double next=wall+dt*(ka*(air.temperature-wall)+kr*(c.substrate-wall)+window*absorbed)/g;
+        double next=wall+dt*(ka*(air.temperature-wall)+kr*(surrounding-wall)+window*absorbed)/g;
         // Vapour diffusion through a ventilated opening, using the pressure
         // of the actual lowest layer. Bound the flux by supply on either side.
         const double vapour=pressure*low.fraction(air.gas[Vapour],Vapour);
@@ -57,7 +59,7 @@ struct CaveState {
         }
         next+=mass*latentH2O/g;
         air.temperature+=dt*ratio*ka*(next-air.temperature)/low.capacity;
-        c.substrate+=dt*ratio*kr*(next-c.substrate)/deep;
+        contact.add(c.subsurface,dt*ratio*kr*(next-surrounding));
         air.gas[Vapour]=fmax(0.,air.gas[Vapour]-ratio*mass);
         frost+=mass;
         wall=next;

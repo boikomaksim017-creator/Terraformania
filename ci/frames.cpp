@@ -178,6 +178,18 @@ int main() {
     double instant=seasonTime(211.1*deg);
     for(int i=0;i<3;++i)
         instant+=remainder(19.95-Sun(instant).hour(location.longitude()),24.)*solSeconds/24.;
+    auto soilPanel=[&](const wchar_t* name,Vec p,int depth,int cave) {
+        Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
+        fields.update(evening.climate,Chart::natural);
+        {
+            Gdiplus::Graphics graphics(&panel);
+            HDC dc=graphics.GetHDC();
+            if(!dc) return false;
+            drawPanel(dc,evening.climate,p,0,Chart::natural,evening.seconds(),depth,cave);
+            graphics.ReleaseHDC(dc);
+        }
+        return panel.Save(name,&png,nullptr)==Gdiplus::Ok;
+    };
     for(int minutes:{270,630,780,1098,1197}) {
         const double hour=minutes/60.;
         double when=instant+(hour-19.95)*solSeconds/24.;
@@ -192,6 +204,12 @@ int main() {
         std::printf("Vertical profile %02d:%02d ground %.2f C, %.1f m %.2f C, %.1f m %.2f C\n",
                     minutes/60,minutes%60,point.ground-273.15,firstAir.centre,
                     firstAir.temperature-273.15,fourthAir.centre,fourthAir.temperature-273.15);
+        std::printf("Soil at 1 cm %.2f C, 5 cm %.2f C, 10 cm %.2f C, 500 m %.2f C\n",
+                    point.subsurface.at(3)-273.15,point.subsurface.at(7)-273.15,
+                    point.subsurface.at(soil::tenCm)-273.15,point.subsurface.at(soil::n)-273.15);
+        if(minutes==270 && !soilPanel(L"depth-night.png",location,soil::tenCm,-1)) return 18;
+        if(minutes==780 && !soilPanel(L"depth-day.png",location,soil::tenCm,-1)) return 19;
+        if(minutes==1197 && !soilPanel(L"depth-cave.png",caverns()[0].site,soil::n,0)) return 20;
         if(minutes==780 && firstAir.temperature<=fourthAir.temperature) return 16;
         if(minutes==1197 && firstAir.temperature>=fourthAir.temperature) return 17;
     }

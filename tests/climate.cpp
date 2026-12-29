@@ -34,30 +34,89 @@ static void checkLayer(const Column& c) {
     }
     for(int j=0;j<gasCount;++j) assert(drift(recovered[j],c.gas[j])<1.e-12);
 }
+static void checkSoil() {
+    // At I=200, k=0.04 and alpha=4e-8 m²/s. Test the steady upward
+    // geothermal solution, energy closure and a harmonic Dirichlet wave.
+    const soil::Medium m(200.);
+    soil::Profile p;
+    m.seed(p,210.,210.);
+    const auto steady=p;
+    for(double dt:{6.,3600.,solSeconds/3.}) {
+        soil::Step step(m,p,dt);
+        assert(fabs(step.source-step.load*210.-soil::geothermal)<1.e-9);
+        step.finish(p,210.);
+        for(int i=1;i<=soil::n;++i) assert(fabs(p.at(i)-steady.at(i))<1.e-9);
+        const double heat=dt*(step.load*270.-step.source+soil::geothermal);
+        step.finish(p,270.);
+        double change=0.;
+        for(int i=1;i<=soil::n;++i) change+=soil::capacity[i]*(p.at(i)-steady.at(i));
+        assert(fabs(heat-change)<.001);
+        p=steady;
+    }
+    const double delta=sqrt(4.e-8*solSeconds/(tau*.5));
+    constexpr int samples=720;
+    soil::Nodes inPhase{},delayed{};
+    for(int tick=1;tick<=24*samples;++tick) {
+        const double phase=tau*tick/samples;
+        soil::Step step(m,p,solSeconds/samples);
+        step.finish(p,210.+40.*cos(phase));
+        if(tick<=23*samples) continue;
+        for(int i=1;i<=soil::n;++i) {
+            const double term=(p.at(i)-steady.at(i))*2./samples;
+            inPhase[i]+=term*cos(phase);
+            delayed[i]+=term*sin(phase);
+        }
+    }
+    for(int i:{3,7,soil::tenCm}) {
+        const double amplitude=hypot(inPhase[i],delayed[i]);
+        const double lag=atan2(delayed[i],inPhase[i]);
+        const double ratio=soil::z[i]/delta;
+        std::printf("Depth %.3f m: swing %.4f K, delay %.3f sol hours\n",
+                    soil::z[i],2.*amplitude,24.*lag/tau);
+        assert(fabs(amplitude/(40.*exp(-ratio))-1.)<.08);
+        assert(fabs(lag-ratio)<.12);
+    }
+    int metre=1;
+    while(soil::z[metre]<1.) ++metre;
+    assert(hypot(inPhase[metre],delayed[metre])<.01);
+    for(const auto& cave:caverns()) {
+        const soil::Contact contact(cave.axisDepth());
+        assert(contact.weight>=0. && contact.weight<=1.);
+        const double expected=steady.at(soil::n)+(cave.axisDepth()-soil::z[soil::n])*soil::geothermal/2.;
+        assert(fabs(contact.temperature(steady)-expected)<1.e-10);
+    }
+}
 static void checkExchange() {
     Climate air;
     auto c=air.cells[cellCount/2];
     c.ice=0; c.dry=0;
     c.ground=134;
+    auto warm=c;
+    Climate::exchange(warm,0.,300.);
+    c.subsurface.t.fill(c.ground);
     const auto initial=c;
     Climate::exchange(c,0.,300.);
     assert(c.dry>0 && c.gas[CO2]<initial.gas[CO2]);
+    assert(warm.dry<c.dry && warm.ground>c.ground);
     assert(drift(c.gas[N2],initial.gas[N2])<1.e-12);
     assert(Mixture(c.gas).fraction(c.gas[N2],N2)>Mixture(initial.gas).fraction(initial.gas[N2],N2));
     assert(drift(c.gas[CO2]+c.dry,initial.gas[CO2])<1.e-12);
     const double winter=c.dry;
     c.ground=210.;
+    c.subsurface.t.fill(c.ground);
     Climate::exchange(c,450.,600.);
     assert(c.dry<winter);
     c.ice=1.;
     c.dry=0.;
     c.ground=243.;
+    c.subsurface.t.fill(c.ground);
     for(auto& l:c.layers) l.temperature=230.;
     c.collectAir();
     double wet=c.gas[Vapour];
     Climate::exchange(c,230.,300.);
     assert(c.ice<1. && c.gas[Vapour]>wet);
     c.ground=162.;
+    c.subsurface.t.fill(c.ground);
     const auto ice=c.ice;
     Climate::exchange(c,0.,300.);
     assert(c.ice>ice);
@@ -96,6 +155,7 @@ static void checkGlaciers() {
     auto& c=air.cells[0];
     c.ice=c.dry=0.;
     c.ground=249.;
+    c.subsurface.t.fill(c.ground);
     for(auto& l:c.layers) l.temperature=235.;
     c.collectAir();
     const auto wet=c.sheetMass()+c.gas[Vapour]+c.bound+c.haze;
@@ -345,6 +405,7 @@ static void checkSol() {
 }
 int main() {
     assert(atlas.load());
+    checkSoil();
     checkSpectrum();
     checkTransport();
     checkSol();
@@ -419,7 +480,7 @@ int main() {
     w.changeTrack(1.7); w.changeTrack(-1.);
     for(int i=0;i<cellCount;++i) {
         const auto& c=w.climate.cells[i];
-        assert(c.gas==frozen[i].gas && c.ice==frozen[i].ice && c.ground==frozen[i].ground);
+        assert(c.gas==frozen[i].gas && c.ice==frozen[i].ice && c.ground==frozen[i].ground && c.subsurface.t==frozen[i].subsurface.t);
     }
     const auto path=std::filesystem::temp_directory_path()/("mars7-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".mars");
@@ -450,7 +511,7 @@ int main() {
                a.ice==b.ice && a.bound==b.bound && a.haze==b.haze && a.dust==b.dust &&
                a.core==b.core && a.bulk==b.bulk && a.loss==b.loss && a.nearAir==b.nearAir &&
                a.pending==b.pending && a.sunlight==b.sunlight &&
-               a.substrate==b.substrate && a.minGround==b.minGround && a.maxGround==b.maxGround &&
+               a.subsurface.t==b.subsurface.t && a.minGround==b.minGround && a.maxGround==b.maxGround &&
                a.minAir==b.minAir && a.maxAir==b.maxAir);
     }
     compare(dst.world.climate.budget(),initial);

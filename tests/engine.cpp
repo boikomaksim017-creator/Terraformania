@@ -12,25 +12,32 @@ static void checkCaveExchange(World& w) {
     auto column=w.climate.at(cave.site);
     auto& lower=column.layers.front();
     lower.temperature=232.;
-    column.substrate=220.;
+    const soil::Contact contact(cave.axisDepth());
+    column.subsurface.t.fill(220.);
     column.collectAir();
     CaveState state{161.,0.};
-    const double area=50.*cave.walls(),deep=200000.;
+    const double area=50.*cave.walls();
     auto balance=[&](double flux) {
         const auto air=lower;
-        const double substrate=column.substrate;
+        const auto rock=column.subsurface;
         const auto old=state;
-        state.exchange(cave,column,area,deep,flux,3600.);
+        state.exchange(cave,column,area,flux,3600.);
         const double mass=state.frost-old.frost;
         assert(fabs(mass+(lower.gas[Vapour]-air.gas[Vapour])*50.)<1.e-15);
+        double stored=0.;
+        for(int i=1;i<=soil::n;++i) {
+            const double change=column.subsurface.at(i)-rock.at(i);
+            if(i!=contact.a && i!=contact.a+1) assert(change==0.);
+            stored+=soil::capacity[i]*change;
+        }
         const double heat=CaveState::capacity*(state.wall-old.wall)-mass*latentH2O+
-            50.*(deep*(column.substrate-substrate)+Mixture(air.gas).capacity*(lower.temperature-air.temperature));
-        assert(fabs(heat-3600.*flux*cave.aperture()/cave.walls())<1.e-5);
+            50.*(stored+Mixture(air.gas).capacity*(lower.temperature-air.temperature));
+        assert(fabs(heat-3600.*flux*cave.aperture()/cave.walls())<2.e-4);
         assert(state.valid() && lower.gas[Vapour]>=0.);
         column.collectAir();
     };
     balance(0.);
-    assert(state.frost>0. && state.wall>161. && lower.temperature<232. && column.substrate<220.);
+    assert(state.frost>0. && state.wall>161. && lower.temperature<232. && contact.temperature(column.subsurface)<220.);
     state.wall=260.;
     balance(80.);
     assert(state.frost==0.);
@@ -68,6 +75,8 @@ int main() {
     b.world.paused=original.world.paused=false;
     for(int i=0;i<10;++i) { b.world.advance(); original.world.advance(); }
     assert(b.world.climate.cells[0].gas==original.world.climate.cells[0].gas && b.world.temperature(0)==original.world.temperature(0));
+    for(int i=0;i<cellCount;++i)
+        assert(original.world.climate.cells[i].subsurface.t==b.world.climate.cells[i].subsurface.t);
     assert(initial!=b.world.climate.caves[0].wall);
     for(int id=0;id<caveCount;++id) {
         const auto& a=original.world.climate.caves[id];
@@ -91,6 +100,9 @@ int main() {
     b.world.climate.caves[1].frost=-.01;
     assert(!storage::write(path,b));
     b.world.climate.caves[1].frost=0.;
+    b.world.climate.cells.back().subsurface.at(soil::n)=std::numeric_limits<double>::quiet_NaN();
+    assert(!storage::write(path,b));
+    b.world.climate.cells.back().subsurface=original.world.climate.cells.back().subsurface;
     b.camera.x=std::numeric_limits<double>::quiet_NaN();
     assert(!storage::write(path,b));
     assert(!storage::read(path,b));

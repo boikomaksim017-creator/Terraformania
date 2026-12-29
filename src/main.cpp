@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.12.0";
+constexpr wchar_t title[]=L"Марс · v0.13.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -38,7 +38,8 @@ ULONGLONG updated=0;
 std::unique_ptr<mars::Climate> observed;
 uint64_t lastGeneration=0;
 HWND panel=nullptr;
-int selectedLayer=0;
+int selectedLayer=0,selectedDepth=mars::soil::tenCm;
+bool soilView=false;
 // A calendar jump runs in short batches on a private copy. The previous
 // world remains available to the renderer and autosave until completion.
 struct Jump {
@@ -64,9 +65,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_ERASEBKGND) return 1;
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
-        if(key==VK_ESCAPE && jump) { PostMessageW(GetWindow(w,GW_OWNER),msg,key,data); return 0; }
-        if(key==VK_ESCAPE || key=='I') { ShowWindow(w,SW_HIDE); return 0; }
-        if(key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
+        if(key==VK_ESCAPE || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
            key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
@@ -80,7 +79,9 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     HBITMAP imageBuffer=CreateCompatibleBitmap(dc,mars::panelWidth,mars::panelHeight);
     auto previousBitmap=SelectObject(buffer,imageBuffer);
     refreshFields();
-    mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,chart,shownTime);
+    const int cave=soilView && !orbit.enabled && camera.span<18000. ? mars::cavityAt(camera.x).id : -1;
+    mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,chart,shownTime,
+                    soilView ? selectedDepth : -1,cave);
     SetStretchBltMode(dc,HALFTONE);
     SetBrushOrgEx(dc,0,0,nullptr);
     StretchBlt(dc,0,0,client.right,client.bottom,buffer,0,0,mars::panelWidth,mars::panelHeight,SRCCOPY);
@@ -90,7 +91,9 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     EndPaint(w,&paintInfo);
     return 0;
 }
-void openPanel(HWND w) {
+void openPanel(HWND w,bool soil=false) {
+    const bool closing=panel && IsWindowVisible(panel) && soilView==soil;
+    soilView=soil;
     if(!panel) {
         RECT work{};
         SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
@@ -104,7 +107,10 @@ void openPanel(HWND w) {
                               work.right-width-8,work.top+8,width,size.bottom-size.top,
                               w,nullptr,GetModuleHandleW(nullptr),nullptr);
     }
-    if(panel) ShowWindow(panel,IsWindowVisible(panel)?SW_HIDE:SW_SHOWNOACTIVATE);
+    if(panel) {
+        ShowWindow(panel,closing?SW_HIDE:SW_SHOWNOACTIVATE);
+        if(!closing) InvalidateRect(panel,nullptr,FALSE);
+    }
 }
 
 void caption(HWND w) {
@@ -169,10 +175,14 @@ void caption(HWND w) {
         swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
            title,status,gpu ? (warp ? L"D3D11 WARP" : L"D3D11") : L"CPU",fps,frameMs,
            geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);
-    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   O · орбиты   I · атмосфера   F1 · помощь",title,status,geo);
+    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   O · орбиты   I · атмосфера   U · грунт   F1 · помощь",title,status,geo);
     if(panel && IsWindowVisible(panel)) {
         wchar_t label[56]{};
-        swprintf_s(label,L"   |   Слой %d",selectedLayer+1);
+        if(soilView) {
+            wchar_t depth[32]{};
+            mars::depthLabel(depth,selectedDepth);
+            swprintf_s(label,L"   |   Глубина %ls",depth);
+        } else swprintf_s(label,L"   |   Слой %d",selectedLayer+1);
         wcscat_s(text,label);
     }
     SetWindowTextW(w,text);
@@ -544,12 +554,19 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
                 return 0;
             }
-            if(key=='I' || key==VK_PRIOR || key==VK_NEXT) {
+            if(key==VK_ESCAPE && panel && IsWindowVisible(panel)) {
+                ShowWindow(panel,SW_HIDE);
+                caption(w);
+                return 0;
+            }
+            if(key=='I' || key=='U' || key==VK_PRIOR || key==VK_NEXT) {
                 if(data & (1L<<30)) return 0;
-                if(key=='I') openPanel(w);
+                if(key=='I' || key=='U') openPanel(w,key=='U');
                 else {
                     if(!panel || !IsWindowVisible(panel)) openPanel(w);
-                    selectedLayer=(selectedLayer+(key==VK_PRIOR?1:7))%8;
+                    if(soilView)
+                        selectedDepth=int(mars::clamp(selectedDepth+(key==VK_NEXT?1:-1),0.,mars::soil::n));
+                    else selectedLayer=(selectedLayer+(key==VK_PRIOR?1:7))%8;
                     if(panel) InvalidateRect(panel,nullptr,FALSE);
                 }
                 caption(w);
@@ -592,6 +609,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"время, сезон в этом полушарии и солнечная долгота Ls.\n\n"
                         L"C    Следующая пещера    ·    Приближение к дну колесом\n"
                         L"G    Разрезы ледников на севере и юге, по очереди\n"
+                        L"U    Температура грунта до 500 м    PgUp / PgDn    Глубина\n"
                         L"I    Профиль атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
                         L"F2    Рельеф     F4    Температура воздуха     F6    Давление\n"
                         L"F7    Влажность     F8    Вода в грунте     F10 / F11    Лёд H₂O / CO₂\n\n"

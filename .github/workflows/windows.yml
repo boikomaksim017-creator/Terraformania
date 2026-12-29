@@ -24,7 +24,7 @@ jobs:
           ./security/defender.ps1 -Stage Build
           "MARS_BUILD_HASH=$((Get-FileHash 'build/Mars.exe').Hash)" >> $env:GITHUB_ENV
 
-      - name: Check eight independent layers, convection, heat and gas budgets, HITRAN, MGS TES, local pressure, daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
+      - name: Check subsurface heat diffusion, cave coupling, eight independent layers, convection, heat and gas budgets, HITRAN, MGS TES, local pressure, daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
         run: |
           $failed = @()
           foreach ($test in 'relief','scale','ground','engine','planet','climate') {
@@ -71,6 +71,19 @@ jobs:
             } finally { $panel.Dispose() }
           }
 
+          foreach ($name in 'depth-day','depth-night','depth-cave') {
+            $panel = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
+            try {
+              $row = if ($name -eq 'depth-cave') { 12 } else { 6 }
+              if ($panel.Width -ne 760 -or $panel.Height -ne 834 -or
+                  $panel.GetPixel(10,10) -eq $panel.GetPixel(495, (213 + 33 * $row))) {
+                throw "Missing $name depth selection"
+              }
+            } finally { $panel.Dispose() }
+          }
+          if ((Get-FileHash depth-day.png).Hash -eq (Get-FileHash depth-night.png).Hash) {
+            throw 'Static temperature profile'
+          }
           $low = [Drawing.Bitmap]::new((Resolve-Path evening.png).Path)
           $high = [Drawing.Bitmap]::new((Resolve-Path aloft.png).Path)
           try {
