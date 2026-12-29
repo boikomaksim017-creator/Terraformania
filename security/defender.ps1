@@ -1,0 +1,72 @@
+# Windows runner only. Do not execute anything from an old release.
+param([Parameter(Mandatory)][ValidateSet('History','Build','Package')][string]$Stage)
+$ErrorActionPreference = 'Stop'
+Set-Location "$PSScriptRoot/.."
+
+function Write-Result([string]$line) {
+    Write-Host $line
+    if ($env:GITHUB_STEP_SUMMARY) { Add-Content $env:GITHUB_STEP_SUMMARY $line }
+}
+
+$status = Get-MpComputerStatus
+if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled) { throw 'Defender is unavailable' }
+if ($status.AntivirusSignatureAge -ge 1) {
+    Update-MpSignature
+    $status = Get-MpComputerStatus
+}
+if (!$status.AntivirusSignatureVersion -or !$status.AntivirusSignatureLastUpdated -or
+    $status.AntivirusSignatureLastUpdated -lt (Get-Date).AddDays(-3)) {
+    throw 'Missing or stale Microsoft Defender definitions'
+}
+if ((Get-MpPreference).DisableArchiveScanning) { throw 'Archive scanning is disabled' }
+Write-Result "### Defender $($status.AMEngineVersion) / $($status.AntivirusSignatureVersion) · $Stage"
+
+function Invoke-MarsScan([string]$path) {
+    $full = (Resolve-Path -LiteralPath $path).Path
+    $files = @(Get-ChildItem -LiteralPath $full -Recurse -File -Force)
+    if (!$files.Count) { throw "No files at $path" }
+    $before = @($files | Get-FileHash -Algorithm SHA256)
+    Start-MpScan -ScanType CustomScan -ScanPath $full
+    $hits = @(Get-MpThreatDetection | Where-Object {
+        ($_.Resources -join ' ') -match [regex]::Escape($full)
+    })
+    if ($hits.Count) {
+        foreach ($hit in $hits) {
+            $name = (Get-MpThreat -ThreatID $hit.ThreatID).ThreatName
+            Write-Result "- DETECTED $path · $name ($($hit.ThreatID))"
+        }
+        throw "Defender detected a threat at $path"
+    }
+    foreach ($item in $before) {
+        if ((Get-FileHash -LiteralPath $item.Path).Hash -ne $item.Hash) {
+            throw "Changed during scan $($item.Path)"
+        }
+    }
+    Write-Result "- OK $path ($($files.Count) files)"
+}
+
+if ($Stage -eq 'History') {
+    $failed = 0
+    foreach ($row in Import-Csv 'security/releases.tsv' -Delimiter ([char]9)) {
+        $v = $row.version
+        foreach ($path in "dist/Mars-Win64-v$v.zip","build/history/$v/Mars.exe","build/history/$v") {
+            try { Invoke-MarsScan $path }
+            catch { Write-Result "- FAILED $path · $_"; ++$failed }
+        }
+    }
+    if ($failed) { throw "$failed historical checks failed" }
+} elseif ($Stage -eq 'Build') {
+    foreach ($file in 'Mars','relief','scale','ground','engine','performance','planet','climate','frames') {
+        if (!(Test-Path "build/$file.exe" -PathType Leaf)) { throw "Missing $file.exe" }
+    }
+    Invoke-MarsScan 'build'
+} else {
+    Invoke-MarsScan 'build/Mars-Win64.zip'
+    Invoke-MarsScan 'build/verified'
+    Invoke-MarsScan 'build/Mars.bundle'
+    $exe = (Get-FileHash 'build/verified/Mars.exe').Hash
+    if ($exe -ne $env:MARS_BUILD_HASH) { throw 'Original Mars.exe changed' }
+    Write-Result "- Mars.exe SHA-256 $exe"
+    "MARS_ZIP_HASH=$((Get-FileHash 'build/Mars-Win64.zip').Hash)" >> $env:GITHUB_ENV
+    "MARS_HISTORY_HASH=$((Get-FileHash 'build/Mars.bundle').Hash)" >> $env:GITHUB_ENV
+}

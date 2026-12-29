@@ -1,0 +1,55 @@
+name: Mars release audit
+
+on:
+  push:
+    paths: ['dist/**', 'security/**', '.github/workflows/history.yml']
+  pull_request:
+    paths: ['dist/**', 'security/**', '.github/workflows/history.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  defender:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify original ZIPs, EXEs and sources
+        run: python -I security/history.py build/history
+      - name: Scan each original ZIP, EXE and extracted tree with Defender
+        run: ./security/defender.ps1 -Stage History
+
+  clamav:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify original ZIPs, EXEs and sources
+        run: python3 -I security/history.py build/history
+      - name: Scan original ZIPs and all files separately with ClamAV
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull clamav/clamav:stable
+          image=$(docker image inspect --format '{{.Id}}' clamav/clamav:stable)
+          scan=(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
+            --tmpfs /tmp:rw,noexec,nosuid,size=768m -v "$PWD/dist:/zips:ro" -v "$PWD/build/history:/files:ro"
+            --entrypoint clamscan "$image")
+          echo "### $("${scan[@]}" --version)" | tee -a "$GITHUB_STEP_SUMMARY"
+          "${scan[@]}" --recursive --allmatch --fail-if-cvd-older-than=3 --alert-exceeds-max=yes \
+            --max-filesize=128M --max-scansize=512M /zips /files | tee "$RUNNER_TEMP/clamav.log"
+          while IFS=$'\t' read -r version rest; do
+            grep -Fx "/zips/Mars-Win64-v$version.zip: OK" "$RUNNER_TEMP/clamav.log"
+            grep -Fx "/files/$version/Mars.exe: OK" "$RUNNER_TEMP/clamav.log"
+            echo "- v$version · ZIP + Mars.exe OK" >> "$GITHUB_STEP_SUMMARY"
+          done < <(tail -n +2 security/releases.tsv)

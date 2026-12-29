@@ -8,7 +8,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,6 +18,11 @@ jobs:
       - name: Build Mars and tests with MSVC x64
         shell: cmd
         run: call ci\build.cmd
+
+      - name: Scan Mars and all test binaries before execution
+        run: |
+          ./security/defender.ps1 -Stage Build
+          "MARS_BUILD_HASH=$((Get-FileHash 'build/Mars.exe').Hash)" >> $env:GITHUB_ENV
 
       - name: Check MOLA, rotation, seasons, polar caps, atmospheric mass, humidity, camera and saves
         run: |
@@ -76,8 +81,19 @@ jobs:
       - name: Create ZIP and verify extracted files
         run: ./ci/package.ps1
 
+      - name: Scan ZIP, extracted files and source bundle before smoke tests
+        run: ./security/defender.ps1 -Stage Package
+
       - name: Test packaged Mars.exe, Direct3D, CPU fallback, layers, maps and save recovery
         run: ./ci/smoke.ps1
+
+      - name: Check scanned hashes immediately before upload
+        run: |
+          if ((Get-FileHash 'build/Mars-Win64.zip').Hash -ne $env:MARS_ZIP_HASH -or
+              (Get-FileHash 'build/Mars.bundle').Hash -ne $env:MARS_HISTORY_HASH -or
+              (Get-FileHash 'build/verified/Mars.exe').Hash -ne $env:MARS_BUILD_HASH) {
+            throw 'Scanned files changed'
+          }
 
       - name: Upload tested Windows ZIP
         id: package
