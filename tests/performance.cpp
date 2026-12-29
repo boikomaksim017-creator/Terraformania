@@ -1,0 +1,59 @@
+#include "../src/ground.hpp"
+#include "../src/world.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <cassert>
+
+using namespace mars;
+using Clock=std::chrono::steady_clock;
+static unsigned sample=0;
+template<class Work>
+bool measure(std::ofstream& report,const char* scene,double limit,Work work) {
+    std::vector<double> timings;
+    for(int i=-5;i<40;++i) {
+        const auto startTime=Clock::now();
+        sample+=work(i+5);
+        const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-startTime).count();
+        if(i>=0) timings.push_back(ms);
+    }
+    std::sort(timings.begin(),timings.end());
+    double median=.5*(timings[19]+timings[20]),p95=timings[37];
+    std::printf("%s median %.3f ms p95 %.3f ms (median limit %.1f ms)\n",scene,median,p95,limit);
+    report<<"| "<<scene<<" | "<<median<<" | "<<p95<<" | "<<limit<<" |\n";
+    return median>0 && median<=limit;
+}
+int main() {
+    std::ofstream report("build/performance.md");
+    if(!report) return 1;
+    report<<"### Mars v0.5.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
+          <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
+    Surface s;
+    if(!s.resize(1920,1080)) return 1;
+    Camera camera;
+    StoneCache cache;
+    struct Scene { const char* name; double span,limit; };
+    const Scene scenes[]={{"Orbit",camera.maxSpan(s.w,s.h),65},{"Terrain",18000,40},
+                          {"Stones",10,50},{"Close-up",1,80}};
+    bool ok=true;
+    for(auto scene:scenes) {
+        camera.span=scene.span;
+        ok &= measure(report,scene.name,scene.limit,[&](int i){
+            camera.pan(1.75,0,s.h);
+            drawLandscape(s,camera,&cache);
+            drawScale(s,camera,ScaleMode::grid);
+            return s.pixels[i*3813];
+        });
+    }
+    World world;
+    ok &= measure(report,"Thermal step (11,520 samples)",5.,[&](int i){
+        world.advance();
+        return unsigned(world.kelvin[i]*1000.);
+    });
+    std::printf("Cache: %llu hits / %llu misses. Sample %u\n",
+                (unsigned long long)cache.hits,(unsigned long long)cache.misses,sample);
+    report<<"\nCPU reference renderer, active grid, moving camera. No presentation or GPU timing.\n";
+    report.close();
+    if(!ok || !report || !cache.hits || !sample) return 1;
+    return 0;
+}

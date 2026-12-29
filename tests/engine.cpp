@@ -1,0 +1,83 @@
+#include "../src/save.hpp"
+#include "../src/ground.hpp"
+#include <cassert>
+#include <cstdio>
+#include <limits>
+
+using namespace mars;
+namespace fs=std::filesystem;
+int main() {
+    // Match separate runs, pauses and continuation from a saved simulation.
+    Save original;
+    original.camera.span=1.5;
+    original.camera.shift=.21;
+    original.camera.x=length-.1;
+    original.mode=ScaleMode::grid;
+    for(int i=0;i<200;++i) original.world.advance();
+    assert(original.world.kelvin[0]>210 && original.world.kelvin[count/2]<210);
+    assert(original.world.index(original.camera.x)==0);
+    const auto path=fs::temp_directory_path()/("mars-test-"+
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".mars");
+    assert(storage::write(path,original));
+    original.world.advance();
+    original.world.paused=true;
+    assert(storage::write(path,original));
+    Save b;
+    assert(storage::read(path,b));
+    assert(b.mode==original.mode && b.camera.x==original.camera.x &&
+           b.camera.span==original.camera.span && b.camera.shift==original.camera.shift);
+    b.world.advance();
+    assert(b.world.ticks==201 && b.world.paused && b.world.kelvin==original.world.kelvin);
+    b.world.paused=original.world.paused=false;
+    for(int i=0;i<10;++i) { b.world.advance(); original.world.advance(); }
+    assert(b.world.kelvin==original.world.kelvin);
+    auto before=b.world.ticks;
+    // Damage, truncate, extend and reject a malformed file without applying it.
+    auto damage=[&](size_t offset){
+        std::fstream f(path,std::ios::in|std::ios::out|std::ios::binary);
+        f.seekp(std::streamoff(offset));
+        f.put(char(0x7d));
+        f.close();
+        assert(!storage::read(path,b) && b.world.ticks==before);
+        assert(storage::write(path,original));
+    };
+    damage(4); damage(122); damage(storage::bytes);
+    fs::resize_file(path,16);
+    assert(!storage::read(path,b));
+    assert(fs::remove(path));
+    b.camera.x=std::numeric_limits<double>::quiet_NaN();
+    assert(!storage::write(path,b));
+    assert(!storage::read(path,b));
+
+    Simulation sim;
+    original.world.paused=true;
+    sim.restore(original.world);
+    assert(sim.sample(start).paused);
+    sim.togglePause();
+    for(int i=0;i<150 && sim.sample(start).seconds==original.world.seconds();++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sim.togglePause();
+    sim.snapshot(b.world);
+    assert(b.world.ticks>before && b.world.paused);
+    std::this_thread::sleep_for(std::chrono::milliseconds(140));
+    assert(sim.sample(start).seconds==b.world.seconds());
+
+    Detail detail;
+    for(int i=0;i<3;++i) detail.record(25);
+    assert(detail.threshold(true)>1.1 && detail.threshold(false)==1.1);
+    for(int i=0;i<15;++i) detail.record(10);
+    assert(detail.threshold(true)==1.1);
+    Surface ref,frame;
+    assert(ref.resize(768,432) && frame.resize(768,432));
+    StoneCache cache;
+    Camera camera;
+    for(double span:{1.,1.,1.,10.,10.,2.,1.}) {
+        camera.span=span;
+        camera.pan(5.,2.,432);
+        drawLandscape(ref,camera);
+        drawLandscape(frame,camera,&cache);
+        assert(!memcmp(ref.pixels,frame.pixels,768*432*sizeof(Pixel)));
+    }
+    assert(cache.hits>0 && cache.misses>0);
+    std::puts("Fixed steps, worker, pause, save/restore, invalid saves, adaptive detail and cache passed.");
+}

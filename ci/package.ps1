@@ -1,9 +1,9 @@
-# Run from a clean checkout after ci/build.cmd and the three tests.
+# Run from a clean checkout after ci/build.cmd and the tests.
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/.."
 $package = 'build/package'
 New-Item -ItemType Directory -Path $package | Out-Null
-Copy-Item -Path 'build/Mars.exe','README.txt','src','tests' -Destination $package -Recurse
+Copy-Item -Path 'build/Mars.exe','README.txt','src','tests','ci' -Destination $package -Recurse
 git bundle create "$package/Mars.bundle" HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Could not bundle the source history' }
 $zip = 'build/Mars-Win64.zip'

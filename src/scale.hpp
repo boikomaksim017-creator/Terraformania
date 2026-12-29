@@ -40,21 +40,15 @@ inline ScaleBar scaleBar(const Camera& camera, int w, int h, int ui) {
     return {cm,pixels,divisions};
 }
 
-inline void drawScale(Surface& view, const Camera& camera, ScaleMode mode, int dpi=96) {
-    if(mode==ScaleMode::hidden || !view.pixels || view.w<180 || view.h<90) return;
+// The reference renderer and the GPU consume exactly the same rectangles.
+template<class Fill>
+inline void scaleRects(const Surface& view, const Camera& camera, ScaleMode mode, int dpi, Fill fill) {
+    if(mode==ScaleMode::hidden || view.w<180 || view.h<90) return;
     const int maxUI=int(fmin(view.w/360,view.h/200));
     const int ui=int(fmax(1,fmin((dpi+48)/96,maxUI)));
     const auto bar=scaleBar(camera,view.w,view.h,ui);
     const int left=24*ui, y=view.h-24*ui, right=left+int(bar.pixels+.5);
     if(right>=view.w-ui) return;
-    auto fill=[&](int x,int top,int width,int height,Pixel color,unsigned alpha) {
-        for(int j=top;j<top+height;++j) {
-            if(j<0 || j>=view.h) continue;
-            Pixel* row=view.pixels+size_t(j)*view.w;
-            for(int i=x;i<x+width;++i)
-                if(i>=0 && i<view.w) row[i]=blend(row[i],color,alpha);
-        }
-    };
     constexpr Pixel ink=0xfff6e5, shadow=0x1e100d;
     if(mode==ScaleMode::grid) {
         const double pitch=bar.pixels/bar.divisions;
@@ -125,5 +119,18 @@ inline void drawScale(Surface& view, const Camera& camera, ScaleMode mode, int d
         int height=(i==0 || i==bar.divisions ? 10 : 5)*ui;
         fill(tick,y-height,2*ui,height,ink,256);
     }
+}
+
+inline void drawScale(Surface& view, const Camera& camera, ScaleMode mode, int dpi=96) {
+    if(!view.pixels) return;
+    auto fill=[&](int x,int top,int width,int height,Pixel color,unsigned alpha) {
+        for(int j=top;j<top+height;++j) {
+            if(j<0 || j>=view.h) continue;
+            Pixel* row=view.pixels+size_t(j)*view.w;
+            for(int i=x;i<x+width;++i)
+                if(i>=0 && i<view.w) row[i]=blend(row[i],color,alpha);
+        }
+    };
+    scaleRects(view,camera,mode,dpi,fill);
 }
 } // namespace mars

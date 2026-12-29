@@ -19,10 +19,10 @@ jobs:
         shell: cmd
         run: call ci\build.cmd
 
-      - name: Check terrain, scale, camera and rocks
+      - name: Check terrain, camera, scale, simulation and saves
         run: |
           $failed = @()
-          foreach ($test in 'relief','scale','ground') {
+          foreach ($test in 'relief','scale','ground','engine') {
             & "./build/$test.exe"
             if ($LASTEXITCODE -ne 0) {
               Write-Host "::error file=tests/$test.cpp::$test failed with exit code $LASTEXITCODE"
@@ -31,7 +31,16 @@ jobs:
           }
           if ($failed.Count) { throw "Failed tests: $($failed -join ', ')" }
 
-      - name: Render and validate four PNG previews
+      - name: Measure Full HD frames and simulation step
+        run: |
+          ./build/performance.exe
+          $status = $LASTEXITCODE
+          if (Test-Path build/performance.md) {
+            Get-Content build/performance.md >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($status -ne 0) { throw 'Performance check failed' }
+
+      - name: Compare Direct3D 11 WARP with CPU and render previews
         run: |
           New-Item -ItemType Directory build/frames | Out-Null
           Set-Location build/frames
@@ -59,7 +68,7 @@ jobs:
       - name: Create ZIP and verify extracted files
         run: ./ci/package.ps1
 
-      - name: Launch packaged Mars.exe and check window and shutdown
+      - name: Test packaged Mars.exe, Direct3D, CPU fallback, F3 and save recovery
         run: ./ci/smoke.ps1
 
       - name: Upload tested Windows ZIP

@@ -1,7 +1,34 @@
 #pragma once
 #include "terrain.hpp"
+#include <vector>
 
 namespace mars {
+// Cache in world coordinates. The active relief frequencies change on zoom.
+// A collision is a miss, never a substitution of a neighbouring stone.
+struct StoneCache {
+    struct Entry { double x=0, width=0, elevation=0, slope=0; };
+    std::vector<Entry> slots=std::vector<Entry>(8192);
+    double resolution=0;
+    uint64_t hits=0, misses=0;
+
+    Entry sample(double x,double width,double scale,uint32_t key,Relief& relief) {
+        if(resolution!=scale) {
+            for(auto& slot:slots) slot.width=0;
+            resolution=scale;
+        }
+        Entry& e=slots[mixBits(key)%slots.size()];
+        if(e.x==x && e.width==width) { ++hits; return e; }
+        ++misses;
+        e={x,width,relief.height(x),clamp((relief.height(x-width*.43)-relief.height(x+width*.43))
+                                         /(.86*width),-.65,.65)};
+        return e;
+    }
+};
+
+struct Stone {
+    double cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut;
+};
+
 // A cell belongs to a fixed interval of the profile. Integer cell counts per
 // MOLA interval keep the distribution continuous across the profile seam.
 struct Ground {
@@ -56,29 +83,39 @@ struct Ground {
         }
     }
 
-    void stone(double x,double width,double depth,Random rng) {
+    template<class Emit>
+    void projectStone(double x,double width,double depth,Random rng,StoneCache* cache,
+                      double threshold,Emit& emit) {
         const double size=scale*width;
-        if(size<1.1) return;
-        const double ground=relief.height(x);
+        if(size<threshold) return;
+        const auto site=cache ? cache->sample(x,width,scale,rng.state,relief) :
+            StoneCache::Entry{x,width,relief.height(x),
+                clamp((relief.height(x-width*.43)-relief.height(x+width*.43)) /(.86*width),-.65,.65)};
+        const double ground=site.elevation, slope=site.slope;
         const double angle=(x-camera.x)/radius;
         const double cx=view.w*.5+(radius+ground)*sin(angle)*scale;
         const double cy=base+(centre-ground+depth+(radius+ground)*(1.-cos(angle)))*scale;
         const int first=int(fmax(0.,floor(cx-size*.5)));
         const int last=int(fmin(view.w,ceil(cx+size*.5)));
         if(first>=last || cy+size<0 || cy-size>=view.h) return;
-        const double slope=clamp((relief.height(x-width*.43)-relief.height(x+width*.43))
-                                  /(.86*width),-.65,.65);
         const double height=size*(.26+.39*rng.next());
         const double peak=.21+.38*rng.next(), shoulder=.64+.23*rng.next();
         const double bevel=.47+.49*rng.next(), tilt=.16+.55*rng.next();
         const double opacity=smooth((size-1.1)/2.8)*(depth>0 ? .43 : 1.);
         const double tone=rng.next();
-        const Pixel lit=mix(0x925c45,0xf2a566,tone);
-        const Pixel face=mix(0x51332e,0xb35e39,tone);
-        const Pixel dark=mix(0x302023,0x793724,tone);
         const double chip=.06+.11*rng.next(), ledge=.32+.46*rng.next();
         const double foot=.19+.41*rng.next(), lean=.15+.34*rng.next();
         const double cut=.11+.29*rng.next();
+        emit(Stone{cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut});
+    }
+
+    void raster(const Stone& stone) {
+        const auto& [cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut]=stone;
+        const int first=int(fmax(0.,floor(cx-size*.5)));
+        const int last=int(fmin(view.w,ceil(cx+size*.5)));
+        const Pixel lit=mix(0x925c45,0xf2a566,tone);
+        const Pixel face=mix(0x51332e,0xb35e39,tone);
+        const Pixel dark=mix(0x302023,0x793724,tone);
         const Pixel side=mix(lit,face,.54);
         for(int i=first;i<last;++i) {
             double dx=i+.5-cx, u=saturate(dx/size+.5);
@@ -107,12 +144,11 @@ struct Ground {
         }
     }
 
-    void draw() {
-        if(view.w<2) return;
-        soil();
+    template<class Emit>
+    void stones(StoneCache* cache,double threshold,Emit emit) {
         for(const auto& layer:layers) {
             const double cell=step/layer.tilesPerInterval;
-            if(cell*scale*.60<1.1) continue;
+            if(cell*scale*.60<threshold) continue;
             const int64_t total=int64_t(layer.tilesPerInterval)*count;
             const double half=.51*view.w/scale;
             const int64_t first=int64_t(floor((camera.x-half)/cell));
@@ -125,15 +161,32 @@ struct Ground {
                 double width=cell*(.14+.46*rng.next());
                 double x=(i+.5+(.86-width/cell)*(rng.next()-.5))*cell;
                 double depth=layer.depth>0 ? width*.65+layer.depth*rng.next() : 0.;
-                stone(x,width,depth,rng);
+                projectStone(x,width,depth,rng,cache,threshold,emit);
             }
         }
     }
 };
 
-inline void drawLandscape(Surface& surface,const Camera& camera) {
+// Hysteresis avoids quality oscillation. A settled camera always gets full detail.
+struct Detail {
+    int slow=0, fast=0;
+    bool reduced=false;
+    void record(double ms) {
+        slow=ms>18 ? slow+1 : 0;
+        fast=ms<12 ? fast+1 : 0;
+        if(slow>=3) reduced=true;
+        if(fast>=15) reduced=false;
+    }
+    double threshold(bool moving) const { return moving && reduced ? 3. : 1.1; }
+};
+
+inline void drawLandscape(Surface& surface,const Camera& camera,StoneCache* cache=nullptr,
+                          double threshold=1.1) {
     surface.draw(camera);
-    if(surface.pixels && camera.span<surface.h*.5)
-        Ground(surface,camera).draw();
+    if(surface.pixels && surface.w>=2 && camera.span<surface.h*.5) {
+        Ground terrain(surface,camera);
+        terrain.soil();
+        terrain.stones(cache,threshold,[&](const Stone& rock){terrain.raster(rock);});
+    }
 }
 } // namespace mars

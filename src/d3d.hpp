@@ -1,0 +1,220 @@
+#pragma once
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include "ground.hpp"
+#include "scale.hpp"
+#include "shaders.hpp"
+
+namespace mars {
+using Microsoft::WRL::ComPtr;
+
+class DirectRenderer {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<IDXGISwapChain> swap;
+    ComPtr<ID3D11Texture2D> target;
+    ComPtr<ID3D11RenderTargetView> view;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11BlendState> blendState;
+    ComPtr<ID3D11Buffer> constants;
+
+    struct Data {
+        float w,h,scale,span,cy,orbital,reference,base;
+        UINT layer;
+        float reach,padding[2];
+    } data{};
+    static_assert(sizeof(Data)==48);
+    struct Pair { float top,bottom; };
+    struct Instance { float values[16]; };
+    struct Mark { float values[8]; };
+    std::vector<Pair> edges;
+    std::vector<Instance> stones;
+    std::vector<Mark> marks;
+    Surface mesh;
+    Camera previous{};
+    double oldThreshold=0;
+    int gridDpi=0;
+    double gridSpan=0;
+    ScaleMode gridMode=ScaleMode::hidden;
+
+    // Structured buffers grow only when necessary. Geometry survives exposure,
+    // grid changes and diagnostic refreshes without any per-pixel CPU upload.
+    struct Stream {
+        ComPtr<ID3D11Buffer> buffer;
+        ComPtr<ID3D11ShaderResourceView> resource;
+        UINT capacity=0;
+        template<class T>
+        bool upload(DirectRenderer& renderer,const std::vector<T>& items) {
+            if(items.empty()) return true;
+            if(items.size()>capacity) {
+                capacity=UINT(items.size())+128;
+                D3D11_BUFFER_DESC b{};
+                b.ByteWidth=capacity*UINT(sizeof(T));
+                b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+                b.StructureByteStride=UINT(sizeof(T));
+                D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+                desc.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+                desc.Buffer.NumElements=capacity;
+                if(FAILED(renderer.device->CreateBuffer(&b,nullptr,buffer.ReleaseAndGetAddressOf())) ||
+                   FAILED(renderer.device->CreateShaderResourceView(buffer.Get(),&desc,resource.ReleaseAndGetAddressOf())))
+                    return false;
+            }
+            D3D11_BOX range{0,0,0,UINT(items.size()*sizeof(T)),1,1};
+            renderer.ctx->UpdateSubresource(buffer.Get(),0,&range,items.data(),0,0);
+            return true;
+        }
+    } edgeBuffer,stoneBuffer,markBuffer;
+
+    bool resize(int width,int height) {
+        if(width==mesh.w && height==mesh.h && view) return true;
+        if(!mesh.resize(width,height,false)) return false;
+        oldThreshold=0;
+        gridDpi=0;
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        view.Reset();
+        target.Reset();
+        if(swap) {
+            if(FAILED(swap->ResizeBuffers(0,UINT(width),UINT(height),DXGI_FORMAT_UNKNOWN,0)) ||
+               FAILED(swap->GetBuffer(0,IID_PPV_ARGS(target.GetAddressOf())))) return false;
+        } else {
+            // Off-screen target for CI. Exactly the same shaders and draw calls.
+            D3D11_TEXTURE2D_DESC t{};
+            t.Width=UINT(width); t.Height=UINT(height);
+            t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
+            t.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+            t.BindFlags=D3D11_BIND_RENDER_TARGET;
+            if(FAILED(device->CreateTexture2D(&t,nullptr,&target))) return false;
+        }
+        return SUCCEEDED(device->CreateRenderTargetView(target.Get(),nullptr,&view));
+    }
+
+    bool compile(const char* function,const char* profile,ID3DBlob** code) {
+        ComPtr<ID3DBlob> error;
+        HRESULT hr=D3DCompile(shaders,sizeof(shaders)-1,"Mars",nullptr,nullptr,function,profile,
+                              D3DCOMPILE_OPTIMIZATION_LEVEL3,0,code,&error);
+        if(error) {
+            const char* message=static_cast<const char*>(error->GetBufferPointer());
+            OutputDebugStringA(message);
+            std::fprintf(stderr,"%s\n",message);
+        }
+        return SUCCEEDED(hr);
+    }
+    void draw(UINT pass,UINT instances) {
+        if(!instances) return;
+        data.layer=pass;
+        ctx->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);
+        ctx->DrawInstanced(4,instances,0,0);
+    }
+public:
+    StoneCache cache;
+    unsigned builds=0;
+
+    bool init(HWND window,D3D_DRIVER_TYPE driver) {
+        DXGI_SWAP_CHAIN_DESC desc{};
+        desc.BufferDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count=1;
+        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount=2;
+        desc.OutputWindow=window;
+        desc.Windowed=TRUE;
+        desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        const D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
+        if(FAILED(D3D11CreateDeviceAndSwapChain(nullptr,driver,nullptr,0,&level,1,D3D11_SDK_VERSION,
+                  window?&desc:nullptr,window?swap.GetAddressOf():nullptr,&device,nullptr,&ctx))) return false;
+        ComPtr<ID3DBlob> vert,pixel;
+        if(!compile("vsMain","vs_5_0",&vert) || !compile("psMain","ps_5_0",&pixel)) return false;
+        if(FAILED(device->CreateVertexShader(vert->GetBufferPointer(),vert->GetBufferSize(),nullptr,&vs)) ||
+           FAILED(device->CreatePixelShader(pixel->GetBufferPointer(),pixel->GetBufferSize(),nullptr,&ps)))
+            return false;
+        D3D11_BUFFER_DESC b{};
+        b.ByteWidth=UINT(sizeof(Data));
+        b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        if(FAILED(device->CreateBuffer(&b,nullptr,&constants))) return false;
+        D3D11_BLEND_DESC blend{};
+        auto& rt=blend.RenderTarget[0];
+        rt.BlendEnable=TRUE;
+        rt.SrcBlend=D3D11_BLEND_SRC_ALPHA;
+        rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp=rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        rt.SrcBlendAlpha=D3D11_BLEND_ONE;
+        rt.DestBlendAlpha=D3D11_BLEND_ZERO;
+        rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        return SUCCEEDED(device->CreateBlendState(&blend,&blendState));
+    }
+
+    bool render(int w,int h,const Camera& cam,ScaleMode mode,int dpi,double threshold=1.1) {
+        if(!ctx || !resize(w,h)) return false;
+        if(oldThreshold!=threshold || previous.x!=cam.x || previous.span!=cam.span || previous.shift!=cam.shift) {
+            const auto v=mesh.project(cam);
+            const double reference=(radius+v.ground*(1.-smooth(cam.span/500000.)))*v.scale;
+            data={float(w),float(h),float(v.scale),float(cam.span),float(v.cy),float(v.orbital),
+                  float(reference),float(v.cy-(radius+v.ground)*v.scale),0,
+                  float(fmax(1.,round(.012*v.scale))),{}};
+            edges.resize(w);
+            for(int i=0;i<w;++i) edges[i]={float(mesh.edge[i].top),float(mesh.edge[i].bottom)};
+            stones.clear();
+            if(cam.span<h*.5) {
+                Ground(mesh,cam).stones(&cache,threshold,[&](const Stone& s){
+                    stones.push_back({{float(s.cx),float(s.cy),float(s.size),float(s.height),
+                        float(s.slope),float(s.peak),float(s.shoulder),float(s.bevel),
+                        float(s.tilt),float(s.opacity),float(s.tone),float(s.chip),
+                        float(s.ledge),float(s.foot),float(s.lean),float(s.cut)}});
+                });
+            }
+            if(!edgeBuffer.upload(*this,edges) || !stoneBuffer.upload(*this,stones)) return false;
+            previous=cam;
+            oldThreshold=threshold;
+            ++builds;
+        }
+        if(gridSpan!=cam.span || gridDpi!=dpi || gridMode!=mode) {
+            marks.clear();
+            scaleRects(mesh,cam,mode,dpi,[&](int x,int y,int r,int b,Pixel col,unsigned a){
+                if(r>x && b>y) marks.push_back({{float(x),float(y),float(r),float(b),
+                    float(col>>16)/255.f,float((col>>8)&255)/255.f,float(col&255)/255.f,float(a)/256.f}});
+            });
+            if(!markBuffer.upload(*this,marks)) return false;
+            gridDpi=dpi; gridSpan=cam.span; gridMode=mode;
+        }
+        D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1};
+        ctx->RSSetViewports(1,&viewport);
+        ctx->OMSetRenderTargets(1,view.GetAddressOf(),nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->VSSetShader(vs.Get(),nullptr,0);
+        ctx->PSSetShader(ps.Get(),nullptr,0);
+        ctx->VSSetConstantBuffers(0,1,constants.GetAddressOf());
+        ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        ID3D11ShaderResourceView* input[]={edgeBuffer.resource.Get(),stoneBuffer.resource.Get(),markBuffer.resource.Get()};
+        ctx->VSSetShaderResources(0,3,input);
+        ctx->PSSetShaderResources(0,3,input);
+        ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);
+        draw(0,1);
+        ctx->OMSetBlendState(blendState.Get(),nullptr,0xffffffff);
+        draw(1,UINT(stones.size()));
+        draw(2,UINT(marks.size()));
+        return !swap || SUCCEEDED(swap->Present(1,0));
+    }
+
+    bool readback(Surface& frame) {
+        if(!target || !frame.resize(mesh.w,mesh.h)) return false;
+        D3D11_TEXTURE2D_DESC d{};
+        target->GetDesc(&d);
+        d.Usage=D3D11_USAGE_STAGING;
+        d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        d.BindFlags=0;
+        ComPtr<ID3D11Texture2D> copy;
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&copy))) return false;
+        ctx->CopyResource(copy.Get(),target.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if(FAILED(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&mapped))) return false;
+        for(int i=0;i<mesh.h;++i)
+            memcpy(frame.pixels+size_t(i)*mesh.w,static_cast<BYTE*>(mapped.pData)+size_t(i)*mapped.RowPitch,
+                   sizeof(Pixel)*mesh.w);
+        ctx->Unmap(copy.Get(),0);
+        return true;
+    }
+};
+} // namespace mars

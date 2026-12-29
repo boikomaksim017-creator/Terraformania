@@ -169,12 +169,12 @@ struct Surface {
     Surface() = default;
     Surface(const Surface&) = delete;
     Surface& operator=(const Surface&) = delete;
-    bool resize(int width, int rows) {
-        if(width == w && rows == h) return pixels != nullptr;
+    bool resize(int width, int rows, bool pixelsNeeded=true) {
+        if(width == w && rows == h && edge && (!pixelsNeeded || pixels)) return true;
         if(width < 1 || rows < 1 || double(width)*rows > 64000000) return false;
-        Pixel *p = static_cast<Pixel*>(malloc(sizeof(Pixel)*width*rows));
+        Pixel *p = pixelsNeeded ? static_cast<Pixel*>(malloc(sizeof(Pixel)*width*rows)) : nullptr;
         Edge *e = static_cast<Edge*>(malloc(sizeof(Edge)*width));
-        if(!p || !e) { free(p); free(e); return false; }
+        if((pixelsNeeded && !p) || !e) { free(p); free(e); return false; }
         free(pixels); free(edge);
         pixels=p; edge=e; w=width; h=rows;
         return true;
@@ -238,8 +238,8 @@ struct Surface {
         return mix(low,high,altitudeBlend);
     }
 
-    void draw(const Camera& cam) {
-        if(!pixels) return;
+    struct Projection { double scale, orbital, ground, cy; };
+    Projection project(const Camera& cam) {
         double scale=h/cam.span;
         double orbital = smooth((cam.span/radius-.28)/1.95);
         Relief relief(1./scale);
@@ -248,6 +248,12 @@ struct Surface {
         cy += (h*.5-cy)*orbital;
         silhouette(cam,scale,cy,relief);
 
+        return {scale,orbital,ground,cy};
+    }
+
+    void draw(const Camera& cam) {
+        if(!pixels) return;
+        const auto [scale,orbital,ground,cy]=project(cam);
         // Only the curved transition to space needs a radial lookup table.
         // On the surface the gradient is constant along each scanline.
         const bool local=cam.span<=18000;
