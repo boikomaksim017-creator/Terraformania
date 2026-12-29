@@ -113,8 +113,13 @@ ci\build.cmd
 Результат сборки — build\Mars.exe.
 
 История Git
-В архиве с программой есть файл Mars.bundle с историей исходного кода.
-Чтобы получить рабочую копию с историей, выполни в каталоге распаковки
+Для запуска и сборки Mars история Git не нужна. Склонировать репозиторий
+с историей можно командой
+
+git clone https://github.com/boikomaksim017-creator/Terraformania.git Mars-source
+
+Для работы без сети распакуй отдельный архив Mars-history из того же
+запуска GitHub Actions. В каталоге с файлом Mars.bundle выполни
 
 git clone Mars.bundle Mars-source
 

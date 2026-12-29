@@ -4,7 +4,8 @@ Set-Location "$PSScriptRoot/.."
 $package = 'build/package'
 New-Item -ItemType Directory -Path $package | Out-Null
 Copy-Item -Path 'build/Mars.exe','README.txt','src','tests','ci' -Destination $package -Recurse
-git bundle create "$package/Mars.bundle" HEAD
+# Keep past dist ZIPs in the source history, outside the playable archive.
+git bundle create build/Mars.bundle HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Could not bundle the source history' }
 $zip = 'build/Mars-Win64.zip'
 Compress-Archive -Path "$package/*" -DestinationPath $zip
@@ -14,6 +15,7 @@ foreach ($file in Get-ChildItem $package -File -Recurse) {
     $hash = (Get-FileHash "build/verified/$relative").Hash
     if ($hash -ne (Get-FileHash $file.FullName).Hash) { throw "ZIP mismatch in $relative" }
 }
-git bundle verify build/verified/Mars.bundle
+if (Test-Path build/verified/Mars.bundle) { throw 'Unexpected nested release history' }
+git bundle verify build/Mars.bundle
 if ($LASTEXITCODE -ne 0) { throw 'Invalid source bundle' }
 Write-Host "Verified Windows ZIP. SHA256 $((Get-FileHash $zip).Hash)"
