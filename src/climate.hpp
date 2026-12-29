@@ -1,5 +1,6 @@
 #pragma once
 #include "glacier.hpp"
+#include "cave_heat.hpp"
 #include "space.hpp"
 #include "vertical.hpp"
 #include <algorithm>
@@ -9,12 +10,12 @@
 
 namespace mars {
 struct Budget {
-    double escaped=0.;
+    double escaped=0.,caveIce=0.;
     Inventory gas{};
     double dry=0,ice=0,soil=0,cloud=0,dryArea=0,iceArea=0;
     double cap[2]{},waterCap[2]{},area[2]{};
     double carbon() const { return gas[CO2]+dry; }
-    double water() const { return gas[Vapour]+ice+soil+cloud; }
+    double water() const { return gas[Vapour]+ice+soil+cloud+caveIce; }
     double meanPressure() const { return Mixture(gas).pressure()/planetArea; }
 };
 
@@ -49,6 +50,11 @@ struct Climate {
     SpaceHistory history;
     std::vector<Column> cells;
     Glacier sheet;
+    std::vector<CaveState> caves=std::vector<CaveState>(caveCount);
+    void initCaves() {
+        for(int i=0;i<cellCount;++i)
+            for(int id:caveCells()[i]) caves[id]={cells[i].core,0.};
+    }
     Climate():cells(cellCount) {
         sheet.collect(cells);
         const auto& sites=grid();
@@ -87,6 +93,7 @@ struct Climate {
             c.stratify();
             c.observe(c.nearAir,true);
         }
+        initCaves();
     }
 
     const Column& at(Vec p) const { return cells[cellIndex(p.longitude(),p.latitude())]; }
@@ -154,12 +161,14 @@ struct Climate {
                 b.area[pole]+=a*(c.dry>=1. ? 1. : covered);
             }
         }
+        for(int i=0;i<caveCount;++i) b.caveIce+=caves[i].frost*caverns()[i].walls();
         return b;
     }
 
     // Conservative IR sweeps and implicit surface / lower air conduction.
-    static void exchange(Column& c,double solarFlux,double dt,double inertia=207.) {
-        const Mixture mix(c.gas);
+    static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
+                         Climate* planet=nullptr,int column=0) {
+        Mixture mix(c.gas);
         ir::Radiation lw(c,mix);
         lw.downward(c,dt);
         constexpr double absorption=.07;
@@ -173,6 +182,21 @@ struct Climate {
         const double dry=-expm1(-c.dry*850./(750.*diffusion));
         const double active=((1.-water)*inertia+water*1800.)*(1.-dry)+750.*dry;
         const double skin=.5*active*diffusion,deep=3.*active*diffusion;
+        const double incoming=solarFlux*(1.-absorption)*(1.-c.albedo())+lw.toGround();
+        double openings=0.,undergroundIR=0.;
+        if(planet && !caveCells()[column].empty()) {
+            const double area=grid()[column].area;
+            for(int id:caveCells()[column]) {
+                const auto& cave=caverns()[id];
+                auto& state=planet->caves[id];
+                const double outgoing=ir::emissivity*ir::flux(state.wall);
+                openings+=cave.aperture()/area;
+                undergroundIR+=outgoing*cave.aperture()/area;
+                state.exchange(cave,c,area,deep,incoming-outgoing,dt);
+            }
+            c.collectAir();
+            mix=Mixture(c.gas);
+        }
         const double conductivity=active/diffusion;
         const double k=conductivity*deep/(deep+dt*conductivity);
         auto& base=c.layers.front();
@@ -182,8 +206,8 @@ struct Climate {
         const Mixture low(base.gas);
         const double conduct=transport.surface;
         const double g=c.ground;
-        const double emission=ir::emissivity*ir::flux(g);
-        const double qg=solarFlux*(1.-absorption)*(1.-c.albedo())-emission+lw.toGround()
+        const double emission=(1.-openings)*ir::emissivity*ir::flux(g);
+        const double qg=(1.-openings)*incoming-emission
                         +conduct*(transport.reference-g)+k*(c.substrate-g);
         const double effective=skin+dt*(4.*emission/g+k+conduct);
         double next=g+dt*qg/effective;
@@ -219,7 +243,7 @@ struct Climate {
         c.substrate+=dt*k*(next-c.substrate)/deep;
         transport.finish(c.layers,next);
         const auto downHeat=lw.heating;
-        lw.upward(c,emission*(1.+4.*(next-g)/g),dt);
+        lw.upward(c,undergroundIR+emission*(1.+4.*(next-g)/g),dt);
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
             l.temperature+=dt*(lw.heating[j]-downHeat[j])/Mixture(l.gas).capacity;
@@ -272,7 +296,7 @@ struct Climate {
             c.pending+=dt;
             const uint64_t offset=(i*37+i/gridW)%20;
             if(!midnight[i%gridW] && (firstTick+offset)/20==(lastTick+offset)/20) return;
-            exchange(c,c.sunlight/c.pending,c.pending,s.inertia);
+            exchange(c,c.sunlight/c.pending,c.pending,s.inertia,this,i);
             c.sunlight=c.pending=0.;
             c.observe(c.nearAir,midnight[i%gridW]);
         };

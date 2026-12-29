@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.11.0";
+constexpr wchar_t title[]=L"Марс · v0.12.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -66,7 +66,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
         if(key==VK_ESCAPE && jump) { PostMessageW(GetWindow(w,GW_OWNER),msg,key,data); return 0; }
         if(key==VK_ESCAPE || key=='I') { ShowWindow(w,SW_HIDE); return 0; }
-        if(key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
+        if(key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
            key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
@@ -135,6 +135,17 @@ void caption(HWND w) {
         const mars::Vec v=body.at(info.display);
         swprintf_s(geo,L"%ls   ·   от центра %.0f км   ·   период %.2f ч   ·   ×%d",body.name,
             sqrt(v.dot(v))*.001,body.period/3600.,mars::World::strides[info.speed]*60);
+    }
+    if(!orbit.enabled && camera.span<18000.) {
+        const auto cut=mars::cavityAt(camera.x);
+        if(cut.id>=0) {
+            refreshFields();
+            const auto& state=observed->caves[cut.id];
+            wchar_t cave[116]{};
+            swprintf_s(cave,L"   ·   Пещера №%d   ·   дно %.1f м   ·   стенки %+.1f °C   ·   иней %.3g г/м²",
+                       cut.id+1,cut.floor,state.wall-273.15,1000.*state.frost);
+            wcscat_s(geo,cave);
+        }
     }
     if(!orbit.enabled && camera.span<250.) {
         for(const auto& pit:mars::craters) {
@@ -516,6 +527,15 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
                 return 0;
             }
+            if(key=='C') {
+                if(data & (1L<<30)) return 0;
+                const int here=orbit.enabled ? -1 : mars::cavityAt(camera.x).id;
+                const int id=here<0 ? 0 : (here+1)%mars::caveCount;
+                const auto& cave=mars::caverns()[id];
+                openSection(w,cave.site,cave.span(),-.30);
+                if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
+                return 0;
+            }
             if(key=='G') {
                 if(data & (1L<<30)) return 0;
                 const bool south=!orbit.enabled && centerPoint(shownTime).z>.93;
@@ -570,6 +590,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"Y    Следующий сезон    Esc    Отменить переход     ·     1–4    ×60 / ×600 / ×3600 / ×36000\n"
                         L"В заголовке показаны координаты центра, местное солнечное\n"
                         L"время, сезон в этом полушарии и солнечная долгота Ls.\n\n"
+                        L"C    Следующая пещера    ·    Приближение к дну колесом\n"
                         L"G    Разрезы ледников на севере и юге, по очереди\n"
                         L"I    Профиль атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
                         L"F2    Рельеф     F4    Температура воздуха     F6    Давление\n"

@@ -1,27 +1,77 @@
 #pragma once
 #include "maps.hpp"
+#include "geology.hpp"
 #include <vector>
 
 namespace mars {
 struct Stone {
     double cx,cy,size,height,slope,peak,shoulder,bevel,opacity,chip,ledge,foot;
 
+    RockType type=RockType::basalt;
+    double notch=.5,cut=0.,extent=.1;
+    bool inside=false;
+    Pixel colour() const {
+        constexpr Pixel colours[]={0x684338,0x966049,0x78483b,0x795044};
+        return colours[int(type)];
+    }
     // Rounded transitions between the chipped edge, crest and shoulder.
     // The light pass uses exactly the profile rasterised by both backends.
     double roof(double dx,double u,double shift) const {
         auto ramp=[](double t) { return t*(.55+.45*t*(3.-2.*t)); };
-        const double rise=u<chip ? ledge*ramp(u/chip) :
+        double rise=u<chip ? ledge*ramp(u/chip) :
             u<peak ? ledge+(1.-ledge)*ramp((u-chip)/(peak-chip)) :
             u<shoulder ? 1.-(1.-bevel)*ramp((u-peak)/(shoulder-peak)) :
             bevel*ramp((1.-u)/(1.-shoulder));
+        if(type==RockType::rounded) {
+            const double arc=sqrt(fmax(0.,4.*u*(1.-u)));
+            rise=(.62*arc+.38*rise)*(1.+(u-.5)*(peak-.4))*
+                (1.-.55*cut*smooth(1.-fabs(u-notch)/extent));
+        } else {
+            const double fracture=saturate(1.-fabs(u-notch)/extent);
+            rise*=1.-cut*fracture;
+            if(type==RockType::breccia)
+                rise*=1.-.24*saturate(1.-fabs(u-(1.-notch))/.085);
+            if(type==RockType::layered) rise=.64*rise+.36*floor(5.*rise)/5.;
+        }
         return cy+shift+slope*dx-height*(rise-.14);
     }
 };
+// Screen-space cuts are projected once per column for both renderers.
+// A directly illuminated floor requires the solar ray to pass through the
+// circular mouth in 3D, even if the ray points out of the plane of the cut.
+struct CaveLight {
+    float roof=0,bed=0,floorLight=0,rime=0;
+    float opening=0,ambient=0,scale=0,wall=0;
+    Pixel colour(float y) const {
+        const float gap=bed-roof;
+        const float d=(y-roof)/gap;
+        const float lip=fmaxf(0.f,1.f-(bed-y)/scale);
+        const float arch=fmaxf(0.f,1.f-(y-roof)/scale)*(1.f-opening);
+        const float k=ambient+opening*wall*(1.f-d)*(1.f-d);
+        const Pixel stone=mix(0xb46a43,0xc3d3dc,rime);
+        const Pixel rim=mix(0x140f11,stone,lip*floorLight+arch*ambient);
+        return mix(rim,0xbc7751,k*(1.f-lip));
+    }
+};
+inline CaveLight caveLight(VoidSpan v,double top,double scale,const Sun& sun,double power,double sky) {
+    if(v.id<0) return {};
+    const auto& c=caverns()[v.id];
+    const double up=c.site.dot(sun.dir);
+    const double ray=v.floor/fmax(.001,up);
+    const double entry=hypot(v.north+ray*c.north.dot(sun.dir),v.east+ray*c.east.dot(sun.dir));
+    const double beam=smooth((c.mouth-entry)/(.04*c.mouth))*sqrt(fmax(0.,up))*power;
+    const double diffuse=sky/(1.+(v.north*v.north+v.east*v.east)/(c.mouth*c.mouth));
+    const double frost=fields.caves[v.id].frost;
+    return {float(top+v.roof*scale),float(top+v.floor*scale),float(.09+.26*diffuse+.64*beam),
+            float(-expm1(-frost/.032)),float(1.-smooth(v.roof/(.22*c.depth))),
+            float(.034+.17*diffuse),float(fmax(1.5,.018*c.depth*scale)),float(.48*sky)};
+}
 struct Light {
     float surface,soil,sky,twilight;
     float water,dry; // pixels from the top of the deposit to the mineral bed
     float horizon,interval,basal,fraction; // bedding origin, m/px, thickness, strain
     float rock,ambient;
+    CaveLight cave{};
     float thickness() const { return water+dry; }
 };
 
@@ -32,7 +82,7 @@ inline void castStones(const Surface& view,const std::vector<Stone>& stones,
     if(stones.empty() || up<=0. || fabs(along)<1.e-6) return;
     std::vector<double> roof(view.w,1.e12);
     for(const auto& s:stones) {
-        if(s.opacity<.5) continue; // buried fragments and subpixel gravel
+        if(s.inside || s.opacity<.5) continue; // buried fragments and subpixel gravel
         const int center=int(clamp(s.cx,0.,view.w-1.));
         const double cap=out[center].thickness();
         const int left=int(fmax(0.,ceil(s.cx-.5*s.size-.5)));
@@ -113,6 +163,10 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
         out[x]={float(lit),float(soil),float(air),float(low*toward*toward*(1.-smooth(cam.span/100000.))),
                 float(scale*depth.water),float(scale*depth.dry),float(datum),
                 float(1./scale),float(h),float(strain),float(lit),float(ambient)};
+        if(!caveCuts.empty() && cam.span<18000.) {
+            const auto v=cavityAt(site);
+            if(v.id>=0) out[x].cave=caveLight(v,top,scale,sun,power,sky);
+        }
     }
     castStones(view,stones,out,along,up);
 }
@@ -221,6 +275,12 @@ inline void illuminate(Surface& view,const Camera& camera,const Sun& sun,std::ve
             else if(y>=c.last) row[x]=c.ground.apply(row[x]);
             else row[x]=exposure(row[x],light[x],float(y+.5-view.edge[x].top)*inv);
         }
+    }
+    if(!caveCuts.empty()) for(int x=0;x<view.w;++x) {
+        const auto& cut=light[x].cave;
+        const int lo=int(fmax(0.,ceil(cut.roof-.5)));
+        const int hi=int(fmin(view.h,ceil(cut.bed-.5)));
+        for(int y=lo;y<hi;++y) view.pixels[size_t(y)*view.w+x]=cut.colour(y+.5f);
     }
 }
 } // namespace mars

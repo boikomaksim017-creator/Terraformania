@@ -68,6 +68,8 @@ int main() {
         {L"marsis.png",1440,810,6400.,ScaleMode::ruler,seasonTime(270*deg),-85.90},
         {L"shadows.png",1450,760,1.,ScaleMode::ruler,slopeTime,-68.21},
         {L"ice-margin.png",1712,896,2.49,ScaleMode::ruler,.16*solSeconds,69},
+        {L"cave.png",1280,800,caverns()[0].span(),ScaleMode::ruler,0,0,Chart::natural,-4},
+        {L"talus.png",1100,640,1.,ScaleMode::ruler,0,0,Chart::natural,-5},
         {L"impact.png",1280,800,first.diameter*1.22,ScaleMode::ruler,first.tick*6.,0,Chart::natural,-3}
     };
     int result=0;
@@ -120,6 +122,13 @@ int main() {
                 for(int i=0;i<cellCount;++i)
                     fields.depth[i]=i/gridW<7 ? Deposit{.01f,.045f} : Deposit{};
             }
+            if(scene.target==-4 || scene.target==-5) {
+                const auto& cave=caverns()[0];
+                atlas.select(cave.site.longitude());
+                camera.x=wrap(cave.site.latitude()*radius);
+                camera.shift=scene.target==-4 ? -.30 : 0.;
+                if(!cavityAt(camera.x).open()) return 18;
+            }
             if(scene.target==-3) {
                 atlas.select(first.site.longitude());
                 camera.x=wrap(first.site.latitude()*radius);
@@ -160,7 +169,7 @@ int main() {
         if(frame.Save(scene.name,&png,nullptr)!=Gdiplus::Ok) { result=3; break; }
         std::printf("%ls %dx%d\n",scene.name,view.w,view.h);
     }
-    if(!result && (!gpu.cache.misses || gpu.builds!=9)) result=8;
+    if(!result && (!gpu.cache.misses || gpu.builds!=11)) result=8;
     // Replay one local sol at the reported site. Only the test checks
     // the sign reversal for this location and season. The solver has
     // neither time-of-day rules nor a prescribed temperature gradient.

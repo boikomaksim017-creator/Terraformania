@@ -1,5 +1,5 @@
 #pragma once
-#include "space.hpp"
+#include "caverns.hpp"
 #include <vector>
 #include <stdint.h>
 #include <stdlib.h>
@@ -67,7 +67,7 @@ inline void selectImpacts(const SpaceHistory& history) {
     for(uint64_t j=reset?history.start:end;j<history.impacts;++j) {
         const Impact impact(j);
         const double offset=impact.site.dot(normal)*radius;
-        if(fabs(offset)>impact.diameter*.68) continue;
+        if(fabs(offset)>impact.diameter*1.6) continue;
         const double angle=atan2(impact.site.dot(track.b),impact.site.dot(track.a));
         craters.push_back({wrap(angle*radius),offset,impact.diameter});
         changed=true;
@@ -161,6 +161,15 @@ struct Camera {
     double span = 18000.0;             // vertical size of the viewport, metres
     double shift = 0;                  // user pan as fraction of viewport height
 
+    // Centre a close-up on the cave floor. At survey scale the surface
+    // remains the datum, so the complete entrance and vault fit in view.
+    double focusDepth() const {
+        if(caveCuts.empty()) return 0.;
+        const auto cut=cavityAt(x);
+        if(cut.id<0) return 0.;
+        const double d=caverns()[cut.id].depth;
+        return cut.floor*smooth((1.85*d-span)/(1.35*d));
+    }
     double maxSpan(int w, int h) const {
         return 2.45*radius * (w<h ? double(h)/w : 1.0);
     }
@@ -280,7 +289,7 @@ struct Surface {
         double scale=h/cam.span;
         double orbital = smooth((cam.span/radius-.28)/1.95);
         Relief relief(1./scale);
-        double ground=relief.height(cam.x);
+        double ground=relief.height(cam.x)-cam.focusDepth();
         double cy=h*(.583+cam.shift)+(radius+ground)*scale;
         cy += (h*.5-cy)*orbital;
         silhouette(cam,scale,cy,relief);

@@ -7,10 +7,44 @@
 
 using namespace mars;
 namespace fs=std::filesystem;
+static void checkCaveExchange(World& w) {
+    const auto& cave=caverns().front();
+    auto column=w.climate.at(cave.site);
+    auto& lower=column.layers.front();
+    lower.temperature=232.;
+    column.substrate=220.;
+    column.collectAir();
+    CaveState state{161.,0.};
+    const double area=50.*cave.walls(),deep=200000.;
+    auto balance=[&](double flux) {
+        const auto air=lower;
+        const double substrate=column.substrate;
+        const auto old=state;
+        state.exchange(cave,column,area,deep,flux,3600.);
+        const double mass=state.frost-old.frost;
+        assert(fabs(mass+(lower.gas[Vapour]-air.gas[Vapour])*50.)<1.e-15);
+        const double heat=CaveState::capacity*(state.wall-old.wall)-mass*latentH2O+
+            50.*(deep*(column.substrate-substrate)+Mixture(air.gas).capacity*(lower.temperature-air.temperature));
+        assert(fabs(heat-3600.*flux*cave.aperture()/cave.walls())<1.e-5);
+        assert(state.valid() && lower.gas[Vapour]>=0.);
+        column.collectAir();
+    };
+    balance(0.);
+    assert(state.frost>0. && state.wall>161. && lower.temperature<232. && column.substrate<220.);
+    state.wall=260.;
+    balance(80.);
+    assert(state.frost==0.);
+    auto budget=w.climate.budget();
+    w.climate.caves[0].frost=1.;
+    assert(fabs((w.climate.budget().water()-budget.water())-cave.walls())<2000.);
+    w.climate.caves[0].frost=0.;
+}
 int main() {
     // Match separate runs, pauses and continuation from a saved simulation.
     assert(atlas.load());
     Save original;
+    checkCaveExchange(original.world);
+    const auto initial=original.world.climate.caves[0].wall;
     const auto t0=original.world.temperature(0),t1=original.world.temperature(length*.5);
     original.camera.span=1.5;
     original.camera.shift=.21;
@@ -34,6 +68,12 @@ int main() {
     b.world.paused=original.world.paused=false;
     for(int i=0;i<10;++i) { b.world.advance(); original.world.advance(); }
     assert(b.world.climate.cells[0].gas==original.world.climate.cells[0].gas && b.world.temperature(0)==original.world.temperature(0));
+    assert(initial!=b.world.climate.caves[0].wall);
+    for(int id=0;id<caveCount;++id) {
+        const auto& a=original.world.climate.caves[id];
+        const auto& fromDisk=b.world.climate.caves[id];
+        assert(a.wall==fromDisk.wall && a.frost==fromDisk.frost);
+    }
     auto before=b.world.ticks;
     // Damage, truncate, extend and reject a malformed file without applying it.
     auto damage=[&](size_t offset){
@@ -44,10 +84,13 @@ int main() {
         assert(!storage::read(path,b) && b.world.ticks==before);
         assert(storage::write(path,original));
     };
-    damage(4); damage(122); damage(storage::bytes);
+    damage(4); damage(122); damage(storage::bytes-10); damage(storage::bytes);
     fs::resize_file(path,16);
     assert(!storage::read(path,b));
     assert(fs::remove(path));
+    b.world.climate.caves[1].frost=-.01;
+    assert(!storage::write(path,b));
+    b.world.climate.caves[1].frost=0.;
     b.camera.x=std::numeric_limits<double>::quiet_NaN();
     assert(!storage::write(path,b));
     assert(!storage::read(path,b));

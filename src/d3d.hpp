@@ -37,7 +37,7 @@ class DirectRenderer {
     } data{};
     static_assert(sizeof(Data)==144);
     struct Pair { float top,bottom; };
-    struct Instance { float values[12]; };
+    struct Instance { float values[16]; };
     struct Mark { float values[8]; };
     std::vector<Pair> edges;
     std::vector<Instance> stones;
@@ -284,7 +284,8 @@ public:
                     casters.push_back(s);
                     stones.push_back({{float(s.cx),float(s.cy),float(s.size),float(s.height),
                         float(s.slope),float(s.peak),float(s.shoulder),float(s.bevel),
-                        float(s.opacity),float(s.chip),float(s.ledge),float(s.foot)}});
+                        float(s.opacity),float(s.chip),float(s.ledge),float(s.foot),
+                        float(int(s.type)+(s.inside?4:0)),float(s.notch),float(s.cut),float(s.extent)}});
                 });
             }
             if(!edgeBuffer.upload(*this,edges) || !stoneBuffer.upload(*this,stones)) return false;

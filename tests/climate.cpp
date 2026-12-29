@@ -388,6 +388,9 @@ int main() {
         continuous.integrate(w.ticks-continuous.ticks);
         const auto hourly=continuous.climate.budget();
         compare(hourly,initial);
+        for(const auto& cave:w.climate.caves) assert(cave.valid());
+        for(const auto& cave:continuous.climate.caves) assert(cave.valid());
+        std::printf("H2O in caves, seasonal %.6g kg, hourly %.6g kg\n",balance.caveIce,hourly.caveIce);
         assert(balance.escaped>0 && drift(hourly.escaped,balance.escaped)<.01);
         assert(fabs(balance.meanPressure()-hourly.meanPressure())<12.);
         if(season==0 || season==2) {

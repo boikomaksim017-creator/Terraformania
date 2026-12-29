@@ -176,8 +176,8 @@ void checkSave() {
     assert(dst.world.climate.cells[47].gas==src.world.climate.cells[47].gas);
     dst.world.climate.history.escaped=-1.;
     assert(!storage::write(path,dst));
-    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u}) {
-        // Recreate the packed v0.5 through v0.10.0 layouts, including the checksum.
+    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u,8u}) {
+        // Recreate the packed v0.5 through v0.11.0 layouts, including the checksum.
         std::vector<char> old;
         auto put=[&](auto v){
             const auto p=reinterpret_cast<const char*>(&v);
@@ -215,6 +215,7 @@ void checkSave() {
             put(src.world.climate.history.start);
         }
         if(version==7) for(int i=0;i<cellCount;++i) { put(.4); put(.2); put(.3); }
+        if(version==8) for(const auto& c:src.world.climate.cells) storage::profile(c,put);
         put(uint32_t(0));
         const auto hash=storage::checksum(old);
         memcpy(old.data()+old.size()-4,&hash,4);
@@ -243,7 +244,7 @@ void checkSave() {
             assert(c.sheet.h[0]==atlas.polar[0]);
         }
         assert(storage::write(path,dst));
-        auto backup=path; backup+=(version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
+        auto backup=path; backup+=(version==8 ? ".pre-0.12" : version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
         assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
     }
     assert(std::filesystem::remove(path));

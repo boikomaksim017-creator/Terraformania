@@ -87,6 +87,63 @@ void checkShadows() {
         assert(s.pixels[y*s.w+x]==base);
 }
 
+void checkGeology() {
+    assert(atlas.load());
+    const Outcrop lake=Outcrop::at(radial(77.6*deg,18.4*deg));
+    const Outcrop lava=Outcrop::at(radial(244.*deg,9.*deg));
+    assert(lava.volcanic>.95 && lake.sedimentary>.95);
+    auto frequency=[](Outcrop o,RockType t) {
+        int n=0;
+        for(int i=0;i<1000;++i) n+=o.type(i*.001)==t;
+        return n;
+    };
+    assert(frequency(lake,RockType::layered)>frequency(lava,RockType::layered));
+    assert(frequency(lava,RockType::basalt)>frequency(lake,RockType::basalt));
+    craters={{0.,0.,12.}};
+    auto rim=lava,bowl=lava;
+    rim.ejecta(length-6.);
+    bowl.ejecta(0.);
+    assert(rim.exposure>lava.exposure && bowl.exposure==0.);
+    assert(frequency(rim,RockType::breccia)>frequency(lava,RockType::breccia));
+    craters.clear();
+    assert(caverns().size()==caveCount);
+    int tharsis=0;
+    for(int id=0;id<caveCount;++id) {
+        const auto& c=caverns()[id];
+        const double lon=c.site.longitude()/deg;
+        tharsis+=lon>210. && lon<270.;
+        assert(c.mouth>=12.5 && c.mouth<=125. && c.depth>c.mouth);
+        const auto entrance=c.section(id,0.,0.);
+        const auto vault=c.section(id,1.3*c.mouth,0.);
+        assert(entrance.open() && entrance.contains(.5*entrance.floor));
+        assert(!entrance.contains(entrance.floor) && vault.roof>0. && vault.floor>vault.roof);
+        assert(c.section(id,2.*c.major,0.).id<0);
+    }
+    assert(tharsis>caveCount/2);
+    const auto& c=caverns()[0];
+    atlas.select(c.site.longitude());
+    Camera camera;
+    camera.x=wrap(c.site.latitude()*radius);
+    camera.span=1.;
+    Surface view;
+    assert(view.resize(1080,620));
+    const auto v=cavityAt(camera.x);
+    assert(v.open() && v.id==0 && fabs(camera.focusDepth()-v.floor)<1.e-7);
+    int stones=0;
+    Ground(view,camera).stones(nullptr,1.1,[&](const Stone& rock) {
+        assert(rock.inside);
+        ++stones;
+    });
+    assert(stones>0);
+    const auto day=caveLight(v,0.,1.,Sun(),1.,1.);
+    const auto night=caveLight(v,0.,1.,Sun(.5*solSeconds),1.,0.);
+    assert(day.floorLight>night.floorLight);
+    atlas.select(positive(c.site.longitude()+tau*.5));
+    assert(fabs(cavityAt(wrap(length*.5-camera.x)).floor-v.floor)<1.e-6);
+    atlas.select(-1.);
+    std::printf("%d model caves, %d in Tharsis longitudes, %d floor fragments.\n",caveCount,tharsis,stones);
+}
+
 int main() {
     checkShadows();
     checkIceMargin();
@@ -145,5 +202,6 @@ int main() {
     for(int i=0;i<12;++i) c.zoom(1./Camera::wheelStep,focus,w,h);
     assert(c.span==1.);
     assert(fabs((point-c.x)/c.localFactor()/c.span-focus)*h<.01);
+    checkGeology();
     printf("Close-up, resize, cursor and seam checks passed (%d rounded pixels).\n",different);
 }

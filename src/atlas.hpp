@@ -114,6 +114,7 @@ struct Atlas {
     void select(double longitude) {
         if(surveyLon==longitude) return;
         surveyLon=longitude;
+        selectCaves(longitude);
         ++surveyId;
         if(longitude<0) { survey=heights; return; }
         const Track track(longitude);

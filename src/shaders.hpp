@@ -13,12 +13,12 @@ cbuffer Scene : register(b0) {
     float4 front, rightAxis, upAxis, solar;
     float4 moonsData[2];
 };
-struct Rock { float4 shape, profile, surface; };
+struct Rock { float4 shape, profile, surface, fracture; };
 struct Rect { float4 bounds, colour; };
 StructuredBuffer<float2> edges : register(t0);
 StructuredBuffer<Rock> rocks : register(t1);
 StructuredBuffer<Rect> marks : register(t2);
-struct Lighting { float4 gain; float2 deposit; float4 bedding; float rock, ambient; };
+struct Lighting { float4 gain; float2 deposit; float4 bedding; float rock, ambient; float4 cavity, vault; };
 StructuredBuffer<Lighting> sunlight : register(t3);
 Texture2D<float4> atlas : register(t4);
 Texture2D<float4> climate : register(t5);
@@ -40,7 +40,7 @@ Vertex vsMain(uint corner : SV_VertexID, uint id : SV_InstanceID) {
     if(layer==1) {
         float4 r=rocks[id].shape;
         float2 ice=sunlight[clamp(int(r.x),0,int(screen.x)-1)].deposit;
-        bedShift=ice.x+ice.y;
+        bedShift=rocks[id].fracture.x>=4. ? 0. : ice.x+ice.y;
         r.y+=bedShift;
         float2 halfExtent=r.z*float2(.5,1.1);
         xy=lerp(floor(r.xy-halfExtent),ceil(r.xy+halfExtent),uv);
@@ -115,10 +115,22 @@ float4 stone(float2 p,Rock rock) {
         u<peak ? ledge+(1.-ledge)*ramp((u-chip)/(peak-chip)) :
         u<shoulder ? 1.-(1.-bevel)*ramp((u-peak)/(shoulder-peak)) :
         bevel*ramp((1.-u)/(1.-shoulder));
+    float kind=fmod(rock.fracture.x,4.), notch=rock.fracture.y;
+    if(kind==3.) {
+        float arc=sqrt(max(0.,4.*u*(1.-u)));
+        rise=(.62*arc+.38*rise)*(1.+(u-.5)*(peak-.4))*
+            (1.-.55*rock.fracture.z*curve(1.-abs(u-notch)/rock.fracture.w));
+    }
+    else {
+        rise*=1.-rock.fracture.z*saturate(1.-abs(u-notch)/rock.fracture.w);
+        if(kind==2.) rise*=1.-.24*saturate(1.-abs(u-(1.-notch))/.085);
+        if(kind==1.) rise=.64*rise+.36*floor(5.*rise)/5.;
+    }
     float roof=baseline-h*(rise-.14);
     float bottom=baseline+h*(.15+.34*curve(min(u/foot,(1.-u)/.27)));
     float coverage=saturate(min(p.y+.5,bottom)-max(p.y-.5,roof));
-    return float4(rgb(0x684338),coverage*opacity);
+    uint material=kind==1. ? 0x966049 : kind==2. ? 0x78483b : kind==3. ? 0x795044 : 0x684338;
+    return float4(rgb(material),coverage*opacity);
 }
 float transmission(float3 p,float4 moon) {
     float3 ray=moon.xyz-p;
@@ -234,7 +246,19 @@ float4 psMain(Vertex v) : SV_TARGET {
         Rock r=rocks[v.id];
         float4 c=stone(v.pos.xy-float2(0.,v.bedShift),r);
         int anchor=clamp(int(r.shape.x),0,int(screen.x)-1);
-        return float4(expose(c.rgb,sunlight[anchor].rock.xxxx,0),c.a);
+        float intensity=r.fracture.x>=4. ? sunlight[anchor].cavity.z : sunlight[anchor].rock;
+        return float4(expose(c.rgb,intensity.xxxx,0),c.a);
+    }
+    float4 cave=sunlight[x].cavity;
+    if(v.pos.y>=cave.x && v.pos.y<cave.y) {
+        float4 vault=sunlight[x].vault;
+        float z=(v.pos.y-cave.x)/(cave.y-cave.x);
+        float lip=saturate(1.-(cave.y-v.pos.y)/vault.z);
+        float arch=saturate(1.-(v.pos.y-cave.x)/vault.z)*(1.-vault.x);
+        float k=vault.y+vault.x*vault.w*(1.-z)*(1.-z);
+        float3 rockTint=lerp(rgb(0xb46a43),rgb(0xc3d3dc),cave.w);
+        float3 rim=lerp(rgb(0x140f11),rockTint,saturate(lip*cave.z+arch*vault.y));
+        return float4(lerp(rim,rgb(0xbc7751),k*(1.-lip)),1.);
     }
     float d=floor(v.pos.y)-edge.x;
     float amount=saturate(min(1.,cap.x+cap.y-d)-max(0.,-d));
