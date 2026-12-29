@@ -4,6 +4,8 @@
 
 Симулятор Марса с рельефом MOLA, сменой сезонов и обменом вещества между атмосферой, грунтом и полярными шапками. Щелчок по глобусу открывает разрез через выбранное место и оба полюса.
 
+[План концептов](docs/CONCEPTS.md) · [Философия проекта](docs/PHILOSOPHY.md)
+
 **[Скачать Mars v0.13.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.13.0.zip)**
 
 [Контрольная сумма SHA-256](dist/Mars-Win64-v0.13.0.zip.sha256) · [Сборка, тесты и проверка Microsoft Defender](https://github.com/boikomaksim017-creator/Terraformania/actions/runs/52555998059)
