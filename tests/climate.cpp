@@ -217,10 +217,10 @@ static void checkTransport() {
     Stratum wet=p[0];
     wet.temperature=175.;
     wet.gas[Vapour]=.0001;
-    const double vapour=wet.gas[Vapour],ice=wet.cloud,capacity=Mixture(wet.gas).capacity;
+    const double initialVapour=wet.gas[Vapour],ice=wet.cloud,capacity=Mixture(wet.gas).capacity;
     const double condensed=vertical::condense(wet,610.);
     assert(condensed>0. && wet.temperature>175.);
-    assert(fabs(wet.gas[Vapour]+wet.cloud-vapour-ice)<1.e-12);
+    assert(fabs(wet.gas[Vapour]+wet.cloud-initialVapour-ice)<1.e-12);
     assert(fabs((wet.temperature-175.)*capacity-condensed*latentH2O)<1.e-9);
     // Test an unsaturated, very shallow volume and the ice-covered case.
     for(double dt:{6.,360.,3600.,solSeconds/3.}) {

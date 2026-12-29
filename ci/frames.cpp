@@ -161,13 +161,31 @@ int main() {
         std::printf("%ls %dx%d\n",scene.name,view.w,view.h);
     }
     if(!result && (!gpu.cache.misses || gpu.builds!=9)) result=8;
-    // One instant and location for the reported evening inversion.
+    // Replay one local sol at the reported site. Only the test checks
+    // the sign reversal for this location and season. The solver has
+    // neither time-of-day rules nor a prescribed temperature gradient.
     World evening;
     const Vec location=radial(91.07*deg,11.79*deg);
     double instant=seasonTime(211.1*deg);
     for(int i=0;i<3;++i)
         instant+=remainder(19.95-Sun(instant).hour(location.longitude()),24.)*solSeconds/24.;
-    evening.integrate(uint64_t(round(instant/6.)),true);
+    for(int minutes:{270,630,780,1098,1197}) {
+        const double hour=minutes/60.;
+        double when=instant+(hour-19.95)*solSeconds/24.;
+        for(int i=0;i<5;++i)
+            when+=remainder(hour-Sun(when).hour(location.longitude()),24.)*solSeconds/24.;
+        const auto tick=uint64_t(round(when/6.));
+        if(tick<=evening.ticks) return 14;
+        evening.integrate(tick-evening.ticks,true);
+        const auto point=evening.climate.local(location,evening.seconds());
+        if(!point.valid()) return 15;
+        const auto firstAir=layerAt(point,0),fourthAir=layerAt(point,3);
+        std::printf("Vertical profile %02d:%02d ground %.2f C, %.1f m %.2f C, %.1f m %.2f C\n",
+                    minutes/60,minutes%60,point.ground-273.15,firstAir.centre,
+                    firstAir.temperature-273.15,fourthAir.centre,fourthAir.temperature-273.15);
+        if(minutes==780 && firstAir.temperature<=fourthAir.temperature) return 16;
+        if(minutes==1197 && firstAir.temperature>=fourthAir.temperature) return 17;
+    }
     for(int shot=0;shot<9;++shot) {
         const bool glacier=shot==1,cycle=shot==2 || shot>=4;
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);

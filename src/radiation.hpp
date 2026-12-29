@@ -159,7 +159,7 @@ struct Radiation {
     Radiation(const Column& c,const Mixture& mix):absorptance(absorption(c,mix)) {
         for(auto& row:absorptance) for(auto& a:row) a=1.-exp(-a);
     }
-    void pass(const Stratum& l,int j,Spectrum& beam,double dt) {
+    void pass(const Stratum& l,int j,double dt) {
         const double t=l.temperature;
         const auto f=fractions(t);
         const auto& a=absorptance[j];
@@ -178,7 +178,7 @@ struct Radiation {
     }
     Spectrum beam{};
     void downward(const Column& c,double dt) {
-        for(int j=layerCount-1;j>=0;--j) pass(c.layers[j],j,beam,dt);
+        for(int j=layerCount-1;j>=0;--j) pass(c.layers[j],j,dt);
         for(double v:beam) down+=v;
     }
     void upward(const Column& c,double outgoing,double dt) {
@@ -188,7 +188,7 @@ struct Radiation {
             beam[b]=(1.-emissivity)*beam[b]+outgoing*f[b];
             tail-=f[b];
         }
-        for(int j=0;j<layerCount;++j) pass(c.layers[j],j,beam,dt);
+        for(int j=0;j<layerCount;++j) pass(c.layers[j],j,dt);
         space=tail*outgoing;
         for(double v:beam) space+=v;
     }
