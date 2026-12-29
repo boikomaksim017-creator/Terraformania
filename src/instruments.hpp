@@ -118,6 +118,11 @@ struct Card {
             } else if(q.part==Part::skin) {
                 metric(L"Иней",1000.*s.value(Field::water)*densityIce,L"г/м²");
                 metric(L"Свет на поверхности",s.value(Field::solar),L"Вт/м²");
+                if(more) {
+                    const auto rock=s.zone().average(s.chamber(),q.index);
+                    metric(L"В породе · 10 см",rock.middle-273.15,L"°C");
+                    metric(L"В породе · 20 см",rock.inner-273.15,L"°C");
+                }
                 source=L"Среднее по поверхности камеры";
             } else if(q.frozen()) {
                 if(f!=Field::water) metric(L"Лёд H₂O",s.ice.water,L"м");

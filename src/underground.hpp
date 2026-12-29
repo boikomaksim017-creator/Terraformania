@@ -1,5 +1,5 @@
 #pragma once
-#include "grid.hpp"
+#include "ice_regions.hpp"
 #include "geology.hpp"
 
 namespace mars::soil {
@@ -21,14 +21,10 @@ inline void initialise(Column& c,const Site& s) {
     auto field=[&](double phase) {
         return .5+.27*sin(9.*lon*cos(lat)+phase)*cos(14.*lat)+.23*sin(21.*lat+phase)*cos(6.*lon);
     };
-    auto province=[&](double east,double north,double w,double h) {
-        const double x=remainder(lon/deg-east,360.)/w,y=(lat/deg-north)/h;
-        return smooth(1.-x*x-y*y);
-    };
-    const double radar=std::max(province(105.,46.,22.,11.),province(190.,47.,31.,16.));
+    const auto radar=deposit(s.normal);
     const double cold=smooth((fabs(lat/deg)-39.+9.*(field(2.)-.5))/22.);
     const double cover=.025+.04*field(1.)+1.6*(1.-cold)*(1.-cold);
-    const double roof=1.+9.*field(3.),base=roof+80.+90.*field(7.);
+    const double roof=1.+9.*field(3.);
     const double dust=1.-smooth((s.inertia-60.)/325.);
     const double exposed=1.-c.fraction;
     g.stone=c.ground;
@@ -44,8 +40,7 @@ inline void initialise(Column& c,const Site& s) {
         const double fines=(.16+.68*dust)*exp(-depth/.21);
         const double part[]={(1.-hard)*fines,(1.-hard)*(1.-fines)*sand,(1.-hard)*(1.-fines)*(1.-sand),
                              hard*(1.-bedsFraction),hard*bedsFraction};
-        const double overlap=std::max(0.,std::min(base,bottom)-std::max(roof,top));
-        const double slab=exposed*radar*(.57+.26*v)*overlap;
+        const double slab=exposed*radar.equivalent(top,bottom,roof);
         b.lens=rhoIce*slab;
         for(int m=0;m<grains;++m) b.kg[m]=(width(j)-slab)*part[m]*mineral[m].density*mineral[m].packing;
         const double buried=saturate((bottom-cover)/width(j));

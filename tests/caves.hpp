@@ -37,7 +37,21 @@ inline void checkCaveExchange(World& w) {
     {
         auto coarse=w.climate;
         constexpr double dt=6.*(uint64_t(solSeconds/6.)/3);
+        assert(coarse.caves[0].zone[0].install(plan.room[0],400.,400.*3617.));
+        auto hourly=coarse;
         coarse.advance(dt*.5,dt,true);
+        for(double start=0.;start<dt;start+=3600.) {
+            const double step=std::min(dt-start,3600.);
+            hourly.advance(start+.5*step,step);
+        }
+        const auto& a=coarse.caves[0].zone[0];
+        const auto& b=hourly.caves[0].zone[0];
+        assert(a.test.remaining==0. && b.test.remaining==0. && a.test.spent==b.test.spent);
+        std::printf("Gallery pulse Y-hourly: body %.6g, wall %.6g / %.6g / %.6g K, frost %.6g kg\n",
+                    a.test.body.skin-b.test.body.skin,a.test.patch.t-b.test.patch.t,
+                    a.test.patch.middle-b.test.patch.middle,a.test.patch.inner-b.test.patch.inner,
+                    a.test.patch.ice-b.test.patch.ice);
+        assert(fabs(a.test.patch.inner-b.test.patch.inner)<.1);
         const Sun last(dt-.5*dt/ceil(dt/3600.));
         int night=0,day=0;
         for(int id=0;id<caveCount;++id) {
@@ -102,7 +116,7 @@ inline void checkCaveExchange(World& w) {
             for(int k=0;k<gasCount;++k) delta[k]+=b.air.gas[k]-a.air.gas[k];
             for(int f=0;f<faces;++f) {
                 const auto& part=plan.room[j].part[f];
-                stored+=capacity(b.skin[f],part)*b.skin[f].t-capacity(a.skin[f],part)*a.skin[f].t;
+                stored+=energy(b.skin[f],part)-energy(a.skin[f],part);
             }
         }
         const double ice=s.ice()-sample.ice();

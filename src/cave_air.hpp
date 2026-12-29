@@ -1,5 +1,5 @@
 #pragma once
-#include "cave_geometry.hpp"
+#include "wall.hpp"
 
 namespace mars::cave {
 // All masses in an underground control volume are kg, not kg/m².
@@ -10,14 +10,53 @@ struct Parcel {
     double heat() const { return Mixture(gas).capacity*t; }
     double pressure(double volume) const { return gasConstant*Mixture(gas).moles*t/volume; }
 };
-struct Skin {
-    double t=210.,ice=0.; // K, kg on this patch
-};
 struct Zone {
     thermal::Bank stones;
     Parcel air;
     std::array<Skin,faces> skin{};
-    double ice() const { return skin[0].ice+skin[1].ice+skin[2].ice; }
+    Experiment test;
+    bool install(const Chamber& g,double watts,double joules) {
+        auto& wall=skin[Wall];
+        const auto& p=g.part[Wall];
+        if(test.installed || !(p.area>Experiment::area && watts>=0. && joules>=0. &&
+           std::isfinite(watts+joules))) return false;
+        test.installed=1;
+        test.watts=watts;
+        test.remaining=joules;
+        test.body={wall.t,wall.t};
+        test.patch=wall;
+        test.patch.ice*=Experiment::area/p.area;
+        wall.ice-=test.patch.ice;
+        return true;
+    }
+    SurfacePart part(const Chamber& g,int face) const {
+        auto p=g.part[face==faces ? Wall : face];
+        if(test.installed && (face==Wall || face==faces)) {
+            const double a=face==Wall ? p.area-Experiment::area : Experiment::area;
+            p.sky*=a/p.area;
+            p.area=a;
+        }
+        return p;
+    }
+    Skin& surface(int f) { return f==faces ? test.patch : skin[f]; }
+    Skin average(const Chamber& g,int f) const {
+        auto mean=skin[f];
+        if(test.installed && f==Wall) {
+            const double weight=Experiment::area/g.part[f].area;
+            mean.ice+=test.patch.ice;
+            mean.t+=weight*(test.patch.t-mean.t);
+            mean.middle+=weight*(test.patch.middle-mean.middle);
+            mean.inner+=weight*(test.patch.inner-mean.inner);
+        }
+        return mean;
+    }
+    double rockHeat(const Chamber& g) const {
+        double total=0.;
+        for(int f=0;f<faces;++f) total+=energy(skin[f],part(g,f));
+        if(test.installed) total+=energy(test.patch,part(g,faces));
+        return total;
+    }
+    double ice() const { return skin[0].ice+skin[1].ice+skin[2].ice+test.patch.ice; }
     double space(const Chamber& g) const { return g.volume-ice()/densityIce; }
     double pressure(const Chamber& g) const { return air.pressure(space(g)); }
     double humidity(const Chamber& g) const {

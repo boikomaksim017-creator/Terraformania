@@ -33,13 +33,6 @@ struct LightBudget {
     }
 };
 
-// Energy in a 25 cm skin surrounding a chamber. The adjoining bed
-// determines the conductance, the skin holds its own sensible energy.
-constexpr double skinDepth=.25;
-constexpr double skinCapacity=540000.; // J/(m² K)
-inline double capacity(const Skin& s,const SurfacePart& p) {
-    return p.area*skinCapacity+s.ice*soil::waterCp;
-}
 inline double radiativeK(double a,double b) {
     return ir::emissivity*ir::sigma*(a+b)*(a*a+b*b);
 }
@@ -73,9 +66,9 @@ inline void seep(Zone& zone,const Chamber& g,Column& c,const SurfacePart& part,d
 // Saturation is evaluated at the new surface temperature. Both ice and
 // vapour are finite. The latent term is applied once at the interface.
 inline void frost(Zone& z,const Chamber& g,int face,double speed,double dt) {
-    auto& s=z.skin[face];
+    auto& s=z.surface(face);
     auto& gas=z.air;
-    const auto& p=g.part[face];
+    const auto p=z.part(g,face);
     const double volume=z.space(g),cap=capacity(s,p);
     const double k=speed*p.area*dt,exchange=k/(volume+k);
     auto temperature=[&](double q) {
@@ -115,7 +108,7 @@ struct CaveState {
     double meanWall(const cave::Plan& plan) const {
         double q=0.;
         for(int j=0;j<cave::rooms;++j) for(int f=0;f<cave::faces;++f)
-            q+=zone[j].skin[f].t*plan.room[j].part[f].area;
+            q+=zone[j].average(plan.room[j],f).t*plan.room[j].part[f].area;
         return q/plan.area;
     }
     bool valid(const cave::Plan& plan) const {
@@ -129,7 +122,8 @@ struct CaveState {
             const auto p=z.pressure(plan.room[j]);
             if(!(p>0. && std::isfinite(p))) return false;
             for(double m:z.air.gas) if(!(m>=0. && std::isfinite(m))) return false;
-            for(auto& s:z.skin) if(!(s.t>0. && s.t<2000. && s.ice>=0.)) return false;
+            for(auto& s:z.skin) if(!s.valid()) return false;
+            if(!z.test.valid(plan.room[j].part[cave::Wall])) return false;
         }
         return true;
     }
@@ -145,7 +139,7 @@ struct CaveState {
             for(int f=0;f<cave::faces;++f) {
                 auto& s=z.skin[f];
                 const auto& p=r.part[f];
-                s.t=oldT>0. ? oldT : soil::Contact(p.depth).temperature(c.subsurface);
+                s.uniform(oldT>0. ? oldT : soil::Contact(p.depth).temperature(c.subsurface));
                 s.ice=oldIce*p.area/plan.area;
             }
             z.stones.seed(z.skin[cave::Floor].t);
@@ -192,6 +186,28 @@ struct CaveState {
     // Returns long-wave power leaving through the aperture, in W.
     double exchange(const cave::Plan& plan,Column& c,cave::Outside& env,const cave::LightBudget& beam,
                     double infrared,double dt,const soil::Medium& medium,cave::Ports ports={}) {
+        if(!zone[0].test.installed && !zone[1].test.installed && !zone[2].test.installed)
+            return substep(plan,c,env,beam,infrared,dt,medium,ports);
+        double energy=0.;
+        cave::Flow inlet{},links[2]{},cracks[2]{};
+        for(double left=dt;left>0.;) {
+            double step=left;
+            for(const auto& z:zone) step=z.test.interval(step);
+            energy+=step*substep(plan,c,env,beam,infrared,step,medium,ports);
+            auto add=[&](cave::Flow& total,cave::Flow flow) {
+                total.net+=flow.net*step/dt; total.both+=flow.both*step/dt;
+            };
+            add(inlet,entry);
+            for(int i=0;i<2;++i) { add(links[i],duct[i]); add(cracks[i],leak[i]); }
+            left-=step;
+        }
+        entry=inlet;
+        for(int i=0;i<2;++i) { duct[i]=links[i]; leak[i]=cracks[i]; }
+        return energy/dt;
+    }
+private:
+    double substep(const cave::Plan& plan,Column& c,cave::Outside& env,const cave::LightBudget& beam,
+                   double infrared,double dt,const soil::Medium& medium,cave::Ports ports) {
         using namespace cave;
         light=beam.watts;
         for(auto& q:light) q*=ports.shaft;
@@ -212,44 +228,41 @@ struct CaveState {
             z.stones.advance(talus*base.area,thermal::debris,{floor.t,capacity(floor,base)},
                 {gas.t,airCap},medium.conductivity[soil::layer(base.depth)],h,
                 light[j*faces+Floor]/base.area,0.,dt,0.);
-            double coupling=0.,power=0.,kc[faces],cap[faces];
-            for(int f=0;f<faces;++f) {
-                auto& s=z.skin[f]; const auto& p=r.part[f];
+            const int count=faces+int(z.test.installed);
+            if(z.test.installed) {
+                z.test.advance({gas.t,airCap},{floor.t,capacity(floor,base)},h,
+                    medium.conductivity[soil::layer(r.part[Wall].depth)],dt);
+            }
+            double coupling=0.,power=0.,kc[faces+1],cap[faces+1];
+            SurfacePart parts[faces+1];
+            for(int f=0;f<count;++f) {
+                auto& s=z.surface(f);
+                parts[f]=z.part(r,f);
+                const auto& p=parts[f];
+                const int face=f==faces ? Wall : f;
                 cap[f]=capacity(s,p);
-                const soil::Contact contact(p.depth);
-                const double k=medium.conductivity[soil::layer(p.depth)]*p.area/skinDepth;
-                const double rock=contact.temperature(c.subsurface);
-                const double kr=k/(1.+dt*k*contact.inverseCapacity(medium.heat)/env.area);
                 const double sky=p.sky*ports.shaft;
-                const double input=light[j*faces+f]*(f==Floor?1.-talus:1.)+sky*infrared;
-                double t=s.t;
-                for(int it=0;it<8;++it) {
-                    const double cost=(t-s.t)*cap[f]/dt+kr*(t-rock)+sky*ir::emissivity*ir::flux(t)-input;
-                    const double change=cost/(cap[f]/dt+kr+4.*sky*ir::emissivity*ir::sigma*t*t*t);
-                    t-=change;
-                    if(fabs(change)<1.e-9) break;
-                }
-                emitted+=sky*ir::emissivity*ir::flux(t);
-                contact.add(c.subsurface,dt*kr*(t-rock)/env.area,medium.heat);
-                s.t=t;
+                const double sunlight=light[j*faces+face]*(p.area/r.part[face].area);
+                const double input=sunlight*(f==Floor?1.-talus:1.)+sky*infrared;
+                emitted+=conduct(s,p,c,medium,env.area,input,sky,dt);
                 kc[f]=soil::Reservoir{s.t,cap[f]}.reduced(h*p.area,dt);
                 coupling+=kc[f];
-                power+=kc[f]*(t-gas.t);
+                power+=kc[f]*(s.t-gas.t);
             }
             gas.t+=dt*power/(airCap+dt*coupling);
-            for(int f=0;f<faces;++f) {
-                auto& s=z.skin[f];
+            for(int f=0;f<count;++f) {
+                auto& s=z.surface(f);
                 s.t+=dt*kc[f]*(gas.t-s.t)/cap[f];
             }
             // Reciprocal diffuse view factors A_i A_j / A_total.
-            for(int f=0;f<faces;++f) for(int m=0;m<f;++m) {
-                auto& a=z.skin[f]; auto& b=z.skin[m];
-                const auto& x=r.part[f]; const auto& y=r.part[m];
+            for(int f=0;f<count;++f) for(int m=0;m<f;++m) {
+                auto& a=z.surface(f); auto& b=z.surface(m);
+                const auto& x=parts[f]; const auto& y=parts[m];
                 const double k=(x.area-x.sky)*(y.area-y.sky)/r.area*radiativeK(a.t,b.t);
                 soil::Reservoir{a.t,cap[f]}.exchange({b.t,cap[m]},k,dt);
             }
-            for(int f=0;f<faces;++f) {
-                seep(z,r,c,r.part[f],env.area,dt);
+            for(int f=0;f<count;++f) {
+                seep(z,r,c,parts[f],env.area,dt);
                 frost(z,r,f,.012*sqrt(610./pressure),dt);
             }
         }

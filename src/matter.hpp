@@ -35,9 +35,10 @@ struct Body {
     // Inputs in W per projected m². Return emitted W summed over the bodies.
     double advance(State& s,double count,soil::Reservoir bed,soil::Reservoir air,
                    double groundK,double convection,double solar,double longwave,
-                   double dt,double sky=1.) const {
+                   double dt,double sky=1.,double coreJoules=0.) const {
         const double a=count*shape.footprint,cap=count*heatCapacity();
         const double outer=.25*cap,inner=.75*cap;
+        s.core+=coreJoules/inner; // work deposited inside each body, J per body
         const double deep=soil::Reservoir{s.core,inner}.reduced(a/resistance(),dt);
         const double rock=bed.reduced(groundK*count*shape.contact,dt);
         const double gas=air.reduced(convection*count*shape.exposed,dt);

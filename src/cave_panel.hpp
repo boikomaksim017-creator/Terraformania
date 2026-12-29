@@ -27,9 +27,13 @@ inline void dashboard(const Climate& climate,int id,int active,double time,Rect 
     text(110,88,1,ink,false,L"%.1f Па   %+.1f °C",state.outside,state.outsideT-273.15);
     text(736,88,1,grey,true,L"Ветер ≈ %.2g м/с    Вход Ø %.1f м",state.wind,2.*geom.mouth);
     double lo=z.air.t,hi=lo;
-    for(const auto& room:state.zone) {
+    for(int j=0;j<rooms;++j) {
+        const auto& room=state.zone[j];
         lo=std::min(lo,room.air.t); hi=std::max(hi,room.air.t);
-        for(const auto& part:room.skin) { lo=std::min(lo,part.t); hi=std::max(hi,part.t); }
+        for(int f=0;f<faces;++f) {
+            const double t=room.average(plan.room[j],f).t;
+            lo=std::min(lo,t); hi=std::max(hi,t);
+        }
     }
     const double tick=std::max(.5,ceil(hi-lo)/2.);
     const double left=floor((lo-273.15)/tick)*tick;
@@ -50,7 +54,7 @@ inline void dashboard(const Climate& climate,int id,int active,double time,Rect 
         if(upper>121) rect(24+x,upper-4,1,5,temp(r.skin[Ceiling].t));
         rect(24+x,upper,1,lower-upper,temp(r.air.t));
         rect(24+x,lower,1,5,temp(r.skin[Floor].t));
-        if(fabs(a)>.987) rect(24+x,upper,1,lower-upper,temp(r.skin[Wall].t));
+        if(fabs(a)>.987) rect(24+x,upper,1,lower-upper,temp(r.average(plan.room[geom.room(a)],Wall).t));
     }
     // Arrows give the sign of the net transfer. A paired exchange can
     // persist with zero net transfer, reported separately below.
@@ -94,20 +98,24 @@ inline void dashboard(const Climate& climate,int id,int active,double time,Rect 
     text(736,441,1,cold,true,L"%.6g м³   ·   %.4g кг/м³   ·   %.5g кг газа",z.space(g),mixture.mass/z.space(g),mixture.mass);
     rect(24,473,712,1,line);
     constexpr const wchar_t* faceName[]={L"Дно",L"Стены",L"Свод"};
-    text(24,483,3,grey,false,L"Поверхность");
-    text(269,483,3,grey,true,L"Температура");
-    text(412,483,3,grey,true,L"Площадь, м²");
-    text(559,483,3,grey,true,L"Иней, г/м²");
-    text(736,483,3,grey,true,L"Солнце, Вт/м²");
+    text(24,483,3,grey,false,L"Порода");
+    text(201,483,3,grey,true,L"У газа, °C");
+    text(300,483,3,cold,true,L"10 см, °C");
+    text(399,483,3,cold,true,L"20 см, °C");
+    text(506,483,3,grey,true,L"Площадь, м²");
+    text(612,483,3,grey,true,L"Иней, г/м²");
+    text(736,483,3,grey,true,L"Свет, Вт/м²");
     for(int f=0;f<faces;++f) {
-        const auto& skin=z.skin[f];
+        const auto skin=z.average(g,f);
         const double area=g.part[f].area;
         const int y=507+25*f;
         rect(24,y+4,10,10,temp(skin.t));
         text(45,y,0,ink,false,L"%ls",faceName[f]);
-        text(269,y,1,ink,true,L"%+.2f °C",skin.t-273.15);
-        text(412,y,1,ink,true,L"%.6g",area);
-        text(559,y,1,ink,true,L"%.4g",1000.*skin.ice/area);
+        text(201,y,1,ink,true,L"%+.2f",skin.t-273.15);
+        text(300,y,1,cold,true,L"%+.2f",skin.middle-273.15);
+        text(399,y,1,cold,true,L"%+.2f",skin.inner-273.15);
+        text(506,y,1,ink,true,L"%.6g",area);
+        text(612,y,1,ink,true,L"%.4g",1000.*skin.ice/area);
         text(736,y,1,warm,true,L"%.4g",state.light[active*faces+f]/area);
     }
     rect(24,588,712,1,line);
@@ -130,6 +138,6 @@ inline void dashboard(const Climate& climate,int id,int active,double time,Rect 
         text(736,748,1,ink,true,L"Трещины  %+.3g кг/с",state.leak[active/2].net);
     }
     text(24,778,3,grey,false,L"Плюс означает приток. Давление снаружи учитывает высоту MOLA. Воздух у входа — оценка ячейки.");
-    text(24,802,3,grey,false,L"Потоки усреднены за последний шаг. Цвет полости показывает газ, контуры — породу.");
+    text(24,802,3,grey,false,L"Глубина 10 и 20 см отсчитана от границы с газом вглубь породы. Потоки даны за последний шаг.");
 }
 } // namespace mars::cave
