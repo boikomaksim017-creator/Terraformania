@@ -86,10 +86,25 @@ int main() {
     }
     checkLayer(w.climate.cells[cellCount/2]);
     double lowest=initial.meanPressure(),highest=lowest,maxRH=0;
+    World continuous;
     for(int season=0;season<4;++season) {
         w.nextSeason();
         const auto balance=w.climate.budget();
         compare(balance,initial);
+        // Replay at the fastest continuous speed (one hour per update) up
+        // to the very same tick. A warm bias can erase the winter cap even
+        // if conservation alone still passes.
+        continuous.integrate(w.ticks-continuous.ticks);
+        const auto hourly=continuous.climate.budget();
+        compare(hourly,initial);
+        assert(fabs(balance.meanPressure()-hourly.meanPressure())<12.);
+        if(season==0 || season==2) {
+            const int cold=season==0?1:0;
+            assert(hourly.cap[cold]>hourly.cap[1-cold]);
+            assert(drift(balance.cap[cold],hourly.cap[cold])<.12);
+        }
+        std::printf("Hourly pressure %.2f Pa, dry caps N %.4g / S %.4g kg\n",
+                    hourly.meanPressure(),hourly.cap[0],hourly.cap[1]);
         lowest=fmin(lowest,balance.meanPressure());
         highest=fmax(highest,balance.meanPressure());
         for(const auto& c:w.climate.cells) {

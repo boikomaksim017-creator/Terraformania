@@ -119,7 +119,8 @@ struct Climate {
         Mixture mix(c.gas);
         const double ir=1.-exp(-mix.depth);
         const double absorption=.07+.07*ir;
-        const double coupling=.22*sqrt(mix.pressure()/610.);
+        // Effective sensible heat conductance of the thin surface air, W/(m² K).
+        const double coupling=.14*sqrt(mix.pressure()/610.);
         const double groundHeat=88000.+48000.*c.iceCover()+22000.*c.dryCover();
         const double airHeat=mix.capacity;
         double g=c.ground,t=c.air;
@@ -179,7 +180,10 @@ struct Climate {
         const Sun sun(mid);
         Inventory total{};
         double energy=0,capacity=0;
-        const double dryRate=dt/(dt+solSeconds*.65),wetRate=dt/(dt+solSeconds*3.);
+        // Preserve the relaxation timescale across calendar and hourly steps.
+        // Mixing the entire column in under a sol overheats the winter pole.
+        const double dryRate=-expm1(-dt/(solSeconds*2.5));
+        const double wetRate=-expm1(-dt/(solSeconds*3.));
         auto exported=[&](const Inventory& gas) {
             return dryRate*Mixture(gas).capacity+(wetRate-dryRate)*gas[Vapour]*gases[Vapour].cp;
         };

@@ -25,7 +25,9 @@ struct World {
         constexpr uint64_t fullDay=uint64_t(solSeconds/6.);
         while(steps) {
             const bool average=seasonal && steps>3*fullDay;
-            const uint64_t n=average ? fullDay : (steps<600 ? steps : 600);
+            // Resolve latent and sensible heat exchange several times per sol
+            // even when using the daily mean flux in a long calendar jump.
+            const uint64_t n=average ? fullDay/3 : (steps<600 ? steps : 600);
             climate.advance(seconds()+double(n)*3.,double(n)*6.,average);
             ticks+=n;
             steps-=n;
