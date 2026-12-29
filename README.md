@@ -4,9 +4,9 @@
 
 Симулятор Марса с рельефом MOLA, сменой сезонов и обменом вещества между атмосферой, грунтом и полярными шапками. Щелчок по глобусу открывает разрез через выбранное место и оба полюса.
 
-**[Скачать Mars v0.9.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.9.0.zip)**
+**[Скачать Mars v0.10.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.10.0.zip)**
 
-[Контрольная сумма SHA-256](dist/Mars-Win64-v0.9.0.zip.sha256) · [Сборка, тесты и проверка Microsoft Defender](https://github.com/boikomaksim017-creator/Terraformania/actions/runs/52525719142)
+[Контрольная сумма SHA-256](dist/Mars-Win64-v0.10.0.zip.sha256) · [Сборка, тесты и проверка Microsoft Defender](https://github.com/boikomaksim017-creator/Terraformania/actions/runs/52531765561)
 
 Распакуйте ZIP и откройте `Mars.exe`. Игра работает без установки и подключения к интернету.
 
@@ -22,6 +22,12 @@
 Проверьте две точки на Олимпе в пределах одной климатической ячейки. На 17,375° с. ш., 227,125° в. д. высота MOLA составляет 21 123 м. На 15,125° с. ш., 227,875° в. д. — 8 169 м. Температуры и давление рассчитываются для каждой точки отдельно. На **F4** и **F6** показаны региональные значения. Цветовые шкалы охватывают −140…+20 °C и 0…1 200 Па.
 
 [Источники HITRAN и MGS TES, формулы, контрольные опыты и ограничения модели](data/THERMAL.md)
+
+| Вершина Олимпа | Склон в той же ячейке |
+| --- | --- |
+| ![Модель на высоте 21 123 метра](docs/olympus.png) | ![Модель на высоте 8 169 метров](docs/slope.png) |
+
+[Температура воздуха](docs/temperature.png) · [Давление](docs/pressure.png) · [Локальный расчёт у экватора](docs/cycle.png)
 
 ## Спутники и космическая среда · v0.9.0
 
