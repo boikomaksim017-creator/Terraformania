@@ -129,6 +129,19 @@ struct Transport {
     }
 };
 
+// Implicit adsorption isotherm. The equilibrium inventory of soil is
+// 0.38 kg/m² times the FINAL relative saturation at the ground. Solving
+// for both reservoirs together avoids exhausting the shallow air volume.
+inline double adsorb(double bound,double vapour,double saturated,double cover,double dt) {
+    constexpr double capacity=.38;
+    const double contact=dt*(1.-cover);
+    if(!contact) return 0.;
+    const double rate=contact/(8.*solSeconds+contact);
+    const double plateau=rate*(capacity-bound);
+    const double linear=rate*(capacity*vapour-bound*saturated)/(saturated+rate*capacity);
+    return fmin(plateau,linear);
+}
+
 // Water vapour in saturation equilibrium with suspended ice. Use the
 // latent heat solution, never a floor on the displayed temperature.
 inline double condense(Stratum& l,double pressure) {

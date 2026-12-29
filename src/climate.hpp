@@ -92,8 +92,8 @@ struct Climate {
     const Column& at(Vec p) const { return cells[cellIndex(p.longitude(),p.latitude())]; }
     // Diagnostic column. Start from the regional substrate and project the
     // layer inventories hydrostatically to the actual MOLA elevation.
-    // Re-solve one local sol against the current regional free atmosphere;
-    // a camera or a panel can never create extra mass in the global grid.
+    // Re-solve one local sol from the current regional layer inventories.
+    // The panel cannot create extra mass in the global grid.
     Column local(Vec point,double seconds) const {
         const double lon=point.longitude(),lat=point.latitude();
         const int index=cellIndex(lon,lat);
@@ -221,9 +221,7 @@ struct Climate {
         c.loss=fmin(c.bulk,c.loss+eroded);
         c.ice=fmax(0.,c.ice+change);
         const double available=base.gas[Vapour]-change;
-        const double soilGoal=.38*saturate(available/fmax(1.e-12,target));
-        const double bind=clamp((soilGoal-c.bound)*(dt/(dt+8.*solSeconds))*(1.-c.dryCover()),
-                                -c.bound,available);
+        const double bind=vertical::adsorb(c.bound,available,target,c.dryCover(),dt);
         c.bound+=bind;
         next+=(change+bind)*latentH2O/effective;
         c.substrate+=dt*k*(next-c.substrate)/deep;

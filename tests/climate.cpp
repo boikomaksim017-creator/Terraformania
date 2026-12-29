@@ -222,6 +222,16 @@ static void checkTransport() {
     assert(condensed>0. && wet.temperature>175.);
     assert(fabs(wet.gas[Vapour]+wet.cloud-vapour-ice)<1.e-12);
     assert(fabs((wet.temperature-175.)*capacity-condensed*latentH2O)<1.e-9);
+    // Test an unsaturated, very shallow volume and the ice-covered case.
+    for(double dt:{6.,360.,3600.,solSeconds/3.}) {
+        const double bound=.01,vapour=.00002,saturated=.0001;
+        const double bind=vertical::adsorb(bound,vapour,saturated,0.,dt);
+        assert(bind>0. && bind<vapour);
+        const double finalGoal=.38*(vapour-bind)/saturated;
+        assert(fabs(bind-dt*(finalGoal-bound-bind)/(8.*solSeconds))<1.e-14);
+        assert(vertical::adsorb(bound,vapour,saturated,1.,dt)==0.);
+        assert(vertical::adsorb(bound,0.,saturated,0.,dt)<0.);
+    }
     std::puts("Independent slabs: enthalpy, species, convection, stable inversion, adiabatic displacement, ice, IR passed.");
 }
 

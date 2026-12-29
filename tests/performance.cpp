@@ -82,6 +82,13 @@ int main() {
         world.advance();
         return unsigned(world.climate.cells[i].ground*1000.);
     });
+    // At the fastest continuous speed every air volume advances in
+    // every frame of this test, including horizontal redistribution.
+    world.speed=3;
+    ok &= measure(report,"Atmosphere (57,600 layers, 1 h)",100.,[&](int i){
+        world.advance();
+        return unsigned(world.climate.cells[i].layers[3].temperature*1000.);
+    });
     std::printf("Cache: %llu hits / %llu misses. Sample %u\n",
                 (unsigned long long)cache.hits,(unsigned long long)cache.misses,sample);
     report<<"\nCPU reference renderer, active grid, moving camera. No presentation or GPU timing.\n";
