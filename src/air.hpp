@@ -1,6 +1,6 @@
 #pragma once
 #include "astro.hpp"
-#include "soil.hpp"
+#include "matter.hpp"
 #include <array>
 #include <cstddef>
 
@@ -87,7 +87,8 @@ struct Stratum {
     Inventory gas{};             // kg/m² for this finite volume
     double temperature=205.;     // K, enthalpy per m² = sum(cp*m)*T
     double cloud=0.;            // kg/m² suspended H2O ice
-    double heat() const { return Mixture(gas).capacity*temperature; }
+    double capacity() const { return Mixture(gas).capacity+cloud*soil::waterCp; }
+    double heat() const { return capacity()*temperature; }
 };
 using Profile=std::array<Stratum,layerCount>;
 
@@ -108,6 +109,11 @@ struct Column {
     }
     soil::Profile subsurface;
     soil::Strata strata;
+    thermal::Bank stones;
+    thermal::Weights composition={.4,.2,.2,.2};
+    thermal::Frost frost;
+    thermal::Ledger meter;
+    double boundT=210.;
     double& node(int i) { return i ? subsurface.at(i) : ground; }
     double node(int i) const { return i ? subsurface.at(i) : ground; }
     double meanBed(int j) const {
@@ -118,16 +124,20 @@ struct Column {
     double nearAir=205.; // K, lower boundary layer
     double bulk=0.,fraction=0.,loss=0.,core=170.;
     soil::Medium medium(double inertia) const {
-        return soil::Medium(inertia,dry/densityCO2,ice/densityIce,fraction,
-                            fraction>0. ? sheetMass()/(densityIce*fraction) : 0.,&strata);
+        return soil::Medium(inertia,0.,0.,0.,0.,&strata);
     }
     double sheetMass() const { return bulk-loss; }
     double iceCover() const { return 1.-(1.-(sheetMass()>0 ? fraction : 0.))*exp(-ice/.032); }
     double dryCover() const { return 1.-exp(-dry/4.); }
-    double albedo() const {
+    double waterDepth() const { return (ice+sheetMass())/densityIce; }
+    double coverDepth() const { return dry/densityCO2+waterDepth(); }
+    thermal::Outgoing footprint() const { return {composition,strata.exposure,coverDepth()}; }
+    double albedo(thermal::Outgoing rocks) const {
         const double soil=.22+.29*iceCover();
-        return clamp(soil+(.63-soil)*dryCover()-.12*(1.-exp(-dust/.05)),.12,.8);
+        const double plain=clamp(soil+(.63-soil)*dryCover()-.12*(1.-exp(-dust/.05)),.12,.8);
+        return (1.-rocks.area)*plain+(rocks.area-rocks.absorptance);
     }
+    double albedo() const { return albedo(footprint()); }
     void collectAir() {
         gas={};
         haze=air=0.;
@@ -136,7 +146,7 @@ struct Column {
             haze+=l.cloud;
             air+=l.heat();
         }
-        air/=Mixture(gas).capacity;
+        air/=Mixture(gas).capacity+haze*soil::waterCp;
         nearAir=layers.front().temperature;
     }
     // Only during initialisation and migration. v0.8.1–0.10 used
@@ -176,7 +186,7 @@ struct Column {
         }
         for(int k=0;k<gasCount;++k)
             if(fabs(sum[k]-gas[k])>1.e-10*(1.+gas[k])) return false;
-        return fabs(energy/Mixture(sum).capacity-air)<1.e-8 &&
+        return fabs(energy/(Mixture(sum).capacity+cloud*soil::waterCp)-air)<1.e-8 &&
             nearAir==layers[0].temperature && fabs(cloud-haze)<1.e-10;
     }
     // A future reaction supplies stoichiometric changes in mol/m². All

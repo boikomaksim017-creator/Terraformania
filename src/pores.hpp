@@ -79,7 +79,7 @@ inline void diffuse(Column& c,double pressure,double dt) {
         const double moved=link[i]*(x[i]-x[i+1]);
         heat[moved>0. ? i+1 : i]+=moved*waterCp*(temp[i]-temp[i+1]);
     }
-    low.temperature+=heat[0]/(cap[0]+waterCp*(water[0]-total[0]));
+    low.temperature+=heat[0]/(cap[0]+waterCp*(low.cloud+water[0]-total[0]));
     low.gas[Vapour]=water[0];
     for(int i=1;i<size;++i) {
         const int j=i-1;

@@ -30,7 +30,7 @@ inline Text title(Location p) {
                 p.room==1?L"зал":p.room==0?L"галерея 1":L"галерея 2",p.part==Part::gas?L"Газ":faces[p.index]);
         case Part::surface: return p.crater?L"Кратер":L"Поверхность";
         case Part::rock: return rocks[p.index];
-        case Part::soil: return p.depth>soil::z[soil::n]?L"Недра вне профиля":format(L"Грунт   /   пласт %d",soil::layer(p.depth)+1);
+        case Part::soil: return p.depth-p.overburden>soil::z[soil::n]?L"Недра вне профиля":format(L"Грунт   /   пласт %d",soil::layer(p.depth-p.overburden)+1);
         case Part::water: return L"Водяной лёд";
         case Part::dry: return L"Сухой лёд";
         default: return L"";
@@ -91,9 +91,19 @@ struct Card {
         } else if(q.part==Part::rock) {
             metric(L"Ширина",100.*q.width,L"см");
             metric(L"Высота профиля",100.*q.height,L"см");
-            if(f!=Field::temp) metric(L"Камни в ячейке",s.temperature()-273.15,L"°C");
-            source=q.room<0?L"Температура группы камней 3° × 3°":L"Температура обломка неизвестна";
-            if(more) row(L"Масса камня",L"нет данных");
+            const auto body=thermal::fragment(q.index,q.width,q.height);
+            const auto state=s.block();
+            if(f!=Field::temp) metric(L"Оболочка",state.skin-273.15,L"°C",orange);
+            metric(L"Сердцевина",state.core-273.15,L"°C");
+            metric(L"Масса ≈",body.mass(),L"кг");
+            source=q.buriedRock?L"В толще · температура пласта":
+                   q.caveId>=0?L"Оценка по группе на дне пещеры":L"Оценка по размеру и породе · 3° × 3°";
+            if(more) {
+                metric(L"Объём ≈",body.shape.volume,L"м³");
+                metric(L"Контакт ≈",body.shape.contact,L"м²");
+                metric(L"Теплоёмкость",body.heatCapacity(),L"Дж/К");
+                metric(L"Энергия ≈",body.energy(state),L"Дж");
+            }
         } else {
             metric(q.part==Part::air?L"Над поверхностью":L"Глубина",fabs(q.depth),L"м");
             if(f!=Field::temp) metric(L"Температура",s.temperature()-273.15,L"°C",orange);
@@ -112,7 +122,12 @@ struct Card {
             } else if(q.frozen()) {
                 if(f!=Field::water) metric(L"Лёд H₂O",s.ice.water,L"м");
                 if(f!=Field::dry) metric(L"Лёд CO₂",s.ice.dry,L"м");
-            } else if(q.depth<=soil::z[soil::n]) {
+                if(more) {
+                    metric(L"Теплопроводность",s.value(Field::conductivity),L"Вт/(м·К)");
+                    metric(L"Поток вниз",s.value(Field::flow),L"Вт/м²");
+                    metric(L"Теплоёмкость",q.part==Part::dry?gases[CO2].cp:soil::waterCp,L"Дж/(кг·К)");
+                }
+            } else if(s.rockDepth()<=soil::z[soil::n]) {
                 const auto& bed=s.material();
                 metric(L"Лёд в пласте",bed.ice(),L"кг/м²");
                 const int main=int(std::max_element(bed.kg.begin(),bed.kg.end())-bed.kg.begin());
@@ -252,11 +267,11 @@ struct Instruments {
             for(int y=std::max(14,int(ceil(s.top))+14);y<mesh.h-14 && y<section.view.cy-14;y=next) {
                 next=y+54;
                 const double d=s.depth(y+.5);
-                if(d>soil::z[soil::n]) break;
+                if(d>soil::z[soil::n]+s.ice.dry+s.ice.water) break;
                 const auto p=s.locate(d,pr);
                 if(p.part!=Part::soil && !p.frozen()) continue;
                 if(s.cut.id>=0 && d+14./s.ppm>=s.cut.roof-s.lip && d-14./s.ppm<=s.cut.floor+s.lip) continue;
-                const auto q=pr.heat(d);
+                const auto q=Sample(env,pr,p,s.ice).value(Field::flow);
                 if(!std::isfinite(q) || q==0.) continue;
                 const int dir=q>0.?1:-1;
                 hud.box(x-2,y-9,5,19,paper,152);
@@ -327,6 +342,11 @@ struct Instruments {
             if(!q.valid()) return;
             const auto& pr=section.profile(state,q.p);
             if(q.part==Part::air) q.index=pr.layer(-q.depth);
+            if(pinned && (q.frozen() || q.part==Part::soil)) {
+                const auto dep=fields.section(q.p);
+                q.overburden=dep.dry+dep.water;
+                q.part=q.depth<dep.dry ? Part::dry : q.depth<q.overburden ? Part::water : Part::soil;
+            }
             const Sample s(env,pr,q,fields.section(q.p));
             Card card;
             card.describe(s,ui.expanded,pinned);

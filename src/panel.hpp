@@ -1,6 +1,7 @@
 #pragma once
 #include "maps.hpp"
 #include "cave_panel.hpp"
+#include "planet_panel.hpp"
 #include <cwchar>
 #include <cstdarg>
 
@@ -14,7 +15,7 @@ inline void depthLabel(wchar_t (&value)[32],int i) {
     else swprintf_s(value,L"%.3g м",d);
 }
 inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,double time=0.,
-                      int depth=-1,int caveId=-1,int bed=-1,int room=-1) {
+                      int depth=-1,int caveId=-1,int bed=-1,int room=-1,const stats::Page* page=nullptr) {
     constexpr COLORREF bg=RGB(19,24,28),line=RGB(53,61,64),ink=RGB(234,233,226),
                         grey=RGB(167,181,186),warm=RGB(237,173,124),cold=RGB(130,204,204);
     auto rect=[&](int x,int y,int w,int h,COLORREF colour) {
@@ -42,6 +43,12 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         SelectObject(dc,fonts[style]);
         TextOutW(dc,x,y,value,int(wcslen(value)));
     };
+    if(page) {
+        stats::dashboard(climate,*page,time,rect,text);
+        SelectObject(dc,oldFont);
+        for(auto font:fonts) DeleteObject(font);
+        return;
+    }
     if(room>=0 && caveId>=0) {
         cave::dashboard(climate,caveId,room,time,rect,text);
         SelectObject(dc,oldFont);
@@ -153,7 +160,14 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         text(24,50,0,cold,false,L"От поверхности до 500 м");
         text(736,50,3,grey,true,L"PgUp / PgDn   глубина      ·      I   атмосфера      ·      U   закрыть");
         rect(24,80,712,1,line);
-        auto temp=[&](int i) { return (i ? c.subsurface.at(i) : c.ground)-273.15; };
+        auto temp=[&](int i) {
+            if(!i) return c.ground-273.15;
+            const double d=soil::z[i],h=c.coverDepth();
+            if(d<h) return thermal::iceAt(c,d,c.dry/densityCO2,c.waterDepth())-273.15;
+            const int j=int(std::lower_bound(soil::z+1,soil::z+soil::n,d-h)-soil::z);
+            const double t=j==1?thermal::baseT(c):c.node(j-1);
+            return t+(c.node(j)-t)*(d-h-soil::z[j-1])/(soil::z[j]-soil::z[j-1])-273.15;
+        };
         wchar_t label[32]{};
         depthLabel(label,depth);
         text(24,95,0,grey,false,L"Поверхность");
@@ -220,7 +234,10 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         const double inertia=atlas.thermalInertia(p.longitude(),p.latitude());
         const auto medium=c.medium(inertia>0. ? inertia : grid()[cellIndex(p.longitude(),p.latitude())].inertia);
         const int edge=depth ? depth : 1;
-        const double flow=medium.k[edge]*(temp(edge-1)-temp(edge));
+        const double mid=.5*(soil::z[edge-1]+soil::z[edge]);
+        const int node=int(std::lower_bound(soil::z+1,soil::z+soil::n,mid-c.coverDepth())-soil::z);
+        const double flow=mid<c.coverDepth()?thermal::iceAt(c,mid,c.dry/densityCO2,c.waterDepth(),true):
+            medium.k[node]*((node==1?thermal::baseT(c):c.node(node-1))-c.node(node));
         text(24,667,0,grey,false,L"Поток тепла в интервале");
         depthLabel(label,edge-1);
         text(231,667,1,ink,false,L"%ls",label);
@@ -289,7 +306,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
     readout(L"Альбедо",L"%.1f %%",100*c.albedo());
     readout(L"Высота MOLA",L"%.0f м",elevation);
     rect(24,419,712,1,line);
-    text(24,435,0,ink,false,L"Вся планета");
+    text(24,435,0,ink,false,L"Вся планета  ·  0");
     text(736,436,1,grey,true,L"%.1f Па    %.4g кг воздуха    %.4g кг пара",b.meanPressure(),total.mass,b.gas[Vapour]);
     text(24,471,0,grey,false,L"Шапки · от 45°");
     text(350,471,0,grey,true,L"Площадь, км²");

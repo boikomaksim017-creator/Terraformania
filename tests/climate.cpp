@@ -1,6 +1,7 @@
 #include "../src/save.hpp"
 #include "../src/maps.hpp"
 #include "geology.hpp"
+#include "thermal.hpp"
 #include <cassert>
 #include <algorithm>
 #include <cstdio>
@@ -278,7 +279,7 @@ static void checkTransport() {
     Stratum wet=p[0];
     wet.temperature=175.;
     wet.gas[Vapour]=.0001;
-    const double initialVapour=wet.gas[Vapour],ice=wet.cloud,capacity=Mixture(wet.gas).capacity;
+    const double initialVapour=wet.gas[Vapour],ice=wet.cloud,capacity=wet.capacity();
     const double condensed=vertical::condense(wet,610.);
     assert(condensed>0. && wet.temperature>175.);
     assert(fabs(wet.gas[Vapour]+wet.cloud-initialVapour-ice)<1.e-12);
@@ -451,6 +452,18 @@ int main() {
         continuous.integrate(w.ticks-continuous.ticks);
         const auto hourly=continuous.climate.budget();
         compare(hourly,initial);
+        checkAccounts(w);
+        checkAccounts(continuous);
+        double maxStone=0.,maxSheet=0.;
+        for(int i=0;i<cellCount;++i) {
+            const auto& cold=w.climate.cells[i]; const auto& warm=continuous.climate.cells[i];
+            assert(cold.stones.valid() && warm.stones.valid() && cold.frost.valid() && warm.frost.valid());
+            for(int j=0;j<thermal::types*thermal::sizes;++j)
+                maxStone=fmax(maxStone,fabs(cold.stones.items[j].skin-warm.stones.items[j].skin));
+            if(cold.sheetMass()>0. && warm.sheetMass()>0.)
+                maxSheet=fmax(maxSheet,fabs(cold.frost.water.t.back()-warm.frost.water.t.back()));
+        }
+        std::printf("Thermal max Y-hourly differences: stones %.5g K, sheet base %.5g K\n",maxStone,maxSheet);
         double extreme=0.,maxPressure=0.,maxIce=0.;
         for(int id=0;id<caveCount;++id) {
             const auto& a=w.climate.caves[id]; const auto& other=continuous.climate.caves[id];

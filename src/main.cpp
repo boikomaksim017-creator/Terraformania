@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.16.0";
+constexpr wchar_t title[]=L"Марс · v0.17.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -43,6 +43,8 @@ HWND panel=nullptr;
 int selectedLayer=0,selectedDepth=mars::soil::tenCm;
 bool soilView=false,geologyView=false,caveView=false;
 int inspected=0,selectedRoom=1;
+bool planetView=false;
+mars::stats::Page statistics;
 int bedIndex=2;
 // A calendar jump runs in short batches on a private copy. The previous
 // world remains available to the renderer and autosave until completion.
@@ -69,7 +71,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_ERASEBKGND) return 1;
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
-        if(key==VK_ESCAPE || key=='N' || key=='Q' || key=='Z' || key=='H' || key=='X' || key=='F' || key==VK_F12 || key=='V' || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
+        if(key==VK_ESCAPE || key=='0' || (key>='7' && key<='9') || key=='N' || key=='Q' || key=='Z' || key=='H' || key=='X' || key=='F' || key==VK_F12 || key=='V' || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
            key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
@@ -86,7 +88,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     const int cave=soilView && !orbit.enabled && camera.span<18000. ? mars::cavityAt(camera.x).id : -1;
     mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,orbit.enabled?chart:mars::Chart::natural,climateTime,
                     soilView ? selectedDepth : -1,caveView ? inspected : cave,geologyView ? bedIndex : -1,
-                    caveView ? selectedRoom : -1);
+                    caveView ? selectedRoom : -1,planetView ? &statistics : nullptr);
     SetStretchBltMode(dc,HALFTONE);
     SetBrushOrgEx(dc,0,0,nullptr);
     StretchBlt(dc,0,0,client.right,client.bottom,buffer,0,0,mars::panelWidth,mars::panelHeight,SRCCOPY);
@@ -96,8 +98,9 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     EndPaint(w,&paintInfo);
     return 0;
 }
-void openPanel(HWND w,bool soil=false,bool geology=false,bool interior=false) {
-    const bool closing=panel && IsWindowVisible(panel) && soilView==soil && geologyView==geology && caveView==interior;
+void openPanel(HWND w,bool soil=false,bool geology=false,bool interior=false,bool global=false) {
+    const bool closing=panel && IsWindowVisible(panel) && soilView==soil && geologyView==geology && caveView==interior && planetView==global;
+    planetView=global;
     caveView=interior;
     geologyView=geology;
     soilView=soil;
@@ -189,10 +192,11 @@ void caption(HWND w) {
         swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
            title,status,gpu ? (warp ? L"D3D11 WARP" : L"D3D11") : L"CPU",fps,frameMs,
            geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);
-    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   O · орбиты   I · атмосфера   U · грунт   L · породы   F1 · помощь",title,status,geo);
+    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   0 · статистика   O · орбиты   I · атмосфера   U · грунт   L · породы   F1 · помощь",title,status,geo);
     if(panel && IsWindowVisible(panel)) {
         wchar_t label[56]{};
-        if(caveView) swprintf_s(label,L"   |   Камера %d",selectedRoom+1);
+        if(planetView) swprintf_s(label,L"   |   Статистика %d · %d · %d",statistics.tab+1,statistics.row+1,statistics.window+1);
+        else if(caveView) swprintf_s(label,L"   |   Камера %d",selectedRoom+1);
         else if(geologyView) swprintf_s(label,L"   |   Пласт %d",bedIndex+1);
         else if(soilView) {
             wchar_t depth[32]{};
@@ -584,6 +588,19 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
                 return 0;
             }
+            if(key=='0') {
+                if(data & (1L<<30)) return 0;
+                openPanel(w,false,false,false,true);
+                caption(w);
+                return 0;
+            }
+            if(planetView && panel && IsWindowVisible(panel) && key>='7' && key<='9') {
+                if(key=='9') { if(!(data & (1L<<30))) statistics.span(); }
+                else statistics.select(key=='7'?-1:1);
+                InvalidateRect(panel,nullptr,FALSE);
+                caption(w);
+                return 0;
+            }
             if(key=='V') {
                 if(data & (1L<<30)) return 0;
                 if(!caveView || !panel || !IsWindowVisible(panel)) {
@@ -635,7 +652,8 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 if(key=='I' || key=='U' || key=='L') openPanel(w,key=='U',key=='L');
                 else {
                     if(!panel || !IsWindowVisible(panel)) openPanel(w);
-                    if(caveView)
+                    if(planetView) statistics.turn(key==VK_NEXT?1:-1);
+                    else if(caveView)
                         selectedRoom=(selectedRoom+(key==VK_NEXT?1:2))%3;
                     else if(geologyView)
                         bedIndex=std::clamp(bedIndex+(key==VK_NEXT?1:-1),0,mars::soil::beds-1);
@@ -702,7 +720,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                     MessageBoxW(w,L"Tab    Глобус / разрез     ·     Home    Исходный профиль\n"
                         L"На глобусе щёлкните по месту, чтобы открыть его разрез.\n"
                         L"Мышь или стрелки    Перемещение     ·     Колесо    Масштаб\n"
-                        L"M    Разметка     ·     F3    Показатели\n\n"
+                        L"M    Разметка     ·     F3    Показатели     ·     0    Статистика планеты\n\n"
                         L"O    Орбиты и солнечный ветер     ·     P    Фобос / Деймос\n"
                         L"Щелчок по метке приближает спутник. F2 возвращает Марс.\n"
                         L"E    Прохождение Фобоса    ·    Shift+E    Деймоса\n"
@@ -713,6 +731,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"В заголовке показаны координаты центра, местное солнечное\n"
                         L"время, сезон в этом полушарии и солнечная долгота Ls.\n\n"
                         L"C    Следующая пещера    ·    Приближение к дну колесом\n"
+                        L"0    Статистика    PgUp/PgDn    Вкладки    7/8    Показатель    9    Период\n"
                         L"V    Микроклимат пещеры     PgUp / PgDn    Зал и галереи\n"
                         L"G    Разрезы ледников на севере и юге, по очереди\n"
                         L"K    Подземный лёд     L    Породы     PgUp / PgDn    Пласт\n"

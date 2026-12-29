@@ -16,8 +16,8 @@ inline void move(Stratum& src,Stratum& dst,double mass) {
     const double ice=part*src.cloud;
     src.cloud-=ice;
     dst.cloud+=ice;
-    const double added=part*a.capacity;
-    dst.temperature+=(src.temperature-dst.temperature)*added/(b.capacity+added);
+    const double added=part*a.capacity+ice*soil::waterCp;
+    dst.temperature+=(src.temperature-dst.temperature)*added/(b.capacity+dst.cloud*soil::waterCp+part*a.capacity);
 }
 inline void remap(Profile& layers) {
     double mass[layerCount],sum=0.;
@@ -54,10 +54,10 @@ struct Transport {
         for(int j=0;j<layerCount;++j) {
             const Mixture a(p[j].gas);
             mass[j]=a.mass;
-            cp[j]=a.capacity/a.mass;
+            cp[j]=(a.capacity+p[j].cloud*soil::waterCp)/a.mass;
             molar[j]=a.molar();
             t[j]=p[j].temperature;
-            heat[j]=t[j]*a.capacity;
+            heat[j]=t[j]*cp[j]*mass[j];
             ratio[j]=j ? adiabatic(Mixture(p[j-1].gas),-sigmaGrid.logStep[j]) : 1.;
         }
         // Predictor for buoyancy, including contact with the ground.
@@ -110,7 +110,7 @@ struct Transport {
             auto& l=p[j];
             for(double& v:l.gas) v*=mass[j];
             l.cloud*=mass[j];
-            const double cap=Mixture(l.gas).capacity;
+            const double cap=l.capacity();
             const double coupling=j ? flow[j]*.5*(cp[j-1]+cp[j]) : dt*contact;
             const double d=cap+load+coupling;
             offset[j]=(energy[j]+source)/d;
@@ -191,7 +191,7 @@ inline double condense(Stratum& l,double pressure) {
     const double dry=(m.moles-vapour/moleMass)*moleMass;
     const double sat=saturationPa(l.temperature);
     if(!l.cloud && vapour*pressure<=sat*(dry+vapour)) return 0.;
-    const double heat=latentH2O/m.capacity;
+    const double heat=latentH2O/(m.capacity+l.cloud*soil::waterCp);
     auto excess=[&](double amount) {
         return (vapour-amount)*pressure-
                saturationPa(l.temperature+amount*heat)*(dry+vapour-amount);
@@ -228,20 +228,26 @@ inline double condense(Stratum& l,double pressure) {
 }
 inline void clouds(Column& c,double dt) {
     const double surface=Mixture(c.gas).pressure();
-    double fall=0.;
+    double fall=0.,sourceT=0.;
     // Settling is a downward flux, not instantaneous deposition from space.
     for(int j=layerCount-1;j>=0;--j) {
         auto& l=c.layers[j];
         l.cloud+=fall;
+        if(fall>0.) l.temperature+=fall*soil::waterCp*(sourceT-l.temperature)/l.capacity();
         condense(l,surface*sigmaGrid.mid[j]);
         const Mixture mix(l.gas);
         const double dz=gasConstant*l.temperature/(gravity*mix.molar())*
             (j+1==layerCount ? 1. : log(sigmaGrid.edge[j]/sigmaGrid.edge[j+1]));
         constexpr double settling=.05; // m/s, effective suspended ice speed
         fall=l.cloud*(dt*settling)/(dz+dt*settling);
+        sourceT=l.temperature;
         l.cloud-=fall;
     }
-    c.ice+=fall;
+    if(fall>0.) {
+        const double prior=c.waterDepth();
+        c.ice+=fall;
+        c.frost.water.resize(prior,c.waterDepth(),sourceT);
+    }
 }
 // Remapping can carry moist air into a colder level. Re-equilibrate
 // supersaturated volumes, including pressure and latent heating.

@@ -32,6 +32,8 @@ struct World {
         ticks+=n;
         if(uint64_t(seconds()/solSeconds)!=priorSol)
             climate.sheet.advance(climate.cells,solSeconds);
+        if(seconds()-climate.archive.recent.last()[stats::Time]>=solSeconds/96.)
+            climate.log(seconds());
         return n;
     }
     void integrate(uint64_t steps,bool seasonal=false) {

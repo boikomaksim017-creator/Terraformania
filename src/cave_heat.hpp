@@ -125,7 +125,7 @@ struct CaveState {
         for(double q:light) if(!(q>=0. && std::isfinite(q))) return false;
         for(int j=0;j<cave::rooms;++j) {
             const auto& z=zone[j];
-            if(!(z.air.t>0. && z.air.t<2000. && z.space(plan.room[j])>0.)) return false;
+            if(!z.stones.valid() || !(z.air.t>0. && z.air.t<2000. && z.space(plan.room[j])>0.)) return false;
             const auto p=z.pressure(plan.room[j]);
             if(!(p>0. && std::isfinite(p))) return false;
             for(double m:z.air.gas) if(!(m>=0. && std::isfinite(m))) return false;
@@ -148,6 +148,7 @@ struct CaveState {
                 s.t=oldT>0. ? oldT : soil::Contact(p.depth).temperature(c.subsurface);
                 s.ice=oldIce*p.area/plan.area;
             }
+            z.stones.seed(z.skin[cave::Floor].t);
             const double scale=gasConstant*outsideT/low.molar();
             const double mass=outside*exp(gravity*r.centre/scale)*z.space(r)/scale;
             used+=mass;
@@ -203,6 +204,14 @@ struct CaveState {
             const double pressure=z.pressure(r);
             const double h=.56*sqrt(pressure/610.);
             const double airCap=Mixture(gas.gas).capacity;
+            // The projected area of talus receives its own share of the
+            // absorbed beam. Thermal radiation to other faces is internal.
+            auto& floor=z.skin[Floor];
+            const auto& base=r.part[Floor];
+            const double talus=.08;
+            z.stones.advance(talus*base.area,thermal::debris,{floor.t,capacity(floor,base)},
+                {gas.t,airCap},medium.conductivity[soil::layer(base.depth)],h,
+                light[j*faces+Floor]/base.area,0.,dt,0.);
             double coupling=0.,power=0.,kc[faces],cap[faces];
             for(int f=0;f<faces;++f) {
                 auto& s=z.skin[f]; const auto& p=r.part[f];
@@ -212,7 +221,7 @@ struct CaveState {
                 const double rock=contact.temperature(c.subsurface);
                 const double kr=k/(1.+dt*k*contact.inverseCapacity(medium.heat)/env.area);
                 const double sky=p.sky*ports.shaft;
-                const double input=light[j*faces+f]+sky*infrared;
+                const double input=light[j*faces+f]*(f==Floor?1.-talus:1.)+sky*infrared;
                 double t=s.t;
                 for(int it=0;it<8;++it) {
                     const double cost=(t-s.t)*cap[f]/dt+kr*(t-rock)+sky*ir::emissivity*ir::flux(t)-input;

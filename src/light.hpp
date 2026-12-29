@@ -9,7 +9,7 @@ struct Stone {
 
     RockType type=RockType::basalt;
     double notch=.5,cut=0.,extent=.1;
-    bool inside=false;
+    bool inside=false,buried=false;
     Pixel colour() const {
         constexpr Pixel colours[]={0x684338,0x966049,0x78483b,0x795044};
         return colours[int(type)];

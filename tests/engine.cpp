@@ -1,6 +1,7 @@
 #include "instruments.hpp"
 #include "../src/save.hpp"
 #include "caves.hpp"
+#include "thermal.hpp"
 #include "../src/ground.hpp"
 #include <cassert>
 #include <cstdio>
@@ -15,6 +16,7 @@ int main() {
     Save original;
     checkInstruments(original.world);
     checkCaveExchange(original.world);
+    checkBodies(original.world);
     const auto initial=original.world.climate.caves[0].zone[1].skin[cave::Wall].t;
     original.world.climate.cells[cellIndex(originLon,0.)].strata.drive=5;
     const auto t0=original.world.temperature(0),t1=original.world.temperature(length*.5);
@@ -49,6 +51,12 @@ int main() {
         storage::geology(resumed,[&](double v){right.push_back(v);});
         assert(left==right);
     }
+    checkAccounts(original.world);
+    assert(original.world.climate.archive.recent.values==b.world.climate.archive.recent.values);
+    std::vector<double> memory,loaded;
+    storage::material(original.world.climate,[&](double v){memory.push_back(v);});
+    storage::material(b.world.climate,[&](double v){loaded.push_back(v);});
+    assert(memory==loaded);
     assert(b.world.climate.cells[cellIndex(originLon,0.)].strata.work>0.);
     assert(initial!=b.world.climate.caves[0].zone[1].skin[cave::Wall].t);
     for(int id=0;id<caveCount;++id) {
@@ -73,6 +81,17 @@ int main() {
     fs::resize_file(path,16);
     assert(!storage::read(path,b));
     assert(fs::remove(path));
+    auto& last=b.world.climate.cells.back();
+    const auto good=last;
+    last.frost.water.t[11]=-1.;
+    assert(!storage::write(path,b));
+    last=good;
+    last.stones.items[3].core=std::numeric_limits<double>::quiet_NaN();
+    assert(!storage::write(path,b));
+    last=good;
+    b.world.climate.archive.recent.values[0][stats::Mass]=-1.;
+    assert(!storage::write(path,b));
+    b.world.climate.archive=original.world.climate.archive;
     auto& strata=b.world.climate.cells.back().strata;
     const auto pristine=strata;
     strata.bed[0].kg[soil::Basalt]=-1.;

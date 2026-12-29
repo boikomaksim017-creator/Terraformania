@@ -63,10 +63,9 @@ struct Glacier {
         return c.bulk>0 ? h[i]*(1.-c.loss/c.bulk) : 0.;
     }
     // Depth-averaged deformational speed = mobility * |grad s|^3, m/s.
-    // Glen n=3, cold Paterson-Budd branch (Pa^-3 s^-1). Effective
-    // ice temperature uses a 6 K/km gradient and a slowly varying boundary.
-    static double mobility(double thickness,double core) {
-        const double t=clamp(core+.006*thickness,120.,250.);
+    // Glen n=3, cold Paterson-Budd branch (Pa^-3 s^-1).
+    // Use the resolved basal temperature instead of a prescribed gradient.
+    static double mobility(double thickness,double t) {
         const double a=3.615e-13*exp(-60000./(gasConstant*t));
         const double load=densityIce*gravity*thickness;
         return .4*a*load*load*load*thickness;
@@ -87,11 +86,24 @@ struct Glacier {
         const int i=(p.z<0 ? iceSize/2 : 0)+row*iceW+int(p.longitude()/deg)%iceW;
         auto g=gradient(i);
         const double slope=hypot(g.east,g.out);
-        const double v=mobility(depth(i,cells),cells[iceGrid()[i].cell].core)*slope*slope*slope;
+        const double v=mobility(depth(i,cells),cells[iceGrid()[i].cell].frost.water.t.back())*slope*slope*slope;
         return {v*year*1000.,positive(atan2(-g.east,p.z<0 ? -g.out : g.out))/deg};
     }
     void advance(std::vector<Column>& cells,double dt) {
         const auto& sites=iceGrid();
+        // The small grid moves mass, the climate grid carries enthalpy.
+        struct Carry { double prior=0.,mean=0.,in=0.,heat=0.; };
+        std::vector<Carry> cargo(cellCount);
+        for(int i=0;i<cellCount;++i) {
+            const auto& c=cells[i];
+            cargo[i].prior=c.waterDepth();
+            cargo[i].mean=c.frost.water.mean(c.waterDepth());
+        }
+        auto send=[&](int from,int to,double volume) {
+            if(from==to || !volume) return;
+            cargo[to].in+=volume;
+            cargo[to].heat+=volume*cargo[from].mean;
+        };
         // Allocate the air model's already debited loss proportionally.
         // Transfer persistent excess frost to the sheet without a phase change.
         for(int i=0;i<iceSize;++i) {
@@ -108,10 +120,14 @@ struct Glacier {
         std::vector<Gradient> grad(iceSize);
         for(int i=0;i<iceSize;++i) if(h[i]>0.) {
             grad[i]=gradient(i);
-            factor[i]=mobility(h[i],cells[sites[i].cell].core)*h[i]*dt;
+            factor[i]=mobility(h[i],cells[sites[i].cell].frost.water.t.back())*h[i]*dt;
         }
         // Visit each internal face once. Flux is in m³, not metres.
-        // Upwind stock and a per-face limiter prevent negative thickness.
+        // Apportion an exhausted donor between simultaneous outflows.
+        struct Flow { int from,to; double volume; };
+        std::vector<Flow> edges;
+        edges.reserve(2*iceSize);
+        std::vector<double> demand(iceSize);
         auto face=[&](int i,int j,double distance,double width,bool east) {
             if(h[i]==0. && h[j]==0.) return;
             double slope=(sites[i].bed+h[i]-sites[j].bed-h[j])/distance;
@@ -119,23 +135,57 @@ struct Glacier {
             if(h[from]==0.) return;
             const double cross=east ? grad[from].out : grad[from].east;
             const double flux=factor[from]*fabs(slope)*(slope*slope+cross*cross)*width;
-            const double moved=fmin(.24*h[from]*sites[from].area,flux);
-            delta[from]-=moved;
-            delta[to]+=moved;
+            demand[from]+=flux;
+            edges.push_back({from,to,flux});
         };
         for(int i=0;i<iceSize;++i) {
             const auto& s=sites[i];
             face(i,eastOf(i),fmax(2000.,s.dx),iceDy,true);
             if(i/iceW%iceH+1<iceH) face(i,i+iceW,iceDy,s.outer,false);
         }
-        for(int i=0;i<iceSize;++i) h[i]+=delta[i]/sites[i].area;
+        for(const auto& edge:edges) {
+            const int from=edge.from,to=edge.to;
+            const double available=h[from]*sites[from].area;
+            const double moved=edge.volume*(demand[from]>available ? available/demand[from] : 1.);
+            delta[from]-=moved;
+            delta[to]+=moved;
+            send(sites[from].cell,sites[to].cell,moved);
+        }
+        for(int i=0;i<iceSize;++i) h[i]=fmax(0.,h[i]+delta[i]/sites[i].area);
         // All longitudes meet at one pole. The first ring has uniform area.
         for(int poleOffset:{0,iceSize/2}) {
             double total=0.;
             for(int j=0;j<iceW;++j) total+=h[poleOffset+j];
-            for(int j=0;j<iceW;++j) h[poleOffset+j]=total/iceW;
+            double loss=0.,energy=0.;
+            for(int j=0;j<iceW;++j) {
+                const int k=poleOffset+j;
+                const double excess=fmax(0.,h[k]-total/iceW)*sites[k].area;
+                loss+=excess; energy+=excess*cargo[sites[k].cell].mean;
+            }
+            for(int j=0;j<iceW;++j) {
+                const int k=poleOffset+j;
+                if(loss>0. && h[k]<total/iceW) {
+                    auto& row=cargo[sites[k].cell];
+                    const double v=(total/iceW-h[k])*sites[k].area;
+                    row.in+=v; row.heat+=v*energy/loss;
+                }
+                h[k]=total/iceW;
+            }
         }
         collect(cells);
+        for(int i=0;i<cellCount;++i) {
+            auto& c=cells[i]; const auto& r=cargo[i];
+            const double hNew=c.waterDepth();
+            if(!hNew || (!r.in && hNew==r.prior)) continue;
+            const double incoming=r.in/grid()[i].area;
+            const double target=r.mean+(r.heat-r.mean*r.in)/(grid()[i].area*hNew);
+            // Upwind transfer removes a representative sample of every
+            // depth. Mix added heat with the surviving stratification.
+            const double retained=fmax(0.,1.-incoming/hNew);
+            auto& layer=c.frost.water;
+            const double mean=layer.mean(hNew);
+            for(double& t:layer.t) t=target+retained*(t-mean);
+        }
     }
 };
 } // namespace mars

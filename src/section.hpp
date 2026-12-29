@@ -98,6 +98,7 @@ struct Slice {
             loc.index=profile.layer(-d);
         } else if(d<ice.dry) loc.part=Part::dry;
         else if(d<ice.dry+ice.water) loc.part=Part::water;
+        loc.overburden=ice.dry+ice.water;
         return loc;
     }
 };
@@ -151,10 +152,13 @@ struct Section {
             split(s.cut.roof-s.lip); split(s.cut.roof);
             split(s.cut.floor); split(s.cut.floor+s.lip);
         }
-        if(env.field==Field::temp || env.field==Field::flow)
-            for(double d:soil::z) split(d);
-        else {
-            for(int k:soil::first) split(soil::face(k));
+        const double cover=s.ice.dry+s.ice.water;
+        if(env.field==Field::temp || env.field==Field::flow) {
+            for(int j=1;j<6;++j) split(thermal::Dry::edge(j,s.ice.dry));
+            for(int j=1;j<12;++j) split(s.ice.dry+thermal::Wet::edge(j,s.ice.water));
+            for(double d:soil::z) split(cover+d);
+        } else {
+            for(int k:soil::first) split(cover+soil::face(k));
         }
         std::sort(rows,rows+n);
         for(int i=1;i<n;++i) {
@@ -173,31 +177,37 @@ struct Section {
         }
     }
     // The stone sampler follows the rasterizer's order, burial, frost offset
-    // and chipped silhouette. There is only one exposed-rock temperature per
-    // climate cell and no separate temperature for a loose boulder in a cave.
+    // and chipped silhouette. Sampling a group never spawns a thermal body.
     void rocksAt(const Context& env,const Camera& cam,const Controls& ui,Location& hover,double threshold,bool rebuild) {
         if(cam.span>=mesh.h*.5) return;
         Ground(mesh,cam).stones(&cache,threshold,[&](const Stone& rock) {
             if(rock.opacity<.25) return;
             const int left=std::max(0,int(floor(rock.cx-rock.size*.5)));
             const int right=std::min(mesh.w,int(ceil(rock.cx+rock.size*.5)));
-            const bool tint=rebuild && env.field==Field::temp && !rock.inside && rock.opacity>.5;
+            const bool tint=rebuild && (env.field==Field::temp || env.field==Field::density ||
+                             env.field==Field::conductivity) && rock.opacity>.5;
             if(!tint && (ui.x<left || ui.x>=right)) return;
             const int anchor=int(clamp(rock.cx,0.,mesh.w-1.));
             const Slice s(mesh,view,cam,anchor,false);
+            Location block{s.p,Part::rock,s.depth(rock.cy),int(rock.type)};
+            block.width=rock.size/view.scale; block.height=rock.height/view.scale;
+            block.buriedRock=rock.buried;
+            if(rock.inside && s.cut.id>=0) {
+                block.caveId=s.cut.id;
+                block.room=caverns()[s.cut.id].roomAt(s.cut.north,s.cut.east);
+                block.buriedRock=false;
+            }
             const double shift=rock.inside ? 0. : (s.ice.water+s.ice.dry)*view.scale;
             for(int i=left;i<right;++i) {
                 const double dx=i+.5-rock.cx,u=saturate(dx/rock.size+.5);
                 const double roof=rock.roof(dx,u,shift);
                 const double base=rock.cy+shift+rock.slope*dx+rock.height*(.15+.34*smooth(fmin(u/rock.foot,(1.-u)/.27)));
                 if(i==ui.x && ui.y+.5>=roof && ui.y+.5<base) {
-                    const Slice pos(mesh,view,cam,i,false);
-                    hover={pos.p,Part::rock,pos.depth(ui.y+.5),int(rock.type)};
-                    hover.width=rock.size/view.scale; hover.height=rock.height/view.scale;
-                    hover.room=rock.inside ? 1 : -1;
+                    hover=block;
+                    hover.depth=s.depth(ui.y+.5);
                 }
                 if(tint) {
-                    const double v=env.state.at(s.p).strata.stone-273.15;
+                    const double v=Sample(env,profile(env.state,s.p),block,s.ice).value(env.field);
                     add(i,std::max(0,int(ceil(roof-.5))),std::min(mesh.h,int(ceil(base-.5))),v,v,Part::rock);
                 }
             }

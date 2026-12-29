@@ -54,13 +54,28 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.16.0'
+            Wait-MarsTitle 'v0.17.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
             Wait-MarsTitle 'FPS'
             if ($mode -eq '--warp') { Wait-MarsTitle 'D3D11 WARP' }
             if ($mode -eq '--cpu')  { Wait-MarsTitle 'CPU' }
+            Send-MarsKey 0x30 # planet statistics
+            Wait-MarsTitle 'Статистика 1 · 1 · 1'
+            Send-MarsKey 0x22
+            Wait-MarsTitle 'Статистика 2 · 1 · 1'
+            Send-MarsKey 0x38
+            Wait-MarsTitle 'Статистика 2 · 2 · 1'
+            Send-MarsKey 0x39
+            Wait-MarsTitle 'Статистика 2 · 2 · 2'
+            Send-MarsKey 0x37
+            Wait-MarsTitle 'Статистика 2 · 1 · 2'
+            foreach ($tab in 3,4,5,1) {
+                Send-MarsKey 0x22
+                Wait-MarsTitle "Статистика $tab · 1 · 2"
+            }
+            Send-MarsKey 0x30
             Send-MarsKey 0x43 # C
             Wait-MarsTitle 'Пещера №1 '
             Wait-MarsTitle 'иней'

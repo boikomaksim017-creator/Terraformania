@@ -1,4 +1,5 @@
 #pragma once
+#include "statistics.hpp"
 #include "glacier.hpp"
 #include "cave_heat.hpp"
 #include "space.hpp"
@@ -50,6 +51,7 @@ inline void eclipseLoss(double mid,double dt,double* loss) {
 
 struct Climate {
     SpaceHistory history;
+    stats::Archive archive;
     std::vector<Column> cells;
     Glacier sheet;
     std::vector<CaveState> caves=std::vector<CaveState>(caveCount);
@@ -96,11 +98,13 @@ struct Climate {
             c.gas[Vapour]-=excess;
             c.ice+=excess;
             soil::initialise(c,s);
+            thermal::initIce(c);
             c.medium(s.inertia).seed(c.subsurface,c.core,c.core);
             c.stratify();
             c.observe(c.nearAir,true);
         }
         initCaves();
+        log(0.,true);
     }
 
     const Column& at(Vec p) const { return cells[cellIndex(p.longitude(),p.latitude())]; }
@@ -176,6 +180,106 @@ struct Climate {
         return b;
     }
 
+    // Sample at simulation time only. A cell can have a pending short step.
+    // Energy totals are integrated over completed steps, including every
+    // substep of Y. Rates use each cell's actual integration time.
+    void log(double time,bool reset=false) {
+        using namespace stats;
+        if(reset) archive={};
+        const Sun sun(time);
+        Point p{};
+        p[Time]=time;
+        p[Coldest]=INFINITY; p[Hottest]=-INFINITY;
+        p[Distance]=227940000.*sqrt(590./sun.flux);
+        p[Flux]=sun.flux;
+        const auto b=budget();
+        const Mixture mix(b.gas);
+        p[Pressure]=b.meanPressure(); p[Mass]=mix.mass;
+        p[Water]=b.water(); p[Carbon]=b.carbon();
+        p[Cloud]=b.cloud; p[Steam]=b.gas[mars::Vapour]+b.caveGas[mars::Vapour];
+        p[Escape]=b.escaped; p[Bound]=b.soil; p[Frozen]=b.ice;
+        p[Buried]=b.underground; p[Caves]=b.caveIce;
+        p[NorthIce]=b.waterCap[0]; p[SouthIce]=b.waterCap[1];
+        p[NorthDry]=b.cap[0]; p[SouthDry]=b.cap[1];
+        p[NorthArea]=b.area[0]*1.e-6; p[SouthArea]=b.area[1]*1.e-6;
+        p[IceArea]=b.iceArea*1.e-6;
+        p[Ocean]=b.water()/(planetArea*1000.);
+        for(int i=0;i<gasCount;++i) {
+            p[GasStart+i]=b.gas[i];
+            p[GasStart+gasCount+i]=100.*mix.fraction(b.gas[i],Gas(i));
+            p[GasStart+2*gasCount+i]=p[GasStart+gasCount+i]*p[Pressure]/100.;
+        }
+        double u=0.,input=0.;
+        for(int i=0;i<cellCount;++i) {
+            const auto& g=grid()[i];
+            auto& c=cells[i];
+            auto& m=c.meter;
+            const double a=g.area;
+            p[Ground]+=a*c.ground/planetArea;
+            p[Air]+=a*c.air/planetArea;
+            p[Coldest]=fmin(p[Coldest],c.ground); p[Hottest]=fmax(p[Hottest],c.ground);
+            double blocks;
+            u+=a*stats::energy(c,&blocks);
+            p[BodyHeat]+=a*blocks;
+            if(reset) {
+                m={};
+                const double light=a*sun.flux*fmax(0.,sun.dir.dot(g.normal));
+                const double actual=light*Sky(sun).transmission(g.normal);
+                p[Sunlight]+=actual; p[Shadow]+=light-actual;
+                p[Reflected]+=.93*actual*c.albedo();
+                p[Infrared]+=a*ir::transfer(c,Mixture(c.gas)).space;
+            } else if(m.seconds>0.) {
+                const double rate=a/m.seconds;
+                p[Sunlight]+=rate*m.solar; p[Shadow]+=rate*m.occulted;
+                p[Reflected]+=rate*m.reflected; p[Infrared]+=rate*m.outgoing;
+                p[Condense]+=rate*m.deposit; p[Sublime]+=rate*m.sublime;
+                p[DryIn]+=rate*m.dryIn; p[DryOut]+=rate*m.dryOut;
+                p[LostHeat]+=rate*m.escape;
+                p[Latent]+=a*m.latent;
+                input+=a*(m.solar-m.reflected-m.outgoing+m.seconds*soil::geothermal-m.escape);
+                m={};
+            }
+        }
+        for(int id=0;id<caveCount;++id) {
+            const auto& plan=cave::plans()[id];
+            for(int j=0;j<cave::rooms;++j) {
+                const auto& z=caves[id].zone[j];
+                const auto& parts=plan.room[j].part;
+                const double blocks=z.stones.energy(.08*parts[cave::Floor].area,thermal::debris);
+                p[BodyHeat]+=blocks;
+                u+=blocks+z.air.heat()+latentH2O*z.air.gas[mars::Vapour]+latentCO2*z.air.gas[CO2];
+                for(int f=0;f<cave::faces;++f) u+=cave::capacity(z.skin[f],parts[f])*z.skin[f].t;
+            }
+        }
+        p[Ground]-=273.15; p[Air]-=273.15; p[Coldest]-=273.15; p[Hottest]-=273.15;
+        p[Albedo]=100.*p[Reflected]/p[Sunlight];
+        p[InAir]=.07*p[Sunlight];
+        p[Absorbed]=p[Sunlight]-p[Reflected];
+        p[OnLand]=p[Absorbed]-p[InAir];
+        p[Net]=(p[Absorbed]-p[Infrared])/planetArea;
+        p[Geo]=soil::geothermal*planetArea;
+        p[Greenhouse]=p[Ground]+273.15-sqrt(sqrt(p[Infrared]/(planetArea*ir::sigma)));
+        if(reset) archive.origin=u;
+        archive.integral+=input;
+        p[Stored]=u-archive.origin;
+        p[Residual]=p[Stored]-archive.integral;
+        if(!reset) {
+            const auto& r=archive.recent;
+            const auto& last=r.last();
+            p[EscapeRate]=(p[Escape]-last[Escape])/(time-last[Time]);
+            // Signed phase heat over the available part of the last sol.
+            // Weight the first intersected interval by its overlap.
+            p[LatentSol]=p[Latent];
+            const double start=time-solSeconds;
+            for(size_t j=r.values.size()-1;j && r.at(j)[Time]>start;--j) {
+                const auto& v=r.at(j);
+                const double t0=r.at(j-1)[Time];
+                p[LatentSol]+=v[Latent]*(v[Time]-std::max(start,t0))/(v[Time]-t0);
+            }
+        }
+        archive.add(p);
+    }
+
     // Horizontal pressure gradient (Pa/m) projected to the same elevation
     // before differencing. Sample before any worker changes the atmosphere.
     double gradient(int i) const {
@@ -199,18 +303,21 @@ struct Climate {
         constexpr double absorption=.07;
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
-            l.temperature+=dt*(lw.heating[j]+absorption*solarFlux*sigmaGrid.part[j])/Mixture(l.gas).capacity;
+            l.temperature+=dt*(lw.heating[j]+absorption*solarFlux*sigmaGrid.part[j])/l.capacity();
         }
-        const double solar=solarFlux*(1.-absorption)*(1.-c.albedo());
+        const auto rocks=c.footprint();
+        const double shortwave=solarFlux*(1.-absorption);
+        const double reflected=shortwave*c.albedo(rocks);
+        const double solar=shortwave-reflected;
         const double absorbed=solar-soil::drive(c,solar,dt);
         double incoming=absorbed+lw.toGround();
         const auto medium=c.medium(inertia);
-        double openings=0.,undergroundIR=0.;
+        double openings=rocks.area,undergroundIR=0.,redirected=0.;
         if(planet && !caveCells()[column].empty()) {
             const auto& cell=grid()[column];
             const Sun sun(time);
             const Sky sky(sun);
-            double redirected=0.;
+
             for(int id:caveCells()[column]) {
                 const auto& geom=caverns()[id];
                 const auto& plan=cave::plans()[id];
@@ -218,7 +325,7 @@ struct Climate {
                 cave::LightBudget beam(plan,geom,sun,sky,solarFlux>0. ? absorbed/solarFlux : 0.);
                 // The illuminated portion of this cell cannot supply more
                 // than the absorbed shortwave energy still unallocated.
-                const double available=std::max(0.,absorbed*cell.area-redirected);
+                const double available=std::max(0.,(absorbed-shortwave*rocks.absorptance)*cell.area-redirected);
                 if(beam.power>available) {
                     for(auto& q:beam.watts) q*=available/beam.power;
                     beam.power=available;
@@ -228,15 +335,16 @@ struct Climate {
                 undergroundIR+=planet->caves[id].exchange(plan,c,env,beam,lw.toGround(),dt,medium)/cell.area;
                 env.commit(c);
             }
-            incoming=lw.toGround()+(absorbed-redirected/cell.area)/(1.-openings);
+            redirected/=cell.area;
             mix=Mixture(c.gas);
         }
 
         auto& base=c.layers.front();
         const double lower=.56*sqrt(mix.pressure()/610.);
-        undergroundIR+=soil::stones(c,medium,incoming,lower,dt);
-        openings+=c.strata.exposure;
-        const soil::Step ground(medium,c.subsurface,dt);
+        undergroundIR+=soil::stones(c,medium,shortwave,lw.down,lower,dt);
+        incoming=lw.toGround()+(absorbed-redirected-shortwave*rocks.absorptance)/(1.-openings);
+        const soil::Step substrate(medium,c.subsurface,dt);
+        const thermal::IceStep ground(c,substrate,dt);
         vertical::Transport transport(c.layers,dt,c.ground,lower);
         transport.solve(c.layers,dt,lower);
         const Mixture low(base.gas);
@@ -283,32 +391,58 @@ struct Climate {
         const double factor=low.moles*gases[Vapour].molar/mix.pressure();
         const auto waterFlux=vertical::surfaceWater(c,base.gas[Vapour],factor,next,effective,dt);
         const double eroded=fmax(0.,-waterFlux.frost-c.ice);
-        c.loss=fmin(c.bulk,c.loss+eroded);
-        c.ice=fmax(0.,c.ice+waterFlux.frost);
-        c.bound+=waterFlux.bound;
-        next=solve(next,moved*latentCO2+waterFlux.total()*latentH2O);
-        ground.finish(c.subsurface,next);
+        const double oldDry=c.dry/densityCO2,oldWater=c.waterDepth();
+        const double latent=moved*latentCO2+waterFlux.total()*latentH2O;
+        next=solve(next,latent);
+        substrate.finish(c.subsurface,ground.finish(c,next));
         transport.finish(c.layers,next);
         const auto downHeat=lw.heating;
         lw.upward(c,undergroundIR+radiating*ir::flux(next),dt);
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
-            l.temperature+=dt*(lw.heating[j]-downHeat[j])/Mixture(l.gas).capacity;
+            l.temperature+=dt*(lw.heating[j]-downHeat[j])/l.capacity();
         }
         c.ground=next;
         c.core+=(next-c.core)*dt/(dt+50.*year);
+        c.loss=fmin(c.bulk,c.loss+eroded);
+        c.ice=fmax(0.,c.ice+waterFlux.frost);
+        c.bound+=waterFlux.bound;
+        const double oldAir=base.temperature;
+        if(waterFlux.bound>0.) c.boundT+=(oldAir-c.boundT)*waterFlux.bound/c.bound;
         base.gas[Vapour]-=waterFlux.total();
+        if(waterFlux.bound<0.) base.temperature+=soil::waterCp*waterFlux.bound*(oldAir-c.boundT)/base.capacity();
+        if(c.bound>0.) soil::Reservoir{c.boundT,c.bound*soil::waterCp}.exchange({c.ground,medium.heat[0]},1.,dt);
+        const double lost=c.frost.water.resize(oldWater,c.waterDepth(),oldAir);
+        if(waterFlux.frost<0.) base.temperature+=soil::waterCp*
+            (lost*densityIce+waterFlux.frost*oldAir)/base.capacity();
         c.dry+=moved;
-        if(moved<0.) base.gas[CO2]-=moved;
-        else if(moved>0.) {
+        double dryT=0.;
+        if(moved>0.) {
             double rest=moved;
             for(auto& l:c.layers) {
-                const double frost=fmin(rest,l.gas[CO2]);
-                l.gas[CO2]-=frost;
-                rest-=frost;
+                const double amount=fmin(rest,l.gas[CO2]);
+                dryT+=amount*l.temperature;
+                l.gas[CO2]-=amount;
+                rest-=amount;
                 if(rest<=0.) break;
             }
+            dryT/=moved;
         }
+        const double removed=c.frost.co2.resize(oldDry,c.dry/densityCO2,moved>0. ? dryT : oldAir);
+        if(moved<0.) {
+            base.gas[CO2]-=moved;
+            base.temperature+=gases[CO2].cp*(removed*densityCO2+moved*base.temperature)/base.capacity();
+        }
+        auto& ledger=c.meter;
+        ledger.seconds+=dt;
+        ledger.solar+=dt*solarFlux;
+        ledger.reflected+=dt*reflected;
+        ledger.outgoing+=dt*lw.space;
+        ledger.latent+=latent;
+        ledger.deposit+=fmax(0.,waterFlux.frost);
+        ledger.sublime+=fmax(0.,-waterFlux.frost);
+        ledger.dryIn+=fmax(0.,moved);
+        ledger.dryOut+=fmax(0.,-moved);
         c.gas[CO2]-=moved;
         c.gas[Vapour]-=waterFlux.total();
         soil::diffuse(c,Mixture(c.gas).pressure(),dt);
@@ -374,6 +508,7 @@ struct Climate {
                 return;
             }
             const double cosine=average ? daily[i/gridW] : fmax(0.,s.normal.dot(sun.dir));
+            c.meter.occulted+=dt*fmin(sun.flux*cosine,loss[i]);
             c.sunlight+=dt*fmax(0.,sun.flux*cosine-loss[i]);
             c.pending+=dt;
             const uint64_t offset=(i*37+i/gridW)%20;
@@ -422,12 +557,13 @@ struct Climate {
                 const double retained=l.heat()*(1.-rate);
                 for(int k=0;k<gasCount;++k)
                     l.gas[k]=(1.-rate)*l.gas[k]+weight[i]*global[j].gas[k];
-                l.temperature=(retained+weight[i]*incoming[j])/Mixture(l.gas).capacity;
+                l.temperature=(retained+weight[i]*incoming[j])/l.capacity();
             }
             double& top=c.layers.back().gas[O2];
             const double previous=top;
             top-=previous*escape;
             escaped[i]=(previous-top)*sites[i].area;
+            c.meter.escape+=(previous-top)*gases[O2].cp*c.layers.back().temperature;
             vertical::equilibrate(c);
             c.observe(c.nearAir,midnight[i%gridW] && !(average && !caveCells()[i].empty()));
         };

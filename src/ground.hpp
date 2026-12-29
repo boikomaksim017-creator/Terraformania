@@ -122,7 +122,7 @@ struct Ground {
             else bevel=.86+.13*rng.next();
         }
         emit(Stone{cx,cy,size,height,slope,peak,shoulder,bevel,opacity,chip,ledge,foot,
-                   type,.18+.64*rng.next(),cut,.045+.13*rng.next(),floorDepth>0.});
+                   type,.18+.64*rng.next(),cut,.045+.13*rng.next(),floorDepth>0.,depth>0.});
     }
 
     void raster(const Stone& stone,const Light* light=nullptr) {

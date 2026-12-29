@@ -72,6 +72,8 @@ struct Location {
     double width=0.,height=0.,crater=0.;
     uint64_t impactTick=0;
     bool globe=false;
+    double overburden=0.;
+    bool buriedRock=false;
     bool valid() const { return part!=Part::outside; }
     bool chamber() const { return part==Part::gas || part==Part::skin; }
     bool atmosphere() const { return part==Part::air || part==Part::gas; }
@@ -106,12 +108,13 @@ struct Profile {
         if(d>soil::z[soil::n] || d<0.) return missing;
         const int i=edge(d);
         const double t=(d-soil::z[i-1])/(soil::z[i]-soil::z[i-1]);
-        return c.node(i-1)+t*(c.node(i)-c.node(i-1));
+        const double upper=i==1 ? thermal::baseT(c) : c.node(i-1);
+        return upper+t*(c.node(i)-upper);
     }
     double heat(double d) const {
         if(d>soil::z[soil::n] || d<0.) return missing;
         const int i=edge(d);
-        return medium.k[i]*(c.node(i-1)-c.node(i));
+        return medium.k[i]*((i==1?thermal::baseT(c):c.node(i-1))-c.node(i));
     }
 };
 struct Context {
@@ -138,7 +141,21 @@ struct Sample {
         :env(context),profile(data),c(data.c),where(loc),ice(dep) {}
     const cave::Zone& zone() const { return env.state.caves[where.caveId].zone[where.room]; }
     const cave::Chamber& chamber() const { return cave::plans()[where.caveId].room[where.room]; }
-    int bed() const { return soil::layer(where.depth); }
+    double rockDepth() const { return fmax(0.,where.depth-ice.dry-ice.water); }
+    int bed() const { return soil::layer(rockDepth()); }
+    thermal::State block() const {
+        if(where.buriedRock) {
+            const double t=profile.temp(rockDepth());
+            return {t,t};
+        }
+        const auto& group=where.caveId>=0?zone().stones:c.stones;
+        return group.sample(where.index,where.height);
+    }
+    double frozenSample(bool flow) const {
+        if((where.part==Part::water && c.waterDepth()<=0.) ||
+           (where.part==Part::dry && c.dry<=0.)) return missing;
+        return thermal::iceAt(c,where.depth,ice.dry,ice.water,flow);
+    }
     const soil::Bed& material() const { return c.strata.bed[bed()]; }
     double deltaCO2() const {
         const double p=Mixture(c.gas).partial(c.gas[CO2],CO2);
@@ -154,14 +171,16 @@ struct Sample {
             case Part::gas: return zone().air.t;
             case Part::skin: return zone().skin[where.index].t;
             case Part::surface: return c.ground;
-            case Part::rock: return where.room<0 ? c.strata.stone : missing;
+            case Part::rock: return block().skin;
+            case Part::water: case Part::dry: return frozenSample(false);
+            case Part::soil: return profile.temp(rockDepth());
             default: return profile.temp(where.depth);
         }
     }
     double value(Field f) const {
         const auto a=where.part;
         const bool surface=a==Part::surface;
-        const bool soilHere=a==Part::soil && where.depth<=soil::z[soil::n];
+        const bool soilHere=a==Part::soil && rockDepth()<=soil::z[soil::n];
         const bool exterior=a==Part::air || surface;
         switch(f) {
         case Field::temp: return where.globe ? c.nearAir-273.15 : temperature()-273.15;
@@ -176,6 +195,7 @@ struct Sample {
             if(exterior) return profile.air[surface?0:where.index].relative;
             break;
         case Field::density:
+            if(a==Part::rock) return thermal::stone[where.index].rho;
             if(a==Part::gas) return Mixture(zone().air.gas).mass/zone().space(chamber());
             if(a==Part::air) return profile.air[where.index].density;
             if(soilHere) return material().mass()/soil::width(bed());
@@ -201,11 +221,13 @@ struct Sample {
             if(soilHere || (surface && ice.water+ice.dry==0.)) return material().ice()/densityIce;
             break;
         case Field::conductivity:
+            if(a==Part::rock) return thermal::stone[where.index].k;
             if(soilHere) return profile.medium.conductivity[bed()];
             if(where.frozen()) return a==Part::dry ? .56 : 2.4;
             break;
         case Field::flow:
-            if(soilHere || where.frozen() || surface) return profile.heat(where.depth);
+            if(where.frozen() || (surface && ice.dry+ice.water>0.)) return frozenSample(true);
+            if(soilHere || surface) return profile.heat(rockDepth());
             break;
         case Field::solar:
             if(surface) return .93*(1.-c.albedo())*env.sun.flux*fmax(0.,where.p.dot(env.sun.dir))*env.sky.transmission(where.p);

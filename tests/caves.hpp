@@ -97,6 +97,8 @@ inline void checkCaveExchange(World& w) {
         for(int j=0;j<rooms;++j) {
             const auto& a=sample.zone[j]; const auto& b=s.zone[j];
             stored+=b.air.heat()-a.air.heat();
+            const double talus=.08*plan.room[j].part[Floor].area;
+            stored+=b.stones.energy(talus,thermal::debris)-a.stones.energy(talus,thermal::debris);
             for(int k=0;k<gasCount;++k) delta[k]+=b.air.gas[k]-a.air.gas[k];
             for(int f=0;f<faces;++f) {
                 const auto& part=plan.room[j].part[f];

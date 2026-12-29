@@ -6,6 +6,14 @@ namespace mars::soil {
 static_assert(waterCp==gases[Vapour].cp && rhoIce==densityIce);
 // Cold start only. Regional envelopes are priors, not radar pixels.
 // The fine relief and TES observations are sampled in the planet frame.
+inline void initialiseBodies(Column& c,const Outcrop& source) {
+    auto& w=c.composition;
+    w={.39+.87*source.volcanic,.17+1.4*source.sedimentary,
+       .12+.48*source.broken*source.broken,.25*(1.-.65*source.volcanic)};
+    const double sum=w[0]+w[1]+w[2]+w[3];
+    for(auto& x:w) x/=sum;
+    c.stones.seed(c.strata.stone);
+}
 inline void initialise(Column& c,const Site& s) {
     auto& g=c.strata;
     const auto rock=Outcrop::at(s.normal);
@@ -25,6 +33,7 @@ inline void initialise(Column& c,const Site& s) {
     const double exposed=1.-c.fraction;
     g.stone=c.ground;
     g.exposure=.045*rock.exposure;
+    initialiseBodies(c,rock);
     for(int j=0;j<beds;++j) {
         auto& b=g.bed[j];
         const double top=face(first[j]),bottom=face(first[j+1]),depth=.5*(top+bottom);
@@ -46,34 +55,14 @@ inline void initialise(Column& c,const Site& s) {
     g.calibration=width(0)/(skin.capacity()*skin.matrixK(width(0)));
 }
 
-// One regional array of representative stones. Its radiating footprint
-// replaces the same area of ground in both short- and long-wave budgets.
-struct Object {
-    double t,capacity,area;
-    double step(Reservoir ground,Reservoir air,double rockK,double airK,double incoming,double dt) {
-        const double k=ground.reduced(rockK,dt),h=air.reduced(airK,dt);
-        const double input=area*incoming+k*(ground.t-t)+h*(air.t-t);
-        double next=t;
-        for(int i=0;i<12;++i) {
-            const double cost=(capacity/dt+k+h)*(next-t)+area*ir::emissivity*ir::flux(next)-input;
-            const double change=cost/(capacity/dt+k+h+area*4.*ir::emissivity*ir::sigma*next*next*next);
-            next-=change;
-            if(fabs(change)<1.e-10) break;
-        }
-        t=next;
-        ground.t+=dt*k*(t-ground.t)/ground.capacity;
-        air.t+=dt*h*(t-air.t)/air.capacity;
-        return area*ir::emissivity*ir::flux(next);
-    }
-};
-inline double stones(Column& c,const Medium& m,double incoming,double h,double dt) {
+inline double stones(Column& c,const Medium& m,double solar,double infrared,double h,double dt) {
     auto& low=c.layers.front();
     auto& g=c.strata;
-    const double f=g.exposure;
-    Object rocks{g.stone,f*.07*mineral[Basalt].density*mineral[Basalt].cp,f};
-    const double emitted=rocks.step({c.ground,m.heat[0]},{low.temperature,Mixture(low.gas).capacity},
-                                f*m.conductivity[0]/.035,f*h,incoming,dt);
-    g.stone=rocks.t;
+    const double emitted=c.stones.advance(g.exposure,c.composition,{c.ground,m.heat[0]},
+        {low.temperature,low.capacity()},m.conductivity[0],h,solar,infrared,dt,1.,c.coverDepth());
+    g.stone=0.;
+    for(int i=0;i<thermal::types*thermal::sizes;++i)
+        g.stone+=c.stones.items[i].skin*c.composition[i/thermal::sizes]*thermal::share[i%thermal::sizes];
     return emitted;
 }
 

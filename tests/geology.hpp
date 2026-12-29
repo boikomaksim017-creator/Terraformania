@@ -93,11 +93,12 @@ inline void checkGeology() {
     assert(q>0. && cool<hot && fabs(9000.*(330.-hot)-5000.*(cool-180.))<1.e-8);
     assert(sink.exchange(source,0.,3600.)==0.);
     // A finite artificial body with the very same contacts as a stone.
-    Object body{290.,18000.,.02};
-    const double start=body.t*body.capacity+cool*sink.capacity+hot*source.capacity;
-    const double emitted=body.step(sink,source,2.,.1,50.,3600.);
-    const double stop=body.t*body.capacity+cool*sink.capacity+hot*source.capacity;
-    assert(fabs(stop-start-3600.*(50.*body.area-emitted))<1.e-6);
+    const thermal::Body body{{7800.,480.,36.,.2,.9},{.005,.02,.08,.01,.25}};
+    thermal::State battery{290.,290.};
+    const double initialHeat=body.energy(battery)+cool*sink.capacity+hot*source.capacity;
+    const double emitted=body.advance(battery,1.,sink,source,200.,1.25,50.,0.,3600.);
+    const double stop=body.energy(battery)+cool*sink.capacity+hot*source.capacity;
+    assert(fabs(stop-initialHeat-3600.*(40.*body.shape.footprint-emitted))<1.e-6);
     std::printf("12 beds, Utopia %.3f m ice equivalent. Evaporation at 200/240 K: %.6g / %.6g kg/m2. Mass and heat passed.\n",
                 area.ice()/densityIce,cold,warm);
 }

@@ -14,6 +14,7 @@ struct Skin {
     double t=210.,ice=0.; // K, kg on this patch
 };
 struct Zone {
+    thermal::Bank stones;
     Parcel air;
     std::array<Skin,faces> skin{};
     double ice() const { return skin[0].ice+skin[1].ice+skin[2].ice; }
@@ -50,7 +51,7 @@ struct Outside {
     void commit(Column& c) const {
         auto& base=c.layers.front();
         for(int k=0;k<gasCount;++k) base.gas[k]=air.gas[k]/area;
-        base.temperature=air.t;
+        base.temperature+=(air.t-base.temperature)*Mixture(base.gas).capacity/base.capacity();
         c.collectAir();
     }
     double volume() const { return gasConstant*Mixture(air.gas).moles*air.t/p; }

@@ -28,7 +28,7 @@ bool measure(std::ofstream& report,const char* scene,double limit,Work work) {
 int main() {
     std::ofstream report("build/performance.md");
     if(!report) return 1;
-    report<<"### Mars v0.16.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
+    report<<"### Mars v0.17.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
           <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
     if(!atlas.load()) return 1;
     World world;

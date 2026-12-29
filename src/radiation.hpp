@@ -170,7 +170,7 @@ struct Radiation {
         }
         const double power=flux(t);
         emit*=power;
-        const double response=dt ? 4.*dt/(t*Mixture(l.gas).capacity) : 0.;
+        const double response=dt ? 4.*dt/(t*l.capacity()) : 0.;
         const double net=(receive-emit)/(1.+response*emit);
         const double source=power*(1.+response*net);
         for(int b=0;b<bands;++b) beam[b]+=a[b]*(source*f[b]-beam[b]);

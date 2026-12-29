@@ -240,18 +240,31 @@ int main() {
         if(panel.Save(shot==9 ? L"buried-legend.png" : shot==8 ? L"upper.png" : shot==7 ? L"aloft.png" : shot==6 ? L"evening.png" : shot==4 ? L"olympus.png" : shot==5 ? L"slope.png" : shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
     }
     // Same science overlay in the window, in CPU reference images and on WARP.
-    const wchar_t* instrumentsFiles[]={L"probe-cave.png",L"probe-depth.png",L"probe-cap.png",L"probe-globe.png"};
-    for(int shot=0;shot<4;++shot) {
+    const wchar_t* dashboards[]={L"planet-stats.png",L"solar.png",L"energy.png",L"air-stats.png",L"ice-stats.png"};
+    for(int j=0;j<5;++j) {
+        Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
+        const stats::Page page{j,j==2?8:j==4?14:0,4};
+        {
+            Gdiplus::Graphics graphics(&panel);
+            HDC dc=graphics.GetHDC();
+            if(!dc) return 34;
+            drawPanel(dc,evening.climate,location,0,Chart::natural,evening.seconds(),-1,-1,-1,-1,&page);
+            graphics.ReleaseHDC(dc);
+        }
+        if(panel.Save(dashboards[j],&png,nullptr)!=Gdiplus::Ok) return 35;
+    }
+    const wchar_t* instrumentsFiles[]={L"probe-cave.png",L"probe-depth.png",L"probe-cap.png",L"probe-globe.png",L"rock-heat.png",L"ice-heat.png"};
+    for(int shot=0;shot<6;++shot) {
         const int w=1152,h=720;
         if(!reference.resize(w,h)) return 25;
-        const auto& c=shot==2?winter:daily.climate;
-        const double t=shot==2?calendar.seconds():daily.seconds();
-        const Vec p=shot==0?caverns()[0].site:shot==2?radial(357.82*deg,81.01*deg):radial(105.*deg,46.*deg);
+        const auto& c=(shot==2 || shot==5)?winter:daily.climate;
+        const double t=(shot==2 || shot==5)?calendar.seconds():daily.seconds();
+        const Vec p=shot==0?caverns()[0].site:(shot==2 || shot==5)?radial(357.82*deg,81.01*deg):radial(105.*deg,46.*deg);
         atlas.select(p.longitude());
-        fields.update(c,shot==0?Chart::temperature:shot==2?Chart::dry:Chart::buried);
+        fields.update(c,shot==0 || shot>=4?Chart::temperature:shot==2?Chart::dry:Chart::buried);
         camera.x=wrap(p.latitude()*radius);
-        camera.span=shot==0?caverns()[0].span():shot==2?185.:510.;
-        camera.shift=shot==0?-.30:-.40;
+        camera.span=shot==4?1.5:shot==5?2550.:shot==0?caverns()[0].span():shot==2?185.:510.;
+        camera.shift=shot==4?0.:shot==5?-.29:shot==0?-.30:-.40;
         Orbit orbit;
         orbit.enabled=shot==3;
         orbit.center(p,t);
@@ -261,7 +274,20 @@ int main() {
         ui.y=shot==0?int(h*(.283+.5*cavityAt(camera.x).floor/camera.span)):shot==1?307:shot==2?int(.183*h)-1:h/2;
         ui.adaptive=shot==0;
         ui.lines=shot==0;
-        ui.expanded=shot==1;
+        ui.expanded=shot==1 || shot>=4;
+        if(shot==4) {
+            ui.adaptive=true;
+            bool found=false;
+            for(int x=w/2;x<w-30 && !found;x+=7) {
+                for(int y=h/2-115;y<h/2+120 && !found;y+=5) {
+                    ui.x=x; ui.y=y;
+                    tools.prepare(w,h,c,orbit,camera,t,t);
+                    found=tools.hover.part==probe::Part::rock && !tools.hover.buriedRock && tools.hover.width>.015;
+                }
+            }
+            if(!found) return 36;
+        }
+        if(shot==5) { ui.y=h/2; ui.adaptive=true; }
         if(!shot) {
             ui.togglePin(w/2,int(ceil(h*(.283+cavityAt(camera.x).floor/camera.span))));
             tools.prepare(w,h,c,orbit,camera,t,t);
