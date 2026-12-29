@@ -1,0 +1,71 @@
+name: Mars Windows x64
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build Mars and tests with MSVC x64
+        shell: cmd
+        run: call ci\build.cmd
+
+      - name: Check terrain, scale, camera and rocks
+        run: |
+          foreach ($test in 'relief','scale','ground') {
+            & "./build/$test.exe"
+            if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Render and validate four PNG previews
+        run: |
+          New-Item -ItemType Directory build/frames | Out-Null
+          Set-Location build/frames
+          ../frames.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Frame rendering failed' }
+          Add-Type -AssemblyName System.Drawing
+          foreach ($name in 'planet','terrain','rocks','closeup') {
+            $png = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
+            try {
+              if ($png.GetPixel(10,10) -eq $png.GetPixel($png.Width / 2,$png.Height * 3 / 4)) {
+                throw "No foreground in $name.png"
+              }
+            } finally { $png.Dispose() }
+          }
+
+      - name: Upload visual checks
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Mars-previews
+          path: build/frames/*.png
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create ZIP and verify extracted files
+        run: ./ci/package.ps1
+
+      - name: Launch packaged Mars.exe and check window and shutdown
+        run: ./ci/smoke.ps1
+
+      - name: Upload tested Windows ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/Mars-Win64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Report failed checks
+        if: failure()
+        run: |
+          Write-Host '::error::Mars Windows verification failed. See the failed step above.'
+          '### Windows x64 verification failed' >> $env:GITHUB_STEP_SUMMARY
