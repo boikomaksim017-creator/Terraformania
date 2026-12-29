@@ -9,13 +9,15 @@ using namespace mars;
 namespace fs=std::filesystem;
 int main() {
     // Match separate runs, pauses and continuation from a saved simulation.
+    assert(atlas.load());
     Save original;
+    const auto t0=original.world.temperature(0),t1=original.world.temperature(length*.5);
     original.camera.span=1.5;
     original.camera.shift=.21;
     original.camera.x=length-.1;
     original.mode=ScaleMode::grid;
     for(int i=0;i<200;++i) original.world.advance();
-    assert(original.world.kelvin[0]>210 && original.world.kelvin[count/2]<210);
+    assert(original.world.temperature(0)>t0 && original.world.temperature(length*.5)<t1);
     assert(original.world.index(original.camera.x)==0);
     const auto path=fs::temp_directory_path()/("mars-test-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".mars");
@@ -28,10 +30,10 @@ int main() {
     assert(b.mode==original.mode && b.camera.x==original.camera.x &&
            b.camera.span==original.camera.span && b.camera.shift==original.camera.shift);
     b.world.advance();
-    assert(b.world.ticks==201 && b.world.paused && b.world.kelvin==original.world.kelvin);
+    assert(b.world.ticks==201 && b.world.paused && b.world.climate.cells[0].gas==original.world.climate.cells[0].gas && b.world.temperature(0)==original.world.temperature(0));
     b.world.paused=original.world.paused=false;
     for(int i=0;i<10;++i) { b.world.advance(); original.world.advance(); }
-    assert(b.world.kelvin==original.world.kelvin);
+    assert(b.world.climate.cells[0].gas==original.world.climate.cells[0].gas && b.world.temperature(0)==original.world.temperature(0));
     auto before=b.world.ticks;
     // Damage, truncate, extend and reject a malformed file without applying it.
     auto damage=[&](size_t offset){

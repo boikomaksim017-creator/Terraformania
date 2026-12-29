@@ -19,10 +19,10 @@ jobs:
         shell: cmd
         run: call ci\build.cmd
 
-      - name: Check MOLA, rotation, seasons, polar light, camera and saves
+      - name: Check MOLA, rotation, seasons, polar caps, atmospheric mass, humidity, camera and saves
         run: |
           $failed = @()
-          foreach ($test in 'relief','scale','ground','engine','planet') {
+          foreach ($test in 'relief','scale','ground','engine','planet','climate') {
             & "./build/$test.exe"
             if ($LASTEXITCODE -ne 0) {
               Write-Host "::error file=tests/$test.cpp::$test failed with exit code $LASTEXITCODE"
@@ -49,7 +49,7 @@ jobs:
           Add-Type -AssemblyName System.Drawing
           if ((Get-FileHash planet.png).Hash -eq (Get-FileHash rotation.png).Hash) { throw 'Static globe' }
           if ((Get-FileHash terrain.png).Hash -eq (Get-FileHash night.png).Hash) { throw 'Static sun' }
-          foreach ($name in 'planet','rotation','north','south','terrain','twilight','night','rocks','closeup') {
+          foreach ($name in 'planet','rotation','north','south','terrain','twilight','night','rocks','closeup','temperature','pressure','humidity','soil','water','dry','ice') {
             $png = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
             try {
               if ($png.GetPixel(10,10) -eq $png.GetPixel($png.Width / 2,$png.Height * 3 / 4)) {
@@ -57,6 +57,12 @@ jobs:
               }
             } finally { $png.Dispose() }
           }
+
+          $panel = [Drawing.Bitmap]::new((Resolve-Path 'atmosphere.png').Path)
+          try {
+            if ($panel.Width -ne 760 -or $panel.Height -ne 634 -or
+                $panel.GetPixel(10,10) -eq $panel.GetPixel(590,578)) { throw 'Missing panel legend' }
+          } finally { $panel.Dispose() }
 
       - name: Upload visual checks
         id: previews
@@ -70,7 +76,7 @@ jobs:
       - name: Create ZIP and verify extracted files
         run: ./ci/package.ps1
 
-      - name: Test packaged Mars.exe, Direct3D, CPU fallback, F3 and save recovery
+      - name: Test packaged Mars.exe, Direct3D, CPU fallback, layers, maps and save recovery
         run: ./ci/smoke.ps1
 
       - name: Upload tested Windows ZIP
@@ -85,7 +91,7 @@ jobs:
       - name: Link verified downloads
         run: |
           '### Mars · Windows x64' >> $env:GITHUB_STEP_SUMMARY
-          '[Скачать Mars-Win64.zip](${{ steps.package.outputs.artifact-url }}) · [Девять контрольных кадров](${{ steps.previews.outputs.artifact-url }})' >> $env:GITHUB_STEP_SUMMARY
+          '[Скачать Mars-Win64.zip](${{ steps.package.outputs.artifact-url }}) · [Кадры и панель атмосферы](${{ steps.previews.outputs.artifact-url }})' >> $env:GITHUB_STEP_SUMMARY
 
       - name: Report failed checks
         if: failure()

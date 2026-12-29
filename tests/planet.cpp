@@ -31,7 +31,7 @@ void checkOrbit() {
         world.nextSeason();
         const Sun sun(world.seconds());
         assert(sun.season(.4)==k%4 && sun.season(-.4)==(k+2)%4);
-        for(double temp:world.kelvin) assert(temp>0 && temp<400);
+        for(const auto& cell:world.climate.cells) assert(cell.valid());
     }
     world.speed=3;
     auto ticks=world.ticks;
@@ -40,7 +40,6 @@ void checkOrbit() {
 }
 
 void checkGeography() {
-    assert(atlas.load());
     assert(atlas.elevation(226.2*deg,18.65*deg)>19000.);
     assert(atlas.elevation(70.*deg,-42.*deg)<-5000.);
     assert(atlas.elevation(0.,0.)==atlas.elevation(tau,0.));
@@ -95,24 +94,39 @@ void checkSave() {
     assert(storage::write(path,src) && storage::read(path,dst));
     assert(dst.orbit.enabled && dst.orbit.zoom==1.75 && dst.orbit.longitude==2. && dst.orbit.latitude==-.8);
     assert(dst.world.meridian==1.7 && dst.world.speed==2);
-    // Construct an exact v1 layout, including its checksum and no v2 fields.
-    std::vector<char> old(storage::legacyBytes);
-    std::ifstream in(path,std::ios::binary);
-    in.read(old.data(),std::streamsize(old.size()));
-    in.close();
-    old[4]=1;
-    const auto hash=storage::checksum(old);
-    memcpy(old.data()+old.size()-4,&hash,4);
-    std::ofstream out(path,std::ios::binary|std::ios::trunc);
-    out.write(old.data(),std::streamsize(old.size()));
-    out.close();
-    assert(storage::read(path,dst) && dst.world.meridian<0 && !dst.orbit.enabled);
-    assert(dst.world.ticks==src.world.ticks && dst.world.kelvin==src.world.kelvin);
+    for(uint32_t version:{1u,2u}) {
+        // Recreate the packed v0.5 and v0.6 layout, including the checksum.
+        std::vector<char> old;
+        auto put=[&](auto v){
+            const auto p=reinterpret_cast<const char*>(&v);
+            old.insert(old.end(),p,p+sizeof(v));
+        };
+        put(storage::magic); put(version); put(uint32_t(count));
+        put(uint32_t(src.mode)); put(uint32_t(0)); put(src.world.ticks);
+        put(src.camera.x); put(src.camera.span); put(src.camera.shift);
+        for(int i=0;i<count;++i) put(201.);
+        if(version==2) {
+            put(uint32_t(1)); put(uint32_t(2)); put(1.7);
+            put(2.); put(-.8); put(1.75);
+        }
+        put(uint32_t(0));
+        const auto hash=storage::checksum(old);
+        memcpy(old.data()+old.size()-4,&hash,4);
+        std::ofstream out(path,std::ios::binary|std::ios::trunc);
+        out.write(old.data(),std::streamsize(old.size()));
+        out.close();
+        assert(storage::read(path,dst) && dst.orbit.enabled==(version==2));
+        assert(dst.world.ticks==src.world.ticks && dst.world.temperature(0)==201.);
+        assert(storage::write(path,dst));
+        auto backup=path; backup+=".pre-0.7";
+        assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
+    }
     assert(std::filesystem::remove(path));
 }
 int main() {
+    assert(atlas.load());
     checkOrbit();
     checkGeography();
     checkSave();
-    std::puts("MOLA, globe picking, solar day, orbit, seasons, polar light, v0.5 saves passed.");
+    std::puts("MOLA, globe picking, solar day, orbit, seasons, polar light, v0.5 and v0.6 saves passed.");
 }

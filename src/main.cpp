@@ -6,10 +6,11 @@
 #include <string>
 #include "d3d.hpp"
 #include "save.hpp"
+#include "panel.hpp"
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.6.0";
+constexpr wchar_t title[]=L"Марс · v0.7.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -34,12 +35,71 @@ POINT previous{};
 double targetSpan = camera.span, focus=0;
 ULONGLONG updated=0;
 
+std::unique_ptr<mars::Climate> observed;
+uint64_t lastGeneration=0;
+HWND panel=nullptr;
+int layer=0;
+mars::Chart chart=mars::Chart::natural;
+
+mars::Vec centerPoint(double time) {
+    return orbit.enabled ? mars::radial(orbit.facing(time),orbit.latitude) :
+                           mars::Track(mars::surveyLon).at(camera.x);
+}
+void refreshFields() {
+    if(sim->readClimate(lastGeneration,*observed) || mars::fields.chart!=chart)
+        mars::fields.update(*observed,chart);
+}
+LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
+    if(msg==WM_ERASEBKGND) return 1;
+    if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
+    if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
+        if(key==VK_ESCAPE || key=='I') { ShowWindow(w,SW_HIDE); return 0; }
+        if(key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
+            PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
+            return 0;
+        }
+    }
+    if(msg!=WM_PAINT) return DefWindowProcW(w,msg,key,data);
+    PAINTSTRUCT paintInfo{};
+    HDC dc=BeginPaint(w,&paintInfo);
+    RECT client{}; GetClientRect(w,&client);
+    HDC buffer=CreateCompatibleDC(dc);
+    HBITMAP imageBuffer=CreateCompatibleBitmap(dc,mars::panelWidth,mars::panelHeight);
+    auto previousBitmap=SelectObject(buffer,imageBuffer);
+    refreshFields();
+    mars::drawPanel(buffer,*observed,centerPoint(shownTime),layer,chart);
+    SetStretchBltMode(dc,HALFTONE);
+    SetBrushOrgEx(dc,0,0,nullptr);
+    StretchBlt(dc,0,0,client.right,client.bottom,buffer,0,0,mars::panelWidth,mars::panelHeight,SRCCOPY);
+    SelectObject(buffer,previousBitmap);
+    DeleteObject(imageBuffer);
+    DeleteDC(buffer);
+    EndPaint(w,&paintInfo);
+    return 0;
+}
+void openPanel(HWND w) {
+    if(!panel) {
+        RECT work{};
+        SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
+        const double factor=mars::clamp(fmin((work.right-work.left-20.)/mars::panelWidth,
+                                  (work.bottom-work.top-55.)/mars::panelHeight),.4,1.);
+        const DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME;
+        RECT size{0,0,LONG(mars::panelWidth*factor),LONG(mars::panelHeight*factor)};
+        AdjustWindowRectEx(&size,style,FALSE,WS_EX_TOOLWINDOW);
+        const int width=size.right-size.left;
+        panel=CreateWindowExW(WS_EX_TOOLWINDOW,L"MarsStats",L"Состояние планеты",style,
+                              work.right-width-8,work.top+8,width,size.bottom-size.top,
+                              w,nullptr,GetModuleHandleW(nullptr),nullptr);
+    }
+    if(panel) ShowWindow(panel,IsWindowVisible(panel)?SW_HIDE:SW_SHOWNOACTIVATE);
+}
+
 void caption(HWND w) {
     wchar_t text[512]{};
     const auto now=GetTickCount64();
     const auto info=sim->sample(camera.x);
     const auto status=notice && now<noticeEnd ? notice : info.paused ? L"Пауза" : L"";
-    const auto mode=orbit.enabled ? L"Глобус" : L"Разрез";
+    const auto mode=orbit.enabled ? (chart==mars::Chart::natural?L"Глобус":mars::legends[int(chart)]) : L"Разрез";
     const mars::Sun sun(info.display);
     const auto p=orbit.enabled ? mars::radial(orbit.facing(info.display),orbit.latitude) :
                                 mars::Track(mars::surveyLon).at(camera.x);
@@ -58,7 +118,12 @@ void caption(HWND w) {
         swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
            title,status,gpu ? (warp ? L"D3D11 WARP" : L"D3D11") : L"CPU",fps,frameMs,
            geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);
-    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   F1 · управление",title,status,geo);
+    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   I · атмосфера   F1 · помощь",title,status,geo);
+    if(panel && IsWindowVisible(panel)) {
+        wchar_t label[56]{};
+        swprintf_s(label,L"   |   Слой %d",layer+1);
+        wcscat_s(text,label);
+    }
     SetWindowTextW(w,text);
 }
 
@@ -91,6 +156,7 @@ bool restore(const fs::path& path,int width,int h) {
     if(path.empty() || !mars::storage::read(path,state)) return false;
     mars::atlas.select(state.world.meridian);
     sim->restore(state.world);
+    chart=mars::Chart::natural;
     orbit=state.orbit;
     camera=state.camera;
     if(width>0 && h>0) camera.span=camera.boundedSpan(camera.span,width,h);
@@ -130,6 +196,7 @@ void switchView(HWND w,bool original=false) {
             orbit.zoom=1.;
         }
     }
+    chart=mars::Chart::natural;
     targetSpan=camera.span;
     timer(w,false);
     notice=nullptr;
@@ -203,6 +270,7 @@ void paint(HWND w,int width,int rows) {
         const double threshold=detail.threshold(dragging || ticking);
         reduced=threshold>1.1;
         shownTime=sim->sample(camera.x).display;
+        refreshFields();
         const mars::Sun sun(shownTime);
         if(gpu && !(orbit.enabled ? gpu->globe(width,rows,orbit,shownTime) :
                    gpu->render(width,rows,camera,scaleMode,dpi,sun,threshold))) {
@@ -299,7 +367,41 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 timer(w,true);
             }
             return 0;
+        case WM_SYSKEYDOWN:
+            if(key==VK_F10 && !(data&(1L<<29))) {
+                SendMessageW(w,WM_KEYDOWN,key,data);
+                return 0;
+            }
+            break;
+        case WM_SYSKEYUP:
+            if(key==VK_F10 && !(data&(1L<<29))) return 0;
+            break;
         case WM_KEYDOWN:
+            if(key=='I' || key==VK_PRIOR || key==VK_NEXT) {
+                if(data & (1L<<30)) return 0;
+                if(key=='I') openPanel(w);
+                else {
+                    if(!panel || !IsWindowVisible(panel)) openPanel(w);
+                    layer=(layer+(key==VK_PRIOR?1:7))%8;
+                    if(panel) InvalidateRect(panel,nullptr,FALSE);
+                }
+                caption(w);
+                return 0;
+            }
+            if(key==VK_F2 || key==VK_F4 || key==VK_F6 || key==VK_F7 ||
+               key==VK_F8 || key==VK_F10 || key==VK_F11) {
+                if(data & (1L<<30)) return 0;
+                if(!orbit.enabled) switchView(w);
+                using mars::Chart;
+                chart=key==VK_F4 ? Chart::temperature : key==VK_F6 ? Chart::pressure :
+                      key==VK_F7 ? Chart::humidity : key==VK_F8 ? Chart::soil :
+                      key==VK_F10 ? Chart::water : key==VK_F11 ? Chart::dry : Chart::natural;
+                refreshFields();
+                if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
+                caption(w);
+                invalidate(w);
+                return 0;
+            }
             if(key==VK_TAB || key==VK_HOME || key=='T' || key=='Y' || (key>='1' && key<='4') || key==VK_F1) {
                 if(data & (1L<<30)) return 0;
                 if(key==VK_F1) {
@@ -311,6 +413,9 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"Y    Следующий сезон     ·     1–4    ×60 / ×600 / ×3600 / ×36000\n"
                         L"В заголовке показаны координаты центра, местное солнечное\n"
                         L"время, сезон в этом полушарии и солнечная долгота Ls.\n\n"
+                        L"I    Состав атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
+                        L"F2    Рельеф     F4    Температура воздуха     F6    Давление\n"
+                        L"F7    Влажность     F8    Вода в грунте     F10 / F11    Лёд H₂O / CO₂\n\n"
                         L"F5    Сохранить     ·     F9    Загрузить",title,MB_OK);
                 } else if(key==VK_TAB || key==VK_HOME) switchView(w,key==VK_HOME);
                 else changeTime(w,key);
@@ -358,6 +463,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 frames=0;
                 lastReport=now;
                 caption(w);
+                if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
                 if(now>=noticeEnd) notice=nullptr;
             }
             if(key==3) autosaveWorld();
@@ -379,6 +485,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
 int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
     SetProcessDPIAware();
     if(!mars::atlas.load()) return 3;
+    observed=std::make_unique<mars::Climate>();
     orbit.enabled=true;
     sim=std::make_unique<mars::Simulation>();
     sim->configure(-1.,1);
@@ -389,6 +496,10 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
     cls.lpfnWndProc=windowProc;
     cls.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));
     if(!RegisterClassW(&cls)) return 1;
+    auto stats=cls;
+    stats.lpszClassName=L"MarsStats";
+    stats.lpfnWndProc=panelProc;
+    if(!RegisterClassW(&stats)) return 4;
     RECT bounds{};
     SystemParametersInfoW(SPI_GETWORKAREA,0,&bounds,0);
     int w=(bounds.right-bounds.left)*9/10,h=(bounds.bottom-bounds.top)*9/10;

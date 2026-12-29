@@ -26,7 +26,7 @@ bool measure(std::ofstream& report,const char* scene,double limit,Work work) {
 int main() {
     std::ofstream report("build/performance.md");
     if(!report) return 1;
-    report<<"### Mars v0.6.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
+    report<<"### Mars v0.7.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
           <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
     Surface s;
     if(!s.resize(1920,1080)) return 1;
@@ -46,10 +46,11 @@ int main() {
             return s.pixels[i*3813];
         });
     }
+    if(!atlas.load()) return 1;
     World world;
-    ok &= measure(report,"Thermal step (11,520 samples)",5.,[&](int i){
+    ok &= measure(report,"Global climate (7,200 cells)",5.,[&](int i){
         world.advance();
-        return unsigned(world.kelvin[i]*1000.);
+        return unsigned(world.climate.cells[i].ground*1000.);
     });
     std::printf("Cache: %llu hits / %llu misses. Sample %u\n",
                 (unsigned long long)cache.hits,(unsigned long long)cache.misses,sample);

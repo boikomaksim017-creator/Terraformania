@@ -1,10 +1,11 @@
 #pragma once
-#include "terrain.hpp"
+#include "maps.hpp"
 #include <vector>
 
 namespace mars {
 struct Light {
     float surface,soil,sky,twilight;
+    float water,dry,burial,pad;
 };
 
 // Project the 3D solar vector onto the vertical plane of the section.
@@ -36,7 +37,11 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
         double soil=.085+.33*sky+.56*power*sqrt(fmax(0.,altitude));
         double air=.045+power*(.52*sky+.55*sqrt(fmax(0.,altitude)));
         const double toward=saturate(.45+along*(x/double(view.w)-.5)*1.1);
-        out[x]={float(lit),float(soil),float(air),float(low*toward*toward*(1.-smooth(cam.span/100000.)))};
+        const auto pos=track.at(cam.x+a*radius);
+        const auto depth=fields.depth[cellIndex(pos.longitude(),pos.latitude())];
+        const float burial=float(saturate((depth.dry+depth.water)*20.));
+        out[x]={float(lit),float(soil),float(air),float(low*toward*toward*(1.-smooth(cam.span/100000.))),
+                float(scale*depth.water),float(scale*depth.dry),burial,0};
     }
 }
 inline Pixel exposure(Pixel c,const Light& s,float depth) {
@@ -67,13 +72,26 @@ struct Gain {
 inline void illuminate(Surface& view,const Camera& camera,const Sun& sun,std::vector<Light>& light) {
     lighting(view,camera,sun,light);
     const float inv=1.f/float(fmax(1.8,fmin(10.,view.h*.025/camera.span)));
-    struct Column { Gain air,ground; int first,last,end; };
-    std::vector<Column> columns(view.w);
+    struct ExposureRange { Gain air,ground; int first,last,end; };
+    std::vector<ExposureRange> columns(view.w);
     auto gain=[](float v){return unsigned(v*4096+.5f);};
     for(int x=0;x<view.w;++x) {
         const auto& s=light[x];
         float k=s.twilight, night=fmaxf(0,1-s.sky*4);
         const auto& e=view.edge[x];
+        // MOLA describes the top surface. Ice replaces the upper material
+        // down to its physical depth; CO2 rests on top of water ice.
+        if(s.water+s.dry>0 && e.top<view.h && e.bottom>0) {
+            const int a=int(fmax(0.,floor(e.top)));
+            const int b=int(fmin(fmin(e.bottom,view.h),ceil(e.top+s.water+s.dry)));
+            for(int y=a;y<b;++y) {
+                double d=y-e.top;
+                double amount=saturate(fmin(1.,s.water+s.dry-d)-fmax(0.,-d));
+                double dry=saturate(fmin(1.,s.dry-d)-fmax(0.,-d));
+                auto& p=view.pixels[size_t(y)*view.w+x];
+                p=mix(p,mix(0x9ca6a8,0xe2ddd1,dry/fmax(.001,amount)),amount);
+            }
+        }
         columns[x]={{gain(s.sky*(1.015f-.49f*k)),gain(s.sky*(1.18f+.13f*k)),gain(s.sky*(1.28f+.77f*k)),
                      gain(1.5f+5*night),gain(3.5f+9*night),gain(6.5f+32*k+17*night)},
                     {gain(s.soil),gain(s.soil*1.04f),gain(s.soil*1.10f),2048,6144,14336},

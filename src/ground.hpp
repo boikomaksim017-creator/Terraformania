@@ -142,7 +142,7 @@ struct Ground {
                 p=mix(p,dark,.72*smooth((y-line)/(.45*height)));
                 if(light) p=exposure(p,light[i],0);
                 Pixel& dest=view.pixels[size_t(j)*view.w+i];
-                dest=mix(dest,p,opacity*coverage);
+                dest=mix(dest,p,opacity*coverage*(light ? 1.-light[i].burial : 1.));
             }
         }
     }

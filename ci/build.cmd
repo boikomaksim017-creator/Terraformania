@@ -17,8 +17,7 @@ set "FLAGS=/nologo /std:c++17 /utf-8 /O2 /MT /EHsc /W4"
 set "GRAPHICS=d3d11.lib dxgi.lib d3dcompiler.lib"
 cl %FLAGS% ..\src\main.cpp atlas.res user32.lib gdi32.lib %GRAPHICS% /link /SUBSYSTEM:WINDOWS /MACHINE:X64 /OUT:Mars.exe || exit /b 1
 rem The tests use assert, including in optimized builds.
-for %%t in (relief scale ground engine performance) do (
-    cl %FLAGS% /UNDEBUG ..\tests\%%t.cpp /Fe:%%t.exe || exit /b 1
+for %%t in (relief scale ground engine performance planet climate) do (
+    cl %FLAGS% /UNDEBUG ..\tests\%%t.cpp atlas.res /Fe:%%t.exe || exit /b 1
 )
-cl %FLAGS% /UNDEBUG ..\tests\planet.cpp atlas.res /Fe:planet.exe || exit /b 1
-cl %FLAGS% ..\ci\frames.cpp atlas.res gdiplus.lib %GRAPHICS% /Fe:frames.exe || exit /b 1
+cl %FLAGS% ..\ci\frames.cpp atlas.res gdiplus.lib gdi32.lib user32.lib %GRAPHICS% /Fe:frames.exe || exit /b 1

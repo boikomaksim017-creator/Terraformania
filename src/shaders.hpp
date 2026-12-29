@@ -17,8 +17,10 @@ struct Rect { float4 bounds, colour; };
 StructuredBuffer<float2> edges : register(t0);
 StructuredBuffer<Rock> rocks : register(t1);
 StructuredBuffer<Rect> marks : register(t2);
-StructuredBuffer<float4> sunlight : register(t3);
+struct Lighting { float4 gain, deposit; };
+StructuredBuffer<Lighting> sunlight : register(t3);
 Texture2D<float4> atlas : register(t4);
+Texture2D<float4> climate : register(t5);
 SamplerState linearMap : register(s0);
 struct Vertex { float4 pos : SV_POSITION; nointerpolation uint id : TEXCOORD0; };
 
@@ -119,13 +121,20 @@ float3 globe(float2 p) {
     float dust=curve((light+.11)/.34);
     float power=sqrt((.63*direct+.37*direct/(mu+direct+.04)+.034*dust)*solar.w);
     float air=(1.-mu)*(1.-mu)*(1.-mu)*dust;
-    lat*=57.295779513;
-    float winter=upAxis.w*(lat>0 ? 1. : -1.);
-    float plateau=lat>0 ? mat.w+3.75 : mat.w-3.25;
-    float permanent=curve((abs(lat)-77.)/5.)*curve(.57+plateau*1.35+1.6*(mat.z-.85));
-    float frost=max(permanent,curve((abs(lat)-77.+10.*winter+.62*plateau+5.*(mat.z-.9))/6.));
+    float4 cell=climate.SampleLevel(linearMap,float2(lon,-2.*lat)/6.28318530718+float2(0,.5),0);
+    if(rightAxis.w>.5) {
+        float t=cell.z*4.;
+        float3 c=t<1. ? lerp(rgb(0x122637),rgb(0x236377),t) :
+                 t<2. ? lerp(rgb(0x236377),rgb(0x609786),t-1.) :
+                 t<3. ? lerp(rgb(0x609786),rgb(0xdab275),t-2.) :
+                        lerp(rgb(0xdab275),rgb(0xf5ebca),t-3.);
+        return lerp(space,c*clamp(.97-.19*mat.x+.14*mat.y,.73,1.),saturate(zz*front.w*.5));
+    }
+    float cover=cell.y+(1.-cell.y)*cell.x;
+    float frost=cover*clamp(.89+.25*(mat.z-.85)+.055*cell.y,.61,.985);
+    float mist=cell.w*.1*dust;
     float base=mat.z*(1.-frost);
-    float3 colour=float3(.015,.019,.026)+power*(base*float3(.98,.594,.385)+frost*float3(.95,.93,.87))
+    float3 colour=float3(.015,.019,.026)+mist+power*(base*float3(.98,.594,.385)+frost*float3(.95,.93,.87))
                   +air*float3(.19,.145,.12);
     return lerp(space,saturate(colour),saturate(zz*front.w*.5));
 }
@@ -142,11 +151,17 @@ float4 psMain(Vertex v) : SV_TARGET {
     int x=int(v.pos.x);
     if(layer==1) {
         float4 c=stone(v.pos.xy,rocks[v.id]);
-        return float4(expose(c.rgb,sunlight[x],0),c.a);
+        return float4(expose(c.rgb,sunlight[x].gain,0),c.a*(1.-sunlight[x].deposit.z));
     }
     float2 edge=edges[x];
     float depth=v.pos.y>=edge.y ? -1. : (v.pos.y-edge.x)/clamp(scale*.025,1.8,10.);
-    return float4(expose(landscape(v.pos.xy),sunlight[x],depth),1.);
+    float2 cap=sunlight[x].deposit.xy;
+    float d=floor(v.pos.y)-edge.x;
+    float amount=saturate(min(1.,cap.x+cap.y-d)-max(0.,-d));
+    float dry=saturate(min(1.,cap.y-d)-max(0.,-d));
+    float3 ice=lerp(rgb(0x9ca6a8),rgb(0xe2ddd1),dry/max(.001,amount));
+    float3 soil=lerp(landscape(v.pos.xy),ice,v.pos.y<edge.y ? amount : 0.);
+    return float4(expose(soil,sunlight[x].gain,depth),1.);
 }
 )HLSL";
 } // namespace mars

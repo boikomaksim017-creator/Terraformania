@@ -9,6 +9,8 @@ using std::max;
 #undef max
 #include <cstdio>
 #include "../src/d3d.hpp"
+#include "../src/world.hpp"
+#include "../src/panel.hpp"
 
 int main() {
     Gdiplus::GdiplusStartupInput input;
@@ -20,27 +22,49 @@ int main() {
     Camera camera;
     Surface view,reference;
     if(!atlas.load()) return 10;
+    World initial,daily,calendar;
+    daily.integrate(uint64_t(solSeconds/6.));
+    calendar.nextSeason();
+    const auto summer=calendar.climate;
+    calendar.nextSeason();
+    calendar.nextSeason();
+    const auto& winter=calendar.climate;
     DirectRenderer gpu;
     if(!gpu.init(nullptr,D3D_DRIVER_TYPE_WARP)) {
         std::puts("Could not start Direct3D 11 WARP");
         return 4;
     }
-    struct Scene { const wchar_t* name; int width,height; double span; ScaleMode mode; double time; double lat; };
+    struct Scene { const wchar_t* name; int width,height; double span; ScaleMode mode; double time; double lat; Chart chart=Chart::natural; };
     const Scene scenes[]={
         {L"planet.png",1440,960,0,ScaleMode::hidden,0,12},
-        {L"rotation.png",1200,820,0,ScaleMode::hidden,sidereal*.25,12},
+        {L"rotation.png",1440,960,0,ScaleMode::hidden,sidereal*.25,12},
         {L"north.png",1200,820,0,ScaleMode::hidden,seasonTime(90*deg),74},
         {L"south.png",1200,820,0,ScaleMode::hidden,seasonTime(270*deg),-74},
+        {L"temperature.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::temperature},
+        {L"pressure.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::pressure},
+        {L"humidity.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::humidity},
+        {L"soil.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::soil},
+        {L"water.png",1200,820,0,ScaleMode::hidden,seasonTime(90*deg),74,Chart::water},
+        {L"dry.png",1200,820,0,ScaleMode::hidden,seasonTime(270*deg),74,Chart::dry},
         {L"terrain.png",960,480,camera.span,ScaleMode::grid,0,0},
         {L"twilight.png",960,480,camera.span,ScaleMode::grid,.055*solSeconds,0},
         {L"night.png",960,480,camera.span,ScaleMode::grid,.5*solSeconds,0},
         {L"rocks.png",1280,720,10,ScaleMode::ruler,0,0},
-        {L"closeup.png",1100,640,Camera::minSpan,ScaleMode::grid,0,0}
+        {L"closeup.png",1100,640,Camera::minSpan,ScaleMode::grid,0,0},
+        {L"ice.png",1100,640,2400.,ScaleMode::grid,seasonTime(90*deg),90}
     };
     int result=0;
     for(const auto& scene:scenes) {
         if(!reference.resize(scene.width,scene.height)) { result=2; break; }
         const Sun sun(scene.time);
+        if(scene.time==seasonTime(90*deg)) fields.update(summer,scene.chart);
+        else if(scene.time==seasonTime(270*deg)) fields.update(winter,scene.chart);
+        else if(scene.time==daily.seconds()) fields.update(daily.climate,scene.chart);
+        else {
+            auto step=initial;
+            step.integrate(uint64_t(scene.time/6.));
+            fields.update(step.climate,scene.chart);
+        }
         if(scene.span==0.) {
             Orbit orbit;
             orbit.latitude=scene.lat*deg;
@@ -48,6 +72,7 @@ int main() {
             drawGlobe(reference,orbit,scene.time);
             if(!gpu.globe(scene.width,scene.height,orbit,scene.time)) return 11;
         } else {
+            if(scene.lat==90.) { atlas.select(0.); camera.x=length*.25; }
             camera.span=scene.span;
             drawLandscape(reference,camera,nullptr,1.1,&sun);
             drawScale(reference,camera,scene.mode);
@@ -81,7 +106,18 @@ int main() {
         if(frame.Save(scene.name,&png,nullptr)!=Gdiplus::Ok) { result=3; break; }
         std::printf("%ls %dx%d\n",scene.name,view.w,view.h);
     }
-    if(!result && (!gpu.cache.misses || gpu.builds!=3)) result=8;
+    if(!result && (!gpu.cache.misses || gpu.builds!=4)) result=8;
+    {
+        Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
+        {
+            Gdiplus::Graphics graphics(&panel);
+            HDC dc=graphics.GetHDC();
+            if(!dc) return 12;
+            drawPanel(dc,daily.climate,radial(270.*deg,12.*deg),0,Chart::humidity);
+            graphics.ReleaseHDC(dc);
+        }
+        if(panel.Save(L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
+    }
     Gdiplus::GdiplusShutdown(token);
     return result;
 }

@@ -47,7 +47,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.6.0'
+            Wait-MarsTitle 'v0.7.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -58,12 +58,37 @@ try {
                 Send-MarsKey 0x20 # Space
                 Wait-MarsTitle 'Пауза'
                 Wait-MarsTitle 'Глобус'
+                Send-MarsKey 0x49 # I
+                Wait-MarsTitle 'Слой 1'
+                Send-MarsKey 0x21 # Page Up
+                Wait-MarsTitle 'Слой 2'
+                Send-MarsKey 0x22 # Page Down
+                Wait-MarsTitle 'Слой 1'
+                Send-MarsKey 0x49
+                Send-MarsKey 0x73
+                Wait-MarsTitle 'Воздух'
+                Send-MarsKey 0x75
+                Wait-MarsTitle 'Давление'
+                Send-MarsKey 0x76
+                Wait-MarsTitle 'Влажность'
+                Send-MarsKey 0x77
+                Wait-MarsTitle 'Вода в грунте'
+                Send-MarsKey 0x79
+                Wait-MarsTitle 'Лёд H₂O'
+                Send-MarsKey 0x7A
+                Wait-MarsTitle 'Лёд CO₂'
+                Send-MarsKey 0x71
+                Wait-MarsTitle 'Глобус'
                 Send-MarsKey 0x59 # Y, first northern summer
                 Wait-MarsTitle 'Ls 90'
                 Send-MarsKey 0x33 # speed 3
                 Wait-MarsTitle '×3600'
                 Send-MarsKey 0x54 # T, quarter sol
                 if (-not [MarsWindow]::SelectCenter($app.MainWindowHandle)) { throw 'Globe click failed' }
+                Wait-MarsTitle 'Разрез'
+                Send-MarsKey 0x76 # F7 from section
+                Wait-MarsTitle 'Влажность'
+                Send-MarsKey 0x09
                 Wait-MarsTitle 'Разрез'
                 Send-MarsKey 0x4D # M
                 Send-MarsKey 0x74 # F5
