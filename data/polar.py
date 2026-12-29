@@ -39,9 +39,15 @@ def north():
     error, index = cKDTree(scale).query(c)
     h = 2000 * (1 - index / 87)
     # The pale summit saturates at the top of the printed key.
-    white = c.min(2) > 190
+    white = c.min(2) > 218
     h[white] = 2000
-    z = repair(h, (error < 65) | white, outline, 3)
+    # The ochre cartographic outline was antialiased against grey. Its
+    # blended hue maps to the *thickest* part of the ice colour key.
+    # Mask this line and dark contours, then interpolate from valid pixels.
+    edge = nd.distance_transform_edt(outline) <= 6
+    clean = ((error < 60) | white) & ~(edge & (h > 1350))
+    clean &= (h > 185) | (c[:, :, 2] > c[:, :, 1] * 1.7)
+    z = repair(h, clean, outline, 3)
     return z, 160.72 + 660 - 667, 364.10 - 250, .23838, 1.59
 
 

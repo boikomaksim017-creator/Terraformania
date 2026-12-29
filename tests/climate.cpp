@@ -80,7 +80,11 @@ static void checkGlaciers() {
     const double north=initial.waterCap[0]/densityIce/1.e9,south=initial.waterCap[1]/densityIce/1.e9;
     std::printf("SHARAD %.0f km3, MARSIS %.0f km3; %.1f m at 81.01 N, 357.82 E\n",
                 north,south,h(357.82,81.01));
-    assert(north>800000 && north<860000 && south>1400000 && south<1800000);
+    // Grade against the published totals and lock the digitised grid.
+    assert(fabs(north-821000.)<.08*821000. && fabs(south-1600000.)<200000.);
+    assert(fabs(north-777883.)<5. && fabs(south-1793222.)<5.);
+    // The thin ochre outline in panel e is not a second kilometre-high rim.
+    for(int row=45;row<=48;++row) assert(atlas.polar[row*iceW]<180);
     assert(air.sheet.motion(radial(deg,-85.90*deg),air.cells).mmPerYear>0.);
     assert(Glacier::mobility(1000.,200.)>Glacier::mobility(1000.,165.));
     assert(Glacier::mobility(0.,190.)==0.);
