@@ -2,11 +2,12 @@
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
-#include "terrain.hpp"
+#include "scale.hpp"
 
 namespace {
 mars::Surface image;
 mars::Camera camera;
+mars::ScaleMode scaleMode=mars::ScaleMode::ruler;
 bool dirty=true, dragging=false, ticking=false;
 bool keys[256]{};
 POINT previous{};
@@ -55,7 +56,11 @@ void paint(HWND w,int width,int rows) {
     PAINTSTRUCT ps{};
     HDC dc=BeginPaint(w,&ps);
     if(width>0 && rows>0 && image.resize(width,rows)) {
-        if(dirty) {image.draw(camera);dirty=false;}
+        if(dirty) {
+            image.draw(camera);
+            mars::drawScale(image,camera,scaleMode,GetDeviceCaps(dc,LOGPIXELSX));
+            dirty=false;
+        }
         BITMAPINFO b{};
         b.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
         b.bmiHeader.biWidth=width;
@@ -120,7 +125,12 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             }
             return 0;
         case WM_KEYDOWN:
-            if(key==VK_HOME) {
+            if(key=='M') {
+                if(!(data & (1L<<30))) { // Ignore key repeat.
+                    scaleMode=mars::nextScaleMode(scaleMode);
+                    invalidate(w);
+                }
+            } else if(key==VK_HOME) {
                 camera=mars::Camera{};
                 targetSpan=camera.span;
                 invalidate(w);
