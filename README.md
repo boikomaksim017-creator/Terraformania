@@ -1,5 +1,7 @@
 # Terraformania · Mars
 
+[![Проверка Windows x64](https://github.com/boikomaksim017-creator/Terraformania/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/boikomaksim017-creator/Terraformania/actions/workflows/windows.yml)
+
 Интерактивный разрез Марса длиной около 21 338 км. Камера свободно перемещается вдоль поверхности. При отдалении видна кривизна планеты.
 
 **[Скачать Mars v0.4.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.4.0.zip)**
@@ -34,7 +36,18 @@
 
 Данные находятся в [src/profile.inc](src/profile.inc). Форму и высоту неровностей можно менять в массиве `Relief::bands` в [src/terrain.hpp](src/terrain.hpp), распределение камней — в `Ground::layers` в [src/ground.hpp](src/ground.hpp). В [README.txt](README.txt) приведены координаты разреза и описание исходных данных.
 
-## Сборка и проверка
+## Автоматические сборки Windows x64
+
+GitHub Actions собирает проект при каждой отправке изменений и при обновлении pull request. Для ручной проверки откройте [Mars Windows x64](https://github.com/boikomaksim017-creator/Terraformania/actions/workflows/windows.yml) и выберите **Run workflow**.
+
+В разделе **Artifacts** на странице успешного запуска в течение 14 дней доступны два файла.
+
+- **Mars-Win64.zip** содержит программу, инструкцию, исходники, тесты и историю Git. Проверка распаковывает архив, сверяет файлы, запускает `Mars.exe` и проверяет отклик и штатное закрытие окна.
+- **Mars-previews** содержит четыре PNG-кадра для просмотра планеты, рельефа, камней и сантиметровой сетки. Их рисует сам движок без захвата рабочего стола.
+
+При ошибке откройте задание **windows** и разверните шаг с красной отметкой. Сборка появится в списке файлов только после успешной проверки запуска. Опубликованные версии в `dist` сохраняются отдельно.
+
+## Сборка и проверка на своём компьютере
 
 Откройте **x64 Native Tools Command Prompt for Visual Studio** в корне репозитория и выполните
 

@@ -21,10 +21,15 @@ jobs:
 
       - name: Check terrain, scale, camera and rocks
         run: |
+          $failed = @()
           foreach ($test in 'relief','scale','ground') {
             & "./build/$test.exe"
-            if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error file=tests/$test.cpp::$test failed with exit code $LASTEXITCODE"
+              $failed += $test
+            }
           }
+          if ($failed.Count) { throw "Failed tests: $($failed -join ', ')" }
 
       - name: Render and validate four PNG previews
         run: |
@@ -43,6 +48,7 @@ jobs:
           }
 
       - name: Upload visual checks
+        id: previews
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Mars-previews
@@ -57,12 +63,18 @@ jobs:
         run: ./ci/smoke.ps1
 
       - name: Upload tested Windows ZIP
+        id: package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: build/Mars-Win64.zip
           archive: false
           if-no-files-found: error
           retention-days: 14
+
+      - name: Link verified downloads
+        run: |
+          '### Mars · Windows x64' >> $env:GITHUB_STEP_SUMMARY
+          '[Скачать Mars-Win64.zip](${{ steps.package.outputs.artifact-url }}) · [Четыре контрольных кадра](${{ steps.previews.outputs.artifact-url }})' >> $env:GITHUB_STEP_SUMMARY
 
       - name: Report failed checks
         if: failure()

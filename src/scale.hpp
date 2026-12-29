@@ -29,10 +29,10 @@ inline ScaleBar scaleBar(const Camera& camera, int w, int h, int ui) {
     // Allow a shorter ruler on unusually narrow portrait displays.
     const double limit=fmin(w*.62, fmax(236.*ui, h*.1))/pixelsPerMetre;
     const double limitCm=100*fmin(limit, .10*camera.span*camera.span);
-    int64_t step=1;
-    while(step*10<=limitCm) step*=10;
-    const int multiplier=step*5<=limitCm ? 5 : step*2<=limitCm ? 2 : 1;
-    const int64_t cm=multiplier*step;
+    int64_t decadeCm=1;
+    while(decadeCm*10<=limitCm) decadeCm*=10;
+    const int multiplier=decadeCm*5<=limitCm ? 5 : decadeCm*2<=limitCm ? 2 : 1;
+    const int64_t cm=multiplier*decadeCm;
     const double pixels=cm*.01*pixelsPerMetre;
     int divisions=multiplier==2 ? 4 : 5;
     if(cm==10 && pixels>=90*ui) divisions=10;
