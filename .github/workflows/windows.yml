@@ -19,10 +19,10 @@ jobs:
         shell: cmd
         run: call ci\build.cmd
 
-      - name: Check terrain, camera, scale, simulation and saves
+      - name: Check MOLA, rotation, seasons, polar light, camera and saves
         run: |
           $failed = @()
-          foreach ($test in 'relief','scale','ground','engine') {
+          foreach ($test in 'relief','scale','ground','engine','planet') {
             & "./build/$test.exe"
             if ($LASTEXITCODE -ne 0) {
               Write-Host "::error file=tests/$test.cpp::$test failed with exit code $LASTEXITCODE"
@@ -47,7 +47,9 @@ jobs:
           ../frames.exe
           if ($LASTEXITCODE -ne 0) { throw "Frame rendering failed (exit code $LASTEXITCODE)" }
           Add-Type -AssemblyName System.Drawing
-          foreach ($name in 'planet','terrain','rocks','closeup') {
+          if ((Get-FileHash planet.png).Hash -eq (Get-FileHash rotation.png).Hash) { throw 'Static globe' }
+          if ((Get-FileHash terrain.png).Hash -eq (Get-FileHash night.png).Hash) { throw 'Static sun' }
+          foreach ($name in 'planet','rotation','north','south','terrain','twilight','night','rocks','closeup') {
             $png = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
             try {
               if ($png.GetPixel(10,10) -eq $png.GetPixel($png.Width / 2,$png.Height * 3 / 4)) {
@@ -83,7 +85,7 @@ jobs:
       - name: Link verified downloads
         run: |
           '### Mars · Windows x64' >> $env:GITHUB_STEP_SUMMARY
-          '[Скачать Mars-Win64.zip](${{ steps.package.outputs.artifact-url }}) · [Четыре контрольных кадра](${{ steps.previews.outputs.artifact-url }})' >> $env:GITHUB_STEP_SUMMARY
+          '[Скачать Mars-Win64.zip](${{ steps.package.outputs.artifact-url }}) · [Девять контрольных кадров](${{ steps.previews.outputs.artifact-url }})' >> $env:GITHUB_STEP_SUMMARY
 
       - name: Report failed checks
         if: failure()

@@ -7,48 +7,69 @@
 #include <thread>
 
 namespace mars {
-// The two basis vectors of the MOLA great circle projected into the equatorial
-// plane. A solar phase can be evaluated once per tick for the whole transect.
-struct SunPath {
-    std::array<double,count> east{},north{};
-    SunPath() {
-        const double deg=tau/360.;
-        const double a=17.328125*deg,b=-12.203125*deg,d=(294.796875-226.921875)*deg;
-        const double dot=cos(a)*cos(b)*cos(d)+sin(a)*sin(b);
-        const double norm=sqrt(1.-dot*dot);
+// Cache phase coefficients independently of the selected meridian.
+struct Angles {
+    std::array<double,count> c{},s{};
+    Angles() {
         for(int i=0;i<count;++i) {
-            double u=tau*i/count;
-            east[i]=cos(a)*cos(u)+(cos(b)*cos(d)-cos(a)*dot)/norm*sin(u);
-            north[i]=cos(b)*sin(d)/norm*sin(u);
+            c[i]=cos(tau*i/count);
+            s[i]=sin(tau*i/count);
         }
     }
 };
-
-// One surface heat reservoir per survey sample. This first dry-ground model
-// assumes equinox, constant incoming flux and uniform thermal properties.
-// One fixed 6 s integration step every 100 ms of active running time.
 struct World {
-    static constexpr double sol=88775.244;
+    static constexpr double sol=solSeconds;
+    static constexpr int strides[]={1,10,60,600};
     uint64_t ticks=0;
     bool paused=false;
+    int speed=0;
+    double meridian=-1.;
     std::array<double,count> kelvin;
     World() { kelvin.fill(210.); }
     double seconds() const { return double(ticks)*6.; }
     int index(double x) const { return int(wrap(x)/step+.5)%count; }
-    void advance() {
-        if(paused) return;
-        static const SunPath path;
-        const double phase=-tau*fmod(seconds(),sol)/sol;
-        const double a=cos(phase), b=sin(phase);
-        constexpr double albedo=.25, emissivity=.95, capacity=90000.; // J/(m² K)
-        for(int i=0;i<count;++i) {
-            double& t=kelvin[i];
-            const double light=fmax(0.,a*path.east[i]+b*path.north[i]);
-            const double t2=t*t;
-            const double net=(1.-albedo)*590.*light-emissivity*5.670374419e-8*t2*t2;
-            t+=net*(6./capacity);
+    void integrate(uint64_t steps) {
+        static const Angles angles;
+        const Track track(meridian);
+        constexpr double albedo=.25, emissivity=.95, capacity=90000.;
+        while(steps) {
+            // Bound every thermal integration step to 360 simulated seconds.
+            const uint64_t n=steps<60 ? steps : 60;
+            const Sun sun(seconds()+double(n)*3.);
+            const double a=sun.dir.dot(track.a), b=sun.dir.dot(track.b);
+            for(int i=0;i<count;++i) {
+                double& t=kelvin[i];
+                const double light=fmax(0.,a*angles.c[i]+b*angles.s[i]);
+                const double t2=t*t;
+                const double net=(1.-albedo)*sun.flux*light-emissivity*5.670374419e-8*t2*t2;
+                t+=net*(double(n)*6./capacity);
+            }
+            ticks+=n;
+            steps-=n;
         }
-        ++ticks;
+    }
+    void advance() {
+        if(!paused) integrate(strides[speed]);
+    }
+    void equilibrate(uint64_t target) {
+        // On a geographically new section or a season jump we have no
+        // continuous history. Warm up on the preceding three sols.
+        constexpr uint64_t history=uint64_t(3.*solSeconds/6.);
+        ticks=target>history ? target-history : 0;
+        kelvin.fill(210.);
+        integrate(target-ticks);
+    }
+    void changeTrack(double lon) {
+        if(meridian==lon) return;
+        meridian=lon;
+        equilibrate(ticks);
+    }
+    void nextSeason() {
+        const auto ls=Sun(seconds()).ls;
+        const double goal=seasonTime(double((int(ls/(tau*.25))+1)%4)*tau*.25);
+        double dt=goal-fmod(seconds(),year);
+        if(dt<.001) dt+=year;
+        equilibrate(ticks+uint64_t(ceil(dt/6.)));
     }
 };
 
@@ -63,6 +84,7 @@ class Simulation {
     bool stopping=false;
     uint64_t revision=0;
     double stepMs=0;
+    Clock::time_point lastTick=Clock::now();
     std::thread worker;
 
     void run() {
@@ -76,6 +98,7 @@ class Simulation {
             }
             const auto begin=Clock::now();
             if(!world.paused) world.advance();
+            lastTick=begin;
             stepMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
             next+=interval;
             // Do not simulate a backlog of suspended laptop time.
@@ -92,12 +115,24 @@ public:
     void restore(const World& from) {
         std::lock_guard<std::mutex> lock(guard);
         world=from;
+        lastTick=Clock::now();
         ++revision;
         changed.notify_one();
     }
     void togglePause() {
         std::lock_guard<std::mutex> lock(guard);
         world.paused=!world.paused;
+        lastTick=Clock::now();
+        ++revision;
+        changed.notify_one();
+    }
+    void configure(double meridian,int speed,char jump=0) {
+        std::lock_guard<std::mutex> lock(guard);
+        world.changeTrack(meridian);
+        world.speed=speed;
+        if(jump=='Y') world.nextSeason();
+        if(jump=='T') world.integrate(uint64_t(round(solSeconds/24.)));
+        lastTick=Clock::now();
         ++revision;
         changed.notify_one();
     }
@@ -105,10 +140,12 @@ public:
         std::lock_guard<std::mutex> lock(guard);
         out=world;
     }
-    struct Sample { double seconds,kelvin,ms; bool paused; };
+    struct Sample { double seconds,kelvin,ms; bool paused; int speed; double display; };
     Sample sample(double x) const {
         std::lock_guard<std::mutex> lock(guard);
-        return {world.seconds(),world.kelvin[world.index(x)],stepMs,world.paused};
+        double fraction=world.paused ? 0. : saturate(std::chrono::duration<double>(Clock::now()-lastTick).count()*10.);
+        return {world.seconds(),world.kelvin[world.index(x)],stepMs,world.paused,world.speed,
+                world.seconds()+6.*World::strides[world.speed]*fraction};
     }
 };
 } // namespace mars

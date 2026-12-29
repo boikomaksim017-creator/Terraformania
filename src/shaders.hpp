@@ -10,12 +10,16 @@ cbuffer Scene : register(b0) {
     uint layer;
     float reach;
     float2 padding;
+    float4 front, rightAxis, upAxis, solar;
 };
 struct Rock { float4 shape, profile, surface, facets; };
 struct Rect { float4 bounds, colour; };
 StructuredBuffer<float2> edges : register(t0);
 StructuredBuffer<Rock> rocks : register(t1);
 StructuredBuffer<Rect> marks : register(t2);
+StructuredBuffer<float4> sunlight : register(t3);
+Texture2D<float4> atlas : register(t4);
+SamplerState linearMap : register(s0);
 struct Vertex { float4 pos : SV_POSITION; nointerpolation uint id : TEXCOORD0; };
 
 Vertex vsMain(uint corner : SV_VertexID, uint id : SV_InstanceID) {
@@ -96,10 +100,53 @@ float4 stone(float2 p,Rock rock) {
     float coverage=saturate(min(p.y+.5,bottom)-max(p.y-.5,roof));
     return float4(colour,coverage*opacity);
 }
+float3 globe(float2 p) {
+    float2 xy=(p-screen*.5)*float2(1,-1)/front.w;
+    float zz=1.-dot(xy,xy);
+    float3 space=rgb(0x030507);
+    if(zz<=0) return space;
+    float mu=sqrt(zz);
+    float3 n=rightAxis.xyz*xy.x+upAxis.xyz*xy.y+front.xyz*mu;
+    float lon=atan2(n.y,n.x);
+    float lat=asin(clamp(n.z,-1.,1.));
+    float4 mat=atlas.SampleLevel(linearMap,float2(lon,.0-2.*lat)/6.28318530718+float2(0,.5),0);
+    float axial=max(.00001,length(n.xy));
+    float3 east=float3(-n.y,n.x,0.)/axial;
+    float3 north=float3(-n.z*n.xy/axial,axial);
+    float light=dot(n,solar.xyz);
+    float local=(light-mat.x*dot(east,solar.xyz)-mat.y*dot(north,solar.xyz))/sqrt(1.+dot(mat.xy,mat.xy));
+    float direct=max(0.,local)*curve((light+.014)/.07);
+    float dust=curve((light+.11)/.34);
+    float power=sqrt((.63*direct+.37*direct/(mu+direct+.04)+.034*dust)*solar.w);
+    float air=(1.-mu)*(1.-mu)*(1.-mu)*dust;
+    lat*=57.295779513;
+    float winter=upAxis.w*(lat>0 ? 1. : -1.);
+    float plateau=lat>0 ? mat.w+3.75 : mat.w-3.25;
+    float permanent=curve((abs(lat)-77.)/5.)*curve(.57+plateau*1.35+1.6*(mat.z-.85));
+    float frost=max(permanent,curve((abs(lat)-77.+10.*winter+.62*plateau+5.*(mat.z-.9))/6.));
+    float base=mat.z*(1.-frost);
+    float3 colour=float3(.015,.019,.026)+power*(base*float3(.98,.594,.385)+frost*float3(.95,.93,.87))
+                  +air*float3(.19,.145,.12);
+    return lerp(space,saturate(colour),saturate(zz*front.w*.5));
+}
+float3 expose(float3 c,float4 light,float depth) {
+    if(depth<0) {
+        float k=light.w;
+        return c*light.z*float3(1.015-.49*k,1.18+.13*k,1.28+.77*k)+(float3(1,3,6+32*k)+float3(5,9,17)*max(0.,1.-light.z*4.))/255.;
+    }
+    return c*lerp(light.x,light.y,saturate(depth))*float3(1,1.04,1.10)+float3(0,1,3)/255.;
+}
 float4 psMain(Vertex v) : SV_TARGET {
-    if(layer==1) return stone(v.pos.xy,rocks[v.id]);
+    if(layer==3) return float4(globe(v.pos.xy),1.);
     if(layer==2) return marks[v.id].colour;
-    return float4(landscape(v.pos.xy),1.);
+    int x=int(v.pos.x);
+    if(layer==1) {
+        float4 c=stone(v.pos.xy,rocks[v.id]);
+        return float4(expose(c.rgb,sunlight[x],0),c.a);
+    }
+    float2 edge=edges[x];
+    float depth=v.pos.y>=edge.y ? -1. : (v.pos.y-edge.x)/clamp(scale*.025,1.8,10.);
+    return float4(expose(landscape(v.pos.xy),sunlight[x],depth),1.);
 }
 )HLSL";
 } // namespace mars

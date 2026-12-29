@@ -1,5 +1,5 @@
 #pragma once
-#include "terrain.hpp"
+#include "light.hpp"
 #include <vector>
 
 namespace mars {
@@ -8,11 +8,13 @@ namespace mars {
 struct StoneCache {
     struct Entry { double x=0, width=0, elevation=0, slope=0; };
     std::vector<Entry> slots=std::vector<Entry>(8192);
+    unsigned surveyVersion=0;
     double resolution=0;
     uint64_t hits=0, misses=0;
 
     Entry sample(double x,double width,double scale,uint32_t key,Relief& relief) {
-        if(resolution!=scale) {
+        if(resolution!=scale || surveyVersion!=surveyId) {
+            surveyVersion=surveyId;
             for(auto& slot:slots) slot.width=0;
             resolution=scale;
         }
@@ -109,7 +111,7 @@ struct Ground {
         emit(Stone{cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut});
     }
 
-    void raster(const Stone& stone) {
+    void raster(const Stone& stone,const Light* light=nullptr) {
         const auto& [cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut]=stone;
         const int first=int(fmax(0.,floor(cx-size*.5)));
         const int last=int(fmin(view.w,ceil(cx+size*.5)));
@@ -138,6 +140,7 @@ struct Ground {
                         v<0 ? lit : v<cut*(u-peak) ? side : face;
                 const double coverage=saturate(fmin(j+1.,bottom)-fmax(double(j),roof));
                 p=mix(p,dark,.72*smooth((y-line)/(.45*height)));
+                if(light) p=exposure(p,light[i],0);
                 Pixel& dest=view.pixels[size_t(j)*view.w+i];
                 dest=mix(dest,p,opacity*coverage);
             }
@@ -181,12 +184,14 @@ struct Detail {
 };
 
 inline void drawLandscape(Surface& surface,const Camera& camera,StoneCache* cache=nullptr,
-                          double threshold=1.1) {
+                          double threshold=1.1,const Sun* sun=nullptr) {
     surface.draw(camera);
+    std::vector<Light> light;
     if(surface.pixels && surface.w>=2 && camera.span<surface.h*.5) {
         Ground terrain(surface,camera);
         terrain.soil();
-        terrain.stones(cache,threshold,[&](const Stone& rock){terrain.raster(rock);});
-    }
+        if(sun) illuminate(surface,camera,*sun,light);
+        terrain.stones(cache,threshold,[&](const Stone& rock){terrain.raster(rock,sun?light.data():nullptr);});
+    } else if(surface.pixels && sun) illuminate(surface,camera,*sun,light);
 }
 } // namespace mars

@@ -10,6 +10,16 @@ using System.Runtime.InteropServices;
 public static class MarsWindow {
     [DllImport("user32.dll", EntryPoint="PostMessageW")]
     public static extern bool Post(IntPtr window, uint message, UIntPtr key, IntPtr data);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Bounds { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")]
+    static extern bool GetClientRect(IntPtr window, out Bounds rect);
+    public static bool SelectCenter(IntPtr window) {
+        Bounds r;
+        if(!GetClientRect(window, out r)) return false;
+        IntPtr xy = new IntPtr((r.Right / 2) | ((r.Bottom / 2) << 16));
+        return Post(window,0x201,new UIntPtr(1),xy) && Post(window,0x202,UIntPtr.Zero,xy);
+    }
 }
 '@
 function Send-MarsKey([int]$code) {
@@ -37,7 +47,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.5.0'
+            Wait-MarsTitle 'v0.6.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -47,14 +57,25 @@ try {
             if ($mode -eq 'default') {
                 Send-MarsKey 0x20 # Space
                 Wait-MarsTitle 'Пауза'
+                Wait-MarsTitle 'Глобус'
+                Send-MarsKey 0x59 # Y, first northern summer
+                Wait-MarsTitle 'Ls 90'
+                Send-MarsKey 0x33 # speed 3
+                Wait-MarsTitle '×3600'
+                Send-MarsKey 0x54 # T, quarter sol
+                if (-not [MarsWindow]::SelectCenter($app.MainWindowHandle)) { throw 'Globe click failed' }
+                Wait-MarsTitle 'Разрез'
                 Send-MarsKey 0x4D # M
                 Send-MarsKey 0x74 # F5
                 Wait-MarsTitle 'Сохранено'
                 $expected = (Get-FileHash $manual).Hash
             }
-            Send-MarsKey 0x4D
+            Send-MarsKey 0x09 # Tab
+            Wait-MarsTitle 'Глобус'
             Send-MarsKey 0x78 # F9
             Wait-MarsTitle 'Загружено'
+            Wait-MarsTitle 'Разрез'
+            Wait-MarsTitle '×3600'
             if (-not $app.CloseMainWindow()) { throw 'Window rejected WM_CLOSE' }
             if (-not $app.WaitForExit(10000)) { throw 'Shutdown timed out' }
             if ($app.ExitCode -ne 0) { throw "Exit code $($app.ExitCode)" }

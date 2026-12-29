@@ -26,7 +26,7 @@ bool measure(std::ofstream& report,const char* scene,double limit,Work work) {
 int main() {
     std::ofstream report("build/performance.md");
     if(!report) return 1;
-    report<<"### Mars v0.5.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
+    report<<"### Mars v0.6.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
           <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
     Surface s;
     if(!s.resize(1920,1080)) return 1;
@@ -38,9 +38,10 @@ int main() {
     bool ok=true;
     for(auto scene:scenes) {
         camera.span=scene.span;
+        Sun sun(12000.);
         ok &= measure(report,scene.name,scene.limit,[&](int i){
             camera.pan(1.75,0,s.h);
-            drawLandscape(s,camera,&cache);
+            drawLandscape(s,camera,&cache,1.1,&sun);
             drawScale(s,camera,ScaleMode::grid);
             return s.pixels[i*3813];
         });

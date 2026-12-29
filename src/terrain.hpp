@@ -1,14 +1,11 @@
 #pragma once
-#include <math.h>
+#include "astro.hpp"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 namespace mars {
 using Pixel = uint32_t;
-constexpr double tau = 6.283185307179586;
-constexpr double radius = 3396000.0;
-constexpr double length = tau * radius;
 constexpr short heights[] = {
 #include "profile.inc"
 };
@@ -17,9 +14,10 @@ static_assert(count == 11520);
 constexpr double step = length / count;
 constexpr double start = 2344.0 * step;
 
-inline double clamp(double x, double a, double b) { return x < a ? a : (x > b ? b : x); }
-inline double saturate(double x) { return clamp(x,0,1); }
-inline double smooth(double x) { x = saturate(x); return x*x*(3-2*x); }
+// Owned by the render thread. A change of section invalidates cached geometry.
+inline const short* survey=heights;
+inline unsigned surveyId=0;
+inline double surveyLon=-1.;
 inline double wrap(double x) { return x - length * floor(x / length); }
 inline double tangent(double a, double b) { return a*b <= 0 ? 0 : 2*a*b/(a+b); }
 inline uint32_t mixBits(uint32_t v) {
@@ -34,8 +32,8 @@ inline double measuredHeight(double x) {
     int i = int(t);
     double f = t - i;
     if (i == count) i = 0;
-    double a = heights[i ? i-1 : count-1], b = heights[i];
-    double c = heights[(i+1)%count], d = heights[(i+2)%count];
+    double a = survey[i ? i-1 : count-1], b = survey[i];
+    double c = survey[(i+1)%count], d = survey[(i+2)%count];
     double m = tangent(b-a,c-b), n = tangent(c-b,d-c);
     return b + f * (m + f * (3*(c-b)-2*m-n + f*(m+n-2*(c-b))));
 }
