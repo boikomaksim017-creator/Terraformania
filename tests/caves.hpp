@@ -27,10 +27,28 @@ inline void checkCaveExchange(World& w) {
     assert(!geom.sunlit(axis,unit(geom.site+geom.north*2.)));
     Sun sun;
     sun.dir=geom.site;
-    const auto noon=LightBudget(plan,geom,sun,Sky(sun),false,.7);
+    const auto noon=LightBudget(plan,geom,sun,Sky(sun),.7);
     assert(noon.watts[faces+Floor]>0. && fabs(noon.power/(.7*sun.flux*plan.mouth)-1.)<2.e-6);
     sun.dir=geom.site*(-1.);
-    assert(LightBudget(plan,geom,sun,Sky(sun),false,.7).power==0.);
+    assert(LightBudget(plan,geom,sun,Sky(sun),.7).power==0.);
+
+    // A seasonal coarse interval still ends in real daylight or
+    // darkness at each opening, including far from the camera.
+    {
+        auto coarse=w.climate;
+        constexpr double dt=6.*(uint64_t(solSeconds/6.)/3);
+        coarse.advance(dt*.5,dt,true);
+        const Sun last(dt-.5*dt/ceil(dt/3600.));
+        int night=0,day=0;
+        for(int id=0;id<caveCount;++id) {
+            double q=0.;
+            for(double value:coarse.caves[id].light) q+=value;
+            const double angle=caverns()[id].site.dot(last.dir);
+            if(angle<0.) { assert(q==0.); ++night; }
+            if(angle>.1 && q>0.) ++day;
+        }
+        assert(day>0 && night>0);
+    }
 
     // Reservoir flows at equal total pressure, then after a pressure pulse.
     for(double p:{610.,6000.,100000.}) {

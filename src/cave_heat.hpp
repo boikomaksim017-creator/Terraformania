@@ -27,15 +27,8 @@ struct LightBudget {
     Fractions watts{}; // direct absorbed, per patch
     double power=0.;
     LightBudget()=default;
-    LightBudget(const Plan& g,const Cavern& c,const Sun& sun,const Sky& sky,bool daily,double absorption) {
-        if(daily) {
-            constexpr int samples=12;
-            const double cosD=cos(sun.declination);
-            for(int j=0;j<samples;++j) {
-                const double angle=c.site.longitude()+tau*(j+.5)/samples;
-                g.beam(watts,c,{cosD*cos(angle),cosD*sin(angle),sun.dir.z},1./samples);
-            }
-        } else g.beam(watts,c,sun.dir,sky.transmission(c.site));
+    LightBudget(const Plan& g,const Cavern& c,const Sun& sun,const Sky& sky,double absorption) {
+        g.beam(watts,c,sun.dir,sky.transmission(c.site));
         for(auto& q:watts) { q*=sun.flux*absorption*g.mouth; power+=q; }
     }
 };

@@ -20,8 +20,8 @@ struct World {
     int index(double x) const { return int(wrap(x)/step+.5)%count; }
     double temperature(double x) const { return climate.at(Track(meridian).at(x)).ground; }
     uint64_t integratePart(uint64_t steps,bool seasonal) {
-        // For long calendar jumps use the analytical diurnal mean of
-        // insolation. Retain all reservoirs and resolve the last two sols.
+        // Use mean daily light away from cave columns during long
+        // jumps. Resolve the final sols everywhere, retaining all stocks.
         constexpr uint64_t fullDay=uint64_t(solSeconds/6.);
         const bool average=seasonal && steps>3*fullDay;
         // Resolve latent and sensible heat exchange several times per sol
@@ -107,7 +107,7 @@ public:
         // Close only the accumulated interval before changing the load.
         if(c.pending>0.) {
             Climate::exchange(c,c.sunlight/c.pending,c.pending,grid()[i].inertia,&world.climate,i,
-                              world.seconds()-.5*c.pending,false,world.climate.gradient(i));
+                              world.seconds()-.5*c.pending,world.climate.gradient(i));
             c.observe(c.nearAir,false);
             c.pending=c.sunlight=0.;
         }
