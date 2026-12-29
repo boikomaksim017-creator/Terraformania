@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.10.0";
+constexpr wchar_t title[]=L"Марс · v0.11.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -39,6 +39,15 @@ std::unique_ptr<mars::Climate> observed;
 uint64_t lastGeneration=0;
 HWND panel=nullptr;
 int selectedLayer=0;
+// A calendar jump runs in short batches on a private copy. The previous
+// world remains available to the renderer and autosave until completion.
+struct Jump {
+    mars::World next;
+    uint64_t first=0,goal=0;
+    int event=-2;
+    double phase=0.;
+};
+std::unique_ptr<Jump> jump;
 mars::Chart chart=mars::Chart::natural;
 
 mars::Vec centerPoint(double time) {
@@ -55,6 +64,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_ERASEBKGND) return 1;
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
+        if(key==VK_ESCAPE && jump) { PostMessageW(GetWindow(w,GW_OWNER),msg,key,data); return 0; }
         if(key==VK_ESCAPE || key=='I') { ShowWindow(w,SW_HIDE); return 0; }
         if(key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
            key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
@@ -99,6 +109,12 @@ void openPanel(HWND w) {
 
 void caption(HWND w) {
     wchar_t text[512]{};
+    if(jump) {
+        const double percent=100.*double(jump->next.ticks-jump->first)/double(jump->goal-jump->first);
+        swprintf_s(text,L"%ls   |   Расчёт атмосферы   %.0f %%   ·   Esc отменить переход",title,percent);
+        SetWindowTextW(w,text);
+        return;
+    }
     const auto now=GetTickCount64();
     const auto info=sim->sample(camera.x);
     const auto status=notice && now<noticeEnd ? notice : info.paused ? L"Пауза" : L"";
@@ -257,9 +273,7 @@ void spaceView(HWND w,int target) {
     caption(w);
     invalidate(w);
 }
-void siteEvent(HWND w,WPARAM key) {
-    const int id=key=='E' ? (keys[VK_SHIFT] ? 1 : 0) : -1;
-    if(key!='J') sim->event(id);
+void showEvent(HWND w,int id) {
     const auto time=sim->sample(camera.x).seconds;
     refreshFields();
     if(id<0) {
@@ -277,16 +291,51 @@ void siteEvent(HWND w,WPARAM key) {
         caption(w);
     }
 }
+void startJump(HWND w,WPARAM key) {
+    timer(w,false);
+    if(dragging) ReleaseCapture();
+    jump=std::make_unique<Jump>();
+    const bool running=!sim->sample(camera.x).paused;
+    if(running) sim->togglePause();
+    auto& next=jump->next;
+    sim->snapshot(next);
+    next.paused=!running;
+    jump->first=next.ticks;
+    jump->phase=orbit.facing(next.seconds())-mars::Sun(next.seconds()).dir.longitude();
+    if(key=='Y') jump->goal=next.nextSeasonTick();
+    else {
+        const int id=key=='E' ? (keys[VK_SHIFT] ? 1 : 0) : -1;
+        jump->event=id;
+        jump->goal=id<0 ? mars::Impact::when(mars::Impact::countAt(next.ticks)) :
+                          mars::nextTransit(next.ticks,id);
+    }
+    notice=nullptr;
+    caption(w);
+}
+void stepJump(HWND w) {
+    const auto deadline=GetTickCount64()+55;
+    auto& next=jump->next;
+    while(next.ticks<jump->goal && GetTickCount64()<deadline)
+        next.integratePart(jump->goal-next.ticks,true);
+    if(next.ticks<jump->goal) { caption(w); return; }
+    const int id=jump->event;
+    if(id!=-2) next.paused=true;
+    else if(orbit.enabled && !orbit.target) {
+        const auto t=next.seconds();
+        orbit.longitude=mars::positive(mars::Sun(t).dir.longitude()+jump->phase+mars::spin(t));
+    }
+    sim->restore(next);
+    jump.reset();
+    if(id!=-2) showEvent(w,id);
+    caption(w);
+    invalidate(w);
+    if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
+}
 void changeTime(HWND w,WPARAM key) {
     const auto info=sim->sample(camera.x);
     int speed=key>='1' && key<='4'?int(key-'1'):info.speed;
-    const auto phase=orbit.facing(info.display)-mars::Sun(info.display).dir.longitude();
+    if(key=='Y') { startJump(w,key); return; }
     sim->configure(mars::surveyLon,speed,char(key));
-    if(key=='Y' && orbit.enabled && !orbit.target) {
-        // Keep the terminator in view when jumping by several months.
-        const auto t=sim->sample(camera.x).display;
-        orbit.longitude=mars::positive(mars::Sun(t).dir.longitude()+phase+mars::spin(t));
-    }
     caption(w);
     invalidate(w);
 }
@@ -372,6 +421,17 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     RECT rect{};
     GetClientRect(w,&rect);
     const int width=rect.right,h=rect.bottom;
+    if(jump) {
+        if(msg==WM_TIMER && key==4) { stepJump(w); return 0; }
+        if(msg==WM_KEYDOWN && key==VK_ESCAPE) {
+            if(!jump->next.paused) sim->togglePause();
+            jump.reset();
+            caption(w);
+            invalidate(w);
+            return 0;
+        }
+        if(msg==WM_KEYDOWN || msg==WM_MOUSEWHEEL || msg==WM_LBUTTONDOWN || msg==WM_MOUSEMOVE) return 0;
+    }
     switch(msg) {
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: paint(w,width,h); return 0;
@@ -451,7 +511,8 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 if(key=='O') spaceView(w,0);
                 else if(key=='P') spaceView(w,orbit.target==1 ? 2 : 1);
                 else if(key==VK_OEM_PERIOD) changeTime(w,'.');
-                else siteEvent(w,key);
+                else if(key=='J') showEvent(w,-1);
+                else startJump(w,key);
                 if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
                 return 0;
             }
@@ -506,11 +567,11 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"B    Следующее падение    ·    J    Последний кратер\n"
                         L"E и B переводят время вперёд и включают паузу. Точка    +6 с\n\n"
                         L"Пробел    Пауза     ·     T    Вперёд на четверть сола\n"
-                        L"Y    Следующий сезон     ·     1–4    ×60 / ×600 / ×3600 / ×36000\n"
+                        L"Y    Следующий сезон    Esc    Отменить переход     ·     1–4    ×60 / ×600 / ×3600 / ×36000\n"
                         L"В заголовке показаны координаты центра, местное солнечное\n"
                         L"время, сезон в этом полушарии и солнечная долгота Ls.\n\n"
                         L"G    Разрезы ледников на севере и юге, по очереди\n"
-                        L"I    Состав атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
+                        L"I    Профиль атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
                         L"F2    Рельеф     F4    Температура воздуха     F6    Давление\n"
                         L"F7    Влажность     F8    Вода в грунте     F10 / F11    Лёд H₂O / CO₂\n\n"
                         L"F5    Сохранить     ·     F9    Загрузить",title,MB_OK);

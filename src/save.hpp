@@ -21,7 +21,7 @@ struct Save {
 
 namespace storage {
 namespace fs=std::filesystem;
-constexpr uint32_t version=7;
+constexpr uint32_t version=8;
 constexpr uint32_t magic=0x5352414d; // MARS, little endian
 constexpr size_t legacyBytes=6*sizeof(uint32_t)+sizeof(uint64_t)+(count+3)*sizeof(double);
 constexpr size_t v2Bytes=legacyBytes+2*sizeof(uint32_t)+4*sizeof(double);
@@ -29,9 +29,14 @@ constexpr size_t v3Bytes=v2Bytes-count*sizeof(double)+3*sizeof(uint32_t)+cellCou
 constexpr size_t v4Bytes=v3Bytes+(2*cellCount+iceSize)*sizeof(double);
 constexpr size_t v5Bytes=v4Bytes+6*cellCount*sizeof(double);
 constexpr size_t v6Bytes=v5Bytes+sizeof(uint32_t)+sizeof(double)+sizeof(uint64_t);
-constexpr size_t bytes=v6Bytes+3*cellCount*sizeof(double);
-template<class C,class IO> inline void spectrum(C& c,IO io) {
-    io(c.absorb); io(c.back); io(c.out);
+constexpr size_t v7Bytes=v6Bytes+3*cellCount*sizeof(double);
+constexpr size_t bytes=v6Bytes+(2+layerCount*(gasCount+2))*cellCount*sizeof(double);
+template<class C,class IO> inline void profile(C& c,IO io) {
+    io(c.pending); io(c.sunlight);
+    for(auto& l:c.layers) {
+        for(auto& v:l.gas) io(v);
+        io(l.temperature); io(l.cloud);
+    }
 }
 template<class C,class IO> inline void thermal(C& c,IO io) {
     io(c.substrate); io(c.nearAir);
@@ -87,17 +92,17 @@ inline bool write(const fs::path& path,const Save& s) {
     put(uint32_t(s.orbit.target));
     put(s.world.climate.history.escaped);
     put(s.world.climate.history.start);
-    for(const auto& c:s.world.climate.cells) spectrum(c,put);
+    for(const auto& c:s.world.climate.cells) profile(c,put);
     if(data.size()!=bytes-4) return false;
     put(uint32_t(0));
     const auto hash=checksum(data);
     memcpy(data.data()+bytes-4,&hash,4);
-    // Retain a v0.5–v0.9 file once, before the first format upgrade.
+    // Retain a v0.5–v0.10 file once, before the first format upgrade.
     std::error_code err;
     const auto old=fs::file_size(path,err);
-    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes || old==v4Bytes || old==v5Bytes || old==v6Bytes)) {
+    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes || old==v4Bytes || old==v5Bytes || old==v6Bytes || old==v7Bytes)) {
         auto backup=path;
-        backup+=(old==v6Bytes ? ".pre-0.10" : old==v5Bytes ? ".pre-0.9" : old==v4Bytes ? ".pre-0.8.1" : old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
+        backup+=(old==v7Bytes ? ".pre-0.11" : old==v6Bytes ? ".pre-0.10" : old==v5Bytes ? ".pre-0.9" : old==v4Bytes ? ".pre-0.8.1" : old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
         fs::copy_file(path,backup,fs::copy_options::skip_existing,err);
         if(err) return false;
     }
@@ -127,7 +132,7 @@ inline bool write(const fs::path& path,const Save& s) {
 inline bool read(const fs::path& path,Save& dest) {
     std::ifstream in(path,std::ios::binary|std::ios::ate);
     const auto size=std::streamoff(in.tellg());
-    if(size!=std::streamoff(bytes) && size!=std::streamoff(v6Bytes) && size!=std::streamoff(v5Bytes) && size!=std::streamoff(v4Bytes) && size!=std::streamoff(v3Bytes) &&
+    if(size!=std::streamoff(bytes) && size!=std::streamoff(v7Bytes) && size!=std::streamoff(v6Bytes) && size!=std::streamoff(v5Bytes) && size!=std::streamoff(v4Bytes) && size!=std::streamoff(v3Bytes) &&
         size!=std::streamoff(legacyBytes) && size!=std::streamoff(v2Bytes)) return false;
     std::vector<char> data(static_cast<size_t>(size));
     in.seekg(0);
@@ -142,7 +147,7 @@ inline bool read(const fs::path& path,Save& dest) {
     };
     uint32_t tag,format,n,mode,paused;
     get(tag); get(format); get(n); get(mode); get(paused);
-    if(tag!=magic || !((format==version && data.size()==bytes) || (format==6 && data.size()==v6Bytes) || (format==5 && data.size()==v5Bytes) || (format==4 && data.size()==v4Bytes) ||
+    if(tag!=magic || !((format==version && data.size()==bytes) || (format==7 && data.size()==v7Bytes) || (format==6 && data.size()==v6Bytes) || (format==5 && data.size()==v5Bytes) || (format==4 && data.size()==v4Bytes) ||
         (format==3 && data.size()==v3Bytes) ||
         (format==1 && data.size()==legacyBytes) || (format==2 && data.size()==v2Bytes)) || n!=count || mode>2 || paused>1) return false;
     Save s;
@@ -176,7 +181,7 @@ inline bool read(const fs::path& path,Save& dest) {
             // net accumulation or erosion, gases, temperatures and CO2.
             for(int i=0;i<cellCount;++i) {
                 auto& c=climate.cells[i];
-                if(!c.valid()) return false;
+                if(!c.validBase()) return false;
                 const auto& site=grid()[i];
                 const double lat=site.normal.latitude()/deg;
                 const double plateau=site.elevation*.001+(lat>0 ? 3.75 : -3.25);
@@ -216,7 +221,7 @@ inline bool read(const fs::path& path,Save& dest) {
         for(auto& c:s.world.climate.cells) {
             c.substrate=.5*(c.ground+c.air);
             c.nearAir=.75*c.ground+.25*c.air;
-            c.observe(surfaceAir(c,Mixture(c.gas)),true);
+            c.observe(c.nearAir,true);
         }
     }
     auto& history=s.world.climate.history;
@@ -227,11 +232,20 @@ inline bool read(const fs::path& path,Save& dest) {
         if(target>2) return false;
         s.orbit.target=int(target);
         get(history.escaped); get(history.start);
-        if(format>=7) for(auto& c:s.world.climate.cells) spectrum(c,get);
+        if(format==7) for(int i=0;i<cellCount;++i) {
+            double absorb,back,out;
+            get(absorb); get(back); get(out);
+            if(!(absorb>=0. && absorb<=1. && back>=0. && back<=10000. && out>=0. && out<=10000.)) return false;
+        }
+        if(format>=8) for(auto& c:s.world.climate.cells) profile(c,get);
     } else {
         // Do not retroactively crater an imported landscape.
         history.start=history.impacts;
         history.escaped=0;
+    }
+    if(format<8) for(auto& c:s.world.climate.cells) {
+        if(!c.validBase()) return false;
+        c.stratify();
     }
     if(off!=data.size()-4 || !valid(s)) return false;
     dest=s;

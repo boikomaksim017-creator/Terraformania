@@ -98,85 +98,105 @@ struct Tables {
 };
 inline Tables tables;
 
-// Random overlap of different molecular line lists in each band.
-// Curtis-Godson equivalent path, mean pressure p_s/2 by column mass.
-// CIA integrates n_i n_j dz for an exponential column, not mass alone.
-struct Depth { Spectrum lines{},pairsOnly{}; };
-inline Depth absorption(const Column& c,const Mixture& mix) {
-    Depth out;
-    Axis t=interval(temps,c.air),p=interval(pressures,.5*mix.pressure());
+// Random overlap, with one equivalent path per species. Using the full
+// absorber path once avoids counting the same saturated line eight times.
+using Slabs=std::array<Spectrum,layerCount>;
+inline Slabs absorption(const Column& c,const Mixture& mix) {
+    Slabs depth{};
     constexpr double diffusivity=1.66, avogadro=6.02214076e23;
-    for(int i=0;i<8;++i)
-        tables.addGas(out.lines,i,t,p,diffusivity*c.gas[lineGas[i]]);
-    const double height=gasConstant*c.air/(gravity*mix.molar());
-    for(int i=0;i<6;++i) {
-        const auto x=pairs[i][0],y=pairs[i][1];
-        if(!c.gas[x] || !c.gas[y]) continue;
-        double path=diffusivity*avogadro*avogadro*(c.gas[x]/gases[x].molar)
-                   *(c.gas[y]/gases[y].molar)/(2.*height);
-        for(int b=0;b<bands;++b)
-            out.pairsOnly[b]+=path*((1.-t.weight)*tables.cia[i][t.index][b]+t.weight*tables.cia[i][t.index+1][b]);
+    const auto& grid=sigmaGrid;
+    for(int i=0;i<8;++i) {
+        const Gas id=lineGas[i];
+        if(!c.gas[id]) continue;
+        double temperature=0.,pressure=0.,weights[layerCount];
+        for(int j=0;j<layerCount;++j) {
+            weights[j]=c.layers[j].gas[id]/c.gas[id];
+            temperature+=weights[j]*c.layers[j].temperature;
+            pressure+=weights[j]*grid.mid[j];
+        }
+        Spectrum line{};
+        tables.addGas(line,i,interval(temps,temperature),interval(pressures,pressure*mix.pressure()),
+                      diffusivity*c.gas[id]);
+        for(int j=0;j<layerCount;++j)
+            for(int b=0;b<bands;++b) depth[j][b]+=weights[j]*line[b];
     }
-    return out;
+    // Collision opacity: column molecules of x times local number
+    // density of y, integrated at the mass midpoint of each slab.
+    for(int j=0;j<layerCount;++j) {
+        const auto& l=c.layers[j];
+        const auto t=interval(temps,l.temperature);
+        const double factor=diffusivity*avogadro*avogadro*mix.pressure()*grid.mid[j]/
+                            (gasConstant*l.temperature*Mixture(l.gas).moles);
+        for(int i=0;i<6;++i) {
+            const Gas x=pairs[i][0],y=pairs[i][1];
+            if(!l.gas[x] || !l.gas[y]) continue;
+            const double path=factor*(l.gas[x]/gases[x].molar)*(l.gas[y]/gases[y].molar);
+            const auto& k=tables.cia[i];
+            for(int b=0;b<bands;++b)
+                depth[j][b]+=path*((1.-t.weight)*k[t.index][b]+t.weight*k[t.index+1][b]);
+        }
+    }
+    return depth;
 }
 
+inline Spectrum fractions(double temp) {
+    const int index=int(clamp(temp,1.,planckSize-2.));
+    const double ratio=saturate(temp-index);
+    Spectrum f;
+    for(int b=0;b<bands;++b)
+        f[b]=(1.-ratio)*tables.planck[index][b]+ratio*tables.planck[index+1][b];
+    return f;
+}
+
+// Each sweep deposits exactly the incoming minus outgoing energy in
+// each volume. Linearise emission at fixed Planck weights for long steps.
+// dt=0 evaluates simultaneous fluxes for diagnostics without changing state.
 struct Radiation {
-    double down=0.,up=0.,absorbed=0.,space=0.,reflectedEscape=0.;
+    Slabs absorptance;
+    double down=0.,space=0.;
+    std::array<double,layerCount> heating{};
     double toGround() const { return emissivity*down; }
-    double airLoss() const { return toGround()+up+reflectedEscape; }
+    Radiation(const Column& c,const Mixture& mix):absorptance(absorption(c,mix)) {
+        for(auto& row:absorptance) for(auto& a:row) a=1.-exp(-a);
+    }
+    void pass(const Stratum& l,int j,Spectrum& beam,double dt) {
+        const double t=l.temperature;
+        const auto f=fractions(t);
+        const auto& a=absorptance[j];
+        double receive=0.,emit=0.;
+        for(int b=0;b<bands;++b) {
+            receive+=a[b]*beam[b];
+            emit+=a[b]*f[b];
+        }
+        const double power=flux(t);
+        emit*=power;
+        const double response=dt ? 4.*dt/(t*Mixture(l.gas).capacity) : 0.;
+        const double net=(receive-emit)/(1.+response*emit);
+        const double source=power*(1.+response*net);
+        for(int b=0;b<bands;++b) beam[b]+=a[b]*(source*f[b]-beam[b]);
+        heating[j]+=net;
+    }
+    Spectrum beam{};
+    void downward(const Column& c,double dt) {
+        for(int j=layerCount-1;j>=0;--j) pass(c.layers[j],j,beam,dt);
+        for(double v:beam) down+=v;
+    }
+    void upward(const Column& c,double outgoing,double dt) {
+        const auto f=fractions(c.ground);
+        double tail=1.;
+        for(int b=0;b<bands;++b) {
+            beam[b]=(1.-emissivity)*beam[b]+outgoing*f[b];
+            tail-=f[b];
+        }
+        for(int j=0;j<layerCount;++j) pass(c.layers[j],j,beam,dt);
+        space=tail*outgoing;
+        for(double v:beam) space+=v;
+    }
 };
 inline Radiation transfer(const Column& c,const Mixture& mix) {
-    const auto depth=absorption(c,mix);
-    Spectrum trans,up{},down{};
-    trans.fill(1.);
-    double left=1.;
-    for(int j=0;j<layerCount;++j) {
-        const double z=boundaries[j];
-        const double temperature=profileTemperature(c,mix,z);
-        const double h=gasConstant*temperature/(gravity*mix.molar());
-        const double next=j==layerCount-1 ? 0. : left*exp((z-boundaries[j+1])/h);
-        const double mass=left-next, square=mass*(left+next);
-        const int t=int(clamp(temperature,1.,planckSize-2.));
-        const double frac=saturate(temperature-t);
-        const double power=flux(temperature);
-        for(int b=0;b<bands;++b) {
-            const double x=mass*depth.lines[b]+square*depth.pairsOnly[b];
-            const double pass=exp(-x);
-            const double emitted=(1.-pass)*power*((1.-frac)*tables.planck[t][b]+frac*tables.planck[t+1][b]);
-            down[b]+=trans[b]*emitted;
-            up[b]=up[b]*pass+emitted;
-            trans[b]*=pass;
-        }
-        left=next;
-    }
-    Radiation r;
-    const int g=int(clamp(c.ground,1.,planckSize-2.));
-    const double f=saturate(c.ground-g),outgoing=emissivity*flux(c.ground);
-    for(int b=0;b<bands;++b) {
-        r.down+=down[b];
-        r.up+=up[b];
-        r.reflectedEscape+=(1.-emissivity)*down[b]*trans[b];
-        r.absorbed+=outgoing*(1.-trans[b])*((1.-f)*tables.planck[g][b]+f*tables.planck[g+1][b]);
-    }
-    r.space=outgoing-r.absorbed+r.up+r.reflectedEscape;
-    return r;
-}
-// Ten-minute spectral update. Thermal fluxes change at every integrator
-// step. Keep the ratios in the world so reloads preserve intermediate steps.
-inline Radiation evaluate(Column& c,const Mixture& mix,bool update) {
-    const double air=flux(c.air),ground=emissivity*flux(c.ground);
-    if(update || (c.back==0. && c.absorb==0.)) {
-        auto r=transfer(c,mix);
-        c.absorb=r.absorbed/ground;
-        c.back=r.down/air;
-        c.out=(r.up+r.reflectedEscape)/air;
-        return r;
-    }
-    Radiation r;
-    r.absorbed=c.absorb*ground;
-    r.down=c.back*air;
-    r.up=c.out*air;
-    r.space=ground-r.absorbed+r.up;
+    Radiation r(c,mix);
+    r.downward(c,0.);
+    r.upward(c,emissivity*flux(c.ground),0.);
     return r;
 }
 } // namespace mars::ir

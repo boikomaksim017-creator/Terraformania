@@ -1,0 +1,213 @@
+#pragma once
+#include "air.hpp"
+
+namespace mars::vertical {
+
+// Advection during pressure-coordinate remapping. A donor passes its own
+// composition, ice and enthalpy. No temperature profile is imposed.
+inline void move(Stratum& src,Stratum& dst,double mass) {
+    const Mixture a(src.gas),b(dst.gas);
+    const double part=mass/a.mass;
+    for(int k=0;k<gasCount;++k) {
+        const double sent=part*src.gas[k];
+        src.gas[k]-=sent;
+        dst.gas[k]+=sent;
+    }
+    const double ice=part*src.cloud;
+    src.cloud-=ice;
+    dst.cloud+=ice;
+    const double added=part*a.capacity;
+    dst.temperature+=(src.temperature-dst.temperature)*added/(b.capacity+added);
+}
+inline void remap(Profile& layers) {
+    double mass[layerCount],sum=0.;
+    for(int j=0;j<layerCount;++j) sum+=mass[j]=Mixture(layers[j].gas).mass;
+    // Sweep surplus up, then supply deficits from above. Work in
+    // cumulative mass coordinates so intermediate layers cannot empty.
+    double fluxes[layerCount-1],surplus=0.;
+    for(int j=0;j<layerCount-1;++j) {
+        surplus+=mass[j]-sum*sigmaGrid.part[j];
+        fluxes[j]=surplus;
+    }
+    // A flux may cross more than one thin layer in a single long step.
+    // Inward flows precede outward flows at a local maximum of divergence.
+    for(int j=0;j<layerCount-1;++j)
+        if(fluxes[j]>0.) move(layers[j],layers[j+1],fluxes[j]);
+    for(int j=layerCount-2;j>=0;--j)
+        if(fluxes[j]<0.) move(layers[j+1],layers[j],-fluxes[j]);
+}
+
+// Poisson law T2/T1 for a reversible displacement of a dry parcel.
+inline double adiabatic(const Mixture& mix,double logPressureRatio) {
+    return exp(gasConstant*mix.moles/mix.capacity*logPressureRatio);
+}
+
+// Solve the conservative tridiagonal system from the top down, then
+// back-substitute from the surface. Adjacent volumes exchange an equal
+// mass in each direction. Heat transport uses adiabatic displacement.
+struct Transport {
+    double mass[layerCount],cp[layerCount],ratio[layerCount],flow[layerCount]{};
+    double offset[layerCount],slope[layerCount];
+    double surface=0.,reference=0.;
+    Transport(const Profile& p,double dt,double soil,double contact) {
+        double molar[layerCount],t[layerCount],heat[layerCount];
+        for(int j=0;j<layerCount;++j) {
+            const Mixture a(p[j].gas);
+            mass[j]=a.mass;
+            cp[j]=a.capacity/a.mass;
+            molar[j]=a.molar();
+            t[j]=p[j].temperature;
+            heat[j]=t[j]*a.capacity;
+            ratio[j]=j ? adiabatic(Mixture(p[j-1].gas),-sigmaGrid.logStep[j]) : 1.;
+        }
+        // Predictor for buoyancy, including contact with the ground.
+        const double lowerHeat=mass[0]*cp[0];
+        t[0]=(heat[0]+contact*dt*soil)/(lowerHeat+dt*contact);
+        for(int j=1;j<layerCount;++j) {
+            const double h=gasConstant*.5*(t[j-1]/molar[j-1]+t[j]/molar[j])/gravity;
+            const double dz=h*sigmaGrid.logStep[j];
+            const double height=-h*log(sigmaGrid.edge[j]);
+            const double mixing=.4*height/(1.+.4*height/150.);
+            // Density contrast at the receiving pressure, including molar mass.
+            const double buoyancy=gravity*(ratio[j]*t[j-1]*molar[j]/(t[j]*molar[j-1])-1.);
+            const double frequency2=-buoyancy/dz;
+            constexpr double velocity=.2; // assumed unresolved shear velocity, m/s
+            const double background=velocity*mixing/
+                (1.+fmax(0.,frequency2)*mixing*mixing/(velocity*velocity));
+            const double convective=mixing*mixing*sqrt(fmax(0.,-frequency2));
+            const double density=mass[j-1]*sigmaGrid.edge[j]/(h*sigmaGrid.part[j-1]);
+            flow[j]=dt*(background+convective)*density/dz;
+        }
+    }
+    void solve(Profile& p,double dt,double contact) {
+        // Solve for mass fractions of all gases and cloud ice using one
+        // factorisation. Incoming and outgoing fluxes cancel at every face.
+        double energy[layerCount],link[layerCount],above=0.;
+        for(int j=layerCount-1;j>=0;--j) {
+            auto& l=p[j];
+            energy[j]=mass[j]*cp[j]*l.temperature;
+            const double d=mass[j]+above+flow[j];
+            link[j]=flow[j]/d;
+            for(int k=0;k<gasCount;++k) {
+                if(j+1<layerCount) l.gas[k]+=flow[j+1]*p[j+1].gas[k];
+                l.gas[k]/=d;
+            }
+            if(j+1<layerCount) l.cloud+=flow[j+1]*p[j+1].cloud;
+            l.cloud/=d;
+            above=flow[j]*(mass[j]+above)/d;
+        }
+        for(int j=0;j<layerCount;++j) {
+            if(j) {
+                for(int k=0;k<gasCount;++k) p[j].gas[k]+=link[j]*p[j-1].gas[k];
+                p[j].cloud+=link[j]*p[j-1].cloud;
+            }
+        }
+        // Flux through interface j: G_j (ratio_j T_{j-1} - T_j).
+        // T_j = offset_j + slope_j T_{j-1}. For the first layer
+        // T_{-1} is the unknown soil temperature.
+        double load=0.,source=0.;
+        for(int j=layerCount-1;j>=0;--j) {
+            auto& l=p[j];
+            for(double& v:l.gas) v*=mass[j];
+            l.cloud*=mass[j];
+            const double cap=Mixture(l.gas).capacity;
+            const double coupling=j ? flow[j]*.5*(cp[j-1]+cp[j]) : dt*contact;
+            const double d=cap+load+coupling;
+            offset[j]=(energy[j]+source)/d;
+            slope[j]=coupling*ratio[j]/d;
+            source=coupling*offset[j];
+            load=coupling*ratio[j]*(cap+load)/d;
+        }
+        surface=load/dt;
+        reference=load>0. ? source/load : 0.;
+    }
+    void finish(Profile& p,double soil) const {
+        for(int j=0;j<layerCount;++j) {
+            soil=offset[j]+slope[j]*soil;
+            p[j].temperature=soil;
+        }
+    }
+};
+
+// Water vapour in saturation equilibrium with suspended ice. Use the
+// latent heat solution, never a floor on the displayed temperature.
+inline double condense(Stratum& l,double pressure) {
+    const Mixture m(l.gas);
+    const double vapour=l.gas[Vapour];
+    const double moleMass=gases[Vapour].molar;
+    const double dry=(m.moles-vapour/moleMass)*moleMass;
+    const double sat=saturationPa(l.temperature);
+    if(!l.cloud && vapour*pressure<=sat*(dry+vapour)) return 0.;
+    const double heat=latentH2O/m.capacity;
+    auto excess=[&](double amount) {
+        return (vapour-amount)*pressure-
+               saturationPa(l.temperature+amount*heat)*(dry+vapour-amount);
+    };
+    double lo=-l.cloud,hi=vapour;
+    if(lo<0. && excess(lo)<=0.) hi=lo;
+    else {
+        // Tight analytical brackets from saturation at the original T.
+        if(pressure>sat) {
+            double diff=vapour-dry*sat/(pressure-sat);
+            if(diff>=0.) { lo=0.; hi=diff; }
+            else { lo=fmax(lo,diff); hi=0.; }
+        }
+        // A safeguarded Newton iteration for the vapour balance.
+        double x=0.;
+        for(int it=0;it<28;++it) {
+            const double t=l.temperature+x*heat;
+            const double ps=saturationPa(t);
+            const double e=(vapour-x)*pressure-ps*(dry+vapour-x);
+            if(fabs(e)<1.e-10*ps*(dry+vapour-x)) { hi=x; break; }
+            if(e>0.) lo=x; else hi=x;
+            const double slope=t>273.15 ? 17.502*(273.15-32.18)/((t-32.18)*(t-32.18)) :
+                                        5723.265/(t*t)+3.53068/t-.00728332;
+            const double deriv=ps-pressure-ps*slope*heat*(dry+vapour-x);
+            x-=e/deriv;
+            if(!(x>lo && x<hi)) x=.5*(lo+hi);
+        }
+    }
+    const double amount=hi;
+    l.cloud+=amount;
+    l.gas[Vapour]-=amount;
+    l.temperature+=amount*heat;
+    return amount;
+}
+inline void clouds(Column& c,double dt) {
+    const double surface=Mixture(c.gas).pressure();
+    double fall=0.;
+    // Settling is a downward flux, not instantaneous deposition from space.
+    for(int j=layerCount-1;j>=0;--j) {
+        auto& l=c.layers[j];
+        l.cloud+=fall;
+        condense(l,surface*sigmaGrid.mid[j]);
+        const Mixture mix(l.gas);
+        const double dz=gasConstant*l.temperature/(gravity*mix.molar())*
+            (j+1==layerCount ? 1. : log(sigmaGrid.edge[j]/sigmaGrid.edge[j+1]));
+        constexpr double settling=.05; // m/s, effective suspended ice speed
+        fall=l.cloud*(dt*settling)/(dz+dt*settling);
+        l.cloud-=fall;
+    }
+    c.ice+=fall;
+}
+// Remapping can carry moist air into a colder level. Re-equilibrate
+// supersaturated volumes, including pressure and latent heating.
+inline void equilibrate(Column& c) {
+    for(int pass=0;pass<6;++pass) {
+        remap(c.layers);
+        double pressure=0.;
+        for(auto& l:c.layers) pressure+=Mixture(l.gas).pressure();
+        bool changed=false;
+        for(int j=0;j<layerCount;++j) {
+            auto& l=c.layers[j];
+            const double p=pressure*sigmaGrid.mid[j];
+            if(p*Mixture(l.gas).fraction(l.gas[Vapour],Vapour)>saturationPa(l.temperature)*(1.+1.e-7)) {
+                condense(l,p);
+                changed=true;
+            }
+        }
+        if(!changed) break;
+    }
+    c.collectAir();
+}
+} // namespace mars::vertical

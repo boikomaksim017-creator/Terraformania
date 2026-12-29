@@ -42,7 +42,7 @@ static void checkExchange() {
     const auto initial=c;
     Climate::exchange(c,0.,300.);
     assert(c.dry>0 && c.gas[CO2]<initial.gas[CO2]);
-    assert(c.gas[N2]==initial.gas[N2]);
+    assert(drift(c.gas[N2],initial.gas[N2])<1.e-12);
     assert(Mixture(c.gas).fraction(c.gas[N2],N2)>Mixture(initial.gas).fraction(initial.gas[N2],N2));
     assert(drift(c.gas[CO2]+c.dry,initial.gas[CO2])<1.e-12);
     const double winter=c.dry;
@@ -52,7 +52,8 @@ static void checkExchange() {
     c.ice=1.;
     c.dry=0.;
     c.ground=243.;
-    c.air=230.;
+    for(auto& l:c.layers) l.temperature=230.;
+    c.collectAir();
     double wet=c.gas[Vapour];
     Climate::exchange(c,230.,300.);
     assert(c.ice<1. && c.gas[Vapour]>wet);
@@ -94,7 +95,9 @@ static void checkGlaciers() {
     assert(Glacier::mobility(0.,190.)==0.);
     auto& c=air.cells[0];
     c.ice=c.dry=0.;
-    c.ground=249.; c.air=235.;
+    c.ground=249.;
+    for(auto& l:c.layers) l.temperature=235.;
+    c.collectAir();
     const auto wet=c.sheetMass()+c.gas[Vapour]+c.bound+c.haze;
     Climate::exchange(c,350.,300.);
     assert(c.loss>0 && c.sheetMass()<c.bulk);
@@ -125,13 +128,15 @@ static void checkSpectrum() {
         c.gas={};
         c.gas[gas]=pressure/gravity-amount;
         c.gas[add]+=amount;
+        c.stratify();
         Mixture mix(c.gas);
         assert(fabs(mix.pressure()-pressure)<1.e-7);
         auto r=ir::transfer(c,mix);
         const double surface=ir::emissivity*ir::flux(c.ground);
-        assert(r.absorbed>=0 && r.absorbed<=surface && r.down>=0 && r.space>0);
-        // Net ground + air + escaping flux (W/m²), including IR reflection.
-        assert(fabs((r.toGround()-surface)+(r.absorbed-r.airLoss())+r.space)<1.e-9);
+        assert(r.down>=0 && r.space>0);
+        double heating=0.;
+        for(double heat:r.heating) heating+=heat;
+        assert(fabs((r.toGround()-surface)+heating+r.space)<1.e-9);
         return r;
     };
     const auto carbon=flux(CO2,610.),nitrogen=flux(N2,610.);
@@ -141,17 +146,83 @@ static void checkSpectrum() {
     assert(dense.down>carbon.down && hydrogen.down>dense.down);
     assert(flux(CO2,100000.,CH4,25.).space<dense.space);
     std::printf("HITRAN 100 kPa: CO2 %.4f, CO2 + H2 %.4f W/m2 to space\n",dense.space,hydrogen.space);
-    for(Gas gas:ir::lineGas) assert(flux(gas,610.).absorbed>0.);
+    for(Gas gas:ir::lineGas) assert(flux(gas,610.).down>0.);
     // The strongest band of CO2 must be near 15 micrometres.
     flux(CO2,610.);
     const auto depth=ir::absorption(c,Mixture(c.gas));
-    assert(depth.lines[4]>depth.lines[7] && depth.lines[4]>depth.lines[1]);
-    const auto first=ir::evaluate(c,Mixture(c.gas),true);
-    const auto repeat=ir::evaluate(c,Mixture(c.gas),false);
-    assert(fabs(first.space-repeat.space)<1.e-9);
-    c.air=130.;
-    const auto high=layerAt(c,7);
-    assert(high.temperature<128. && high.temperature==profileTemperature(c,Mixture(c.gas),boundaries[7]));
+    assert(depth[3][4]>depth[3][7] && depth[3][4]>depth[3][1]);
+    c.layers.back().temperature=118.;
+    c.collectAir();
+    assert(layerAt(c,7).temperature==118.);
+}
+
+static void checkTransport() {
+    Column c;
+    c.gas[CO2]=610./gravity;
+    c.nearAir=c.air=200.;
+    c.stratify();
+    auto& p=c.layers;
+    const auto warm=ir::transfer(c,Mixture(c.gas));
+    p[3].temperature+=25.;
+    c.collectAir();
+    const auto hot=ir::transfer(c,Mixture(c.gas));
+    assert(hot.down>warm.down && hot.space>warm.space);
+    assert(hot.heating[3]<warm.heating[3] && hot.heating[2]>warm.heating[2]);
+    assert(layerAt(c,2).temperature==200. && layerAt(c,3).temperature==225.);
+    double height=0.;
+    for(int j=0;j<layerCount;++j) {
+        const auto view=layerAt(c,j);
+        assert(fabs(view.base-height)<1.e-6 && view.base<view.centre && view.centre<view.top);
+        assert(drift(view.pressure,610.*sigmaGrid.mid[j])<1.e-12);
+        height=view.top;
+    }
+    const double ratio=vertical::adiabatic(Mixture(p[1].gas),-sigmaGrid.logStep[2]);
+    assert(ratio<1. && fabs(ratio*vertical::adiabatic(Mixture(p[1].gas),sigmaGrid.logStep[2])-1.)<1.e-14);
+    auto mix=[](Profile& layers,double dt) {
+        vertical::Transport transport(layers,dt,0.,0.);
+        transport.solve(layers,dt,0.);
+        transport.finish(layers,0.);
+        return transport.flow[2];
+    };
+    Profile cold=p,stable=p;
+    cold[2].temperature=180.; stable[2].temperature=220.;
+    auto energy=[](const Profile& layers) {
+        double sum=0.;
+        for(auto& l:layers) sum+=l.heat();
+        return sum;
+    };
+    const double heat=energy(cold);
+    const double convection=mix(cold,300.),diffusion=mix(stable,300.);
+    assert(convection>diffusion && diffusion>0.);
+    assert(drift(energy(cold),heat)<1.e-13);
+    assert(cold[1].temperature<200. && cold[2].temperature>180.);
+    assert(stable[1].temperature>200. && stable[1].temperature-200.<200.-cold[1].temperature);
+    assert(cold[2].temperature/cold[1].temperature<ratio);
+    p[1].gas[N2]=.001; p[1].gas[CO2]-=.001;
+    p[1].cloud=.002;
+    c.collectAir();
+    assert(layerAt(c,1).partial[N2]>0. && layerAt(c,2).partial[N2]==0.);
+    const auto before=c;
+    mix(p,120.);
+    c.collectAir();
+    assert(p[2].gas[N2]>0. && p[2].cloud>0.);
+    assert(drift(before.air,c.air)<1.e-12 && drift(before.haze,c.haze)<1.e-12);
+    for(int j=0;j<gasCount;++j) assert(drift(before.gas[j],c.gas[j])<1.e-12);
+    const auto saved=c;
+    vertical::move(c.layers[2],c.layers[1],.2);
+    vertical::remap(c.layers);
+    c.collectAir();
+    assert(drift(saved.air,c.air)<1.e-12);
+    for(int j=0;j<gasCount;++j) assert(drift(saved.gas[j],c.gas[j])<1.e-12);
+    Stratum wet=p[0];
+    wet.temperature=175.;
+    wet.gas[Vapour]=.0001;
+    const double vapour=wet.gas[Vapour],ice=wet.cloud,capacity=Mixture(wet.gas).capacity;
+    const double condensed=vertical::condense(wet,610.);
+    assert(condensed>0. && wet.temperature>175.);
+    assert(fabs(wet.gas[Vapour]+wet.cloud-vapour-ice)<1.e-12);
+    assert(fabs((wet.temperature-175.)*capacity-condensed*latentH2O)<1.e-9);
+    std::puts("Independent slabs: enthalpy, species, convection, stable inversion, adiabatic displacement, ice, IR passed.");
 }
 
 static void checkSites(const World& scene,Vec point) {
@@ -206,7 +277,7 @@ static void checkSol() {
     World scene;
     scene.integrate(uint64_t(round(time/6.)),true);
     checkSites(scene,site);
-    double fine=0.;
+    double fine=0.,fineLow=0.,fineHigh=0.;
     for(uint64_t stride:{60u,600u}) {
         World w=scene;
         double low[3]={500,500,500},high[3]{};
@@ -215,7 +286,7 @@ static void checkSol() {
             const auto& c=w.climate.at(site);
             double sample[]={c.ground,layerAt(c,0).temperature,layerAt(c,1).temperature};
             if(!ticks) {
-                std::printf("1.60 N 267.13 E, Ls %.2f, hour %.2f: ground %.2f C, low air %.2f C, 10 m %.2f C\n",
+                std::printf("1.60 N 267.13 E, Ls %.2f, hour %.2f: ground %.2f C, low air %.2f C, second layer %.2f C\n",
                     Sun(w.seconds()).ls/deg,Sun(w.seconds()).hour(lon),sample[0]-273.15,sample[1]-273.15,sample[2]-273.15);
             }
             for(int j=0;j<3;++j) {
@@ -235,14 +306,18 @@ static void checkSol() {
         // The measured TES cell is very dusty (I ≈ 42). Check convergence
         // separately from the reference material tested below.
         assert(crossed && ground>100. && ground<155. && nearGround>45. && upper>35.);
-        if(stride==60) fine=ground;
-        else assert(fabs(ground-fine)<7.);
+        if(stride==60) { fine=ground; fineLow=nearGround; fineHigh=upper; }
+        else {
+            assert(fabs(ground-fine)<7.);
+            assert(fabs(nearGround-fineLow)<7. && fabs(upper-fineHigh)<7.);
+        }
         assert(ground>nearGround && nearGround>upper);
     }
 }
 int main() {
     assert(atlas.load());
     checkSpectrum();
+    checkTransport();
     checkSol();
     checkExchange();
     checkGlaciers();
@@ -324,15 +399,25 @@ int main() {
     assert(src.world.climate.sheet.h==dst.world.climate.sheet.h);
     assert(!std::equal(w.climate.sheet.h.begin(),w.climate.sheet.h.end(),atlas.polar.begin()));
     Save bad=dst;
+    bad.world.climate.cells[2].layers[4].temperature=-5.;
+    assert(!storage::write(path,bad));
+    bad=dst;
+    bad.world.climate.cells[7].layers[7].gas[CO2]+=1.;
+    assert(!storage::write(path,bad));
+    bad=dst;
     bad.world.climate.sheet.h[4]=-1.;
     assert(!storage::write(path,bad));
     for(int i=0;i<cellCount;++i) {
         const auto& a=src.world.climate.cells[i];
         const auto& b=dst.world.climate.cells[i];
+        for(int j=0;j<layerCount;++j) {
+            assert(a.layers[j].gas==b.layers[j].gas && a.layers[j].temperature==b.layers[j].temperature &&
+                   a.layers[j].cloud==b.layers[j].cloud);
+        }
         assert(a.gas==b.gas && a.air==b.air && a.ground==b.ground && a.dry==b.dry &&
                a.ice==b.ice && a.bound==b.bound && a.haze==b.haze && a.dust==b.dust &&
                a.core==b.core && a.bulk==b.bulk && a.loss==b.loss && a.nearAir==b.nearAir &&
-               a.absorb==b.absorb && a.back==b.back && a.out==b.out &&
+               a.pending==b.pending && a.sunlight==b.sunlight &&
                a.substrate==b.substrate && a.minGround==b.minGround && a.maxGround==b.maxGround &&
                a.minAir==b.minAir && a.maxAir==b.maxAir);
     }

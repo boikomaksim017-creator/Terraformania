@@ -29,13 +29,13 @@ function Send-MarsKey([int]$code) {
         }
     }
 }
-function Wait-MarsTitle([string]$match) {
+function Wait-MarsTitle([string]$match, [int]$seconds = 20) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 100
         $app.Refresh()
         if ($app.HasExited) { throw "Premature exit $($app.ExitCode)" }
-        if ($clock.Elapsed.TotalSeconds -gt 20) { throw "Expected $match, got $($app.MainWindowTitle)" }
+        if ($clock.Elapsed.TotalSeconds -gt $seconds) { throw "Expected $match, got $($app.MainWindowTitle)" }
     } until ($app.MainWindowHandle -ne [IntPtr]::Zero -and $app.Responding -and $app.MainWindowTitle.Contains($match))
     Write-Host "Responsive: $($app.MainWindowTitle)"
 }
@@ -47,7 +47,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.10.0'
+            Wait-MarsTitle 'v0.11.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -75,7 +75,14 @@ try {
                 Wait-MarsTitle 'Слой 1'
                 Send-MarsKey 0x21 # Page Up
                 Wait-MarsTitle 'Слой 2'
-                Send-MarsKey 0x22 # Page Down
+                foreach ($id in 3..8) {
+                    Send-MarsKey 0x21
+                    Wait-MarsTitle "Слой $id"
+                }
+                foreach ($id in 7..1) {
+                    Send-MarsKey 0x22
+                    Wait-MarsTitle "Слой $id"
+                }
                 Wait-MarsTitle 'Слой 1'
                 Send-MarsKey 0x49
                 Send-MarsKey 0x73
@@ -93,16 +100,20 @@ try {
                 Send-MarsKey 0x71
                 Wait-MarsTitle 'Глобус'
                 Send-MarsKey 0x45 # E
-                Wait-MarsTitle 'Пауза'
+                Wait-MarsTitle 'Пауза' 90
                 Send-MarsKey 0xBE # single six-second step
                 Send-MarsKey 0x42 # B
-                Wait-MarsTitle 'Кратер Ø'
+                Wait-MarsTitle 'Кратер Ø' 90
                 Send-MarsKey 0x4A # J
                 Wait-MarsTitle 'Разрез'
                 Send-MarsKey 0x71
                 Wait-MarsTitle 'Глобус'
+                Send-MarsKey 0x59 # Y, cancel without changing the saved state
+                Wait-MarsTitle 'Расчёт атмосферы'
+                Send-MarsKey 0x1B
+                Wait-MarsTitle 'Пауза'
                 Send-MarsKey 0x59 # Y, first northern summer
-                Wait-MarsTitle 'Ls 90'
+                Wait-MarsTitle 'Ls 90' 90
                 Send-MarsKey 0x33 # speed 3
                 Wait-MarsTitle '×3600'
                 Send-MarsKey 0x54 # T, quarter sol

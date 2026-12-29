@@ -66,10 +66,34 @@ inline double dryPoint(double partialPa) {
     return partialPa>0. ? 1./(1./148.-gasConstant/(latentCO2*gases[CO2].molar)*log(partialPa/610.)) : 0.;
 }
 
+constexpr int layerCount=8;
+// Reference heights set the INITIAL pressure fractions. Actual heights
+// follow hydrostatic thickness and change with composition and heat.
+struct Sigma {
+    double edge[layerCount+1]{},part[layerCount]{},mid[layerCount]{},logStep[layerCount]{};
+    Sigma() {
+        const double ref[]={0.,10.,100.,1000.,5000.,15000.,50000.,100000.};
+        for(int j=0;j<layerCount;++j) edge[j]=exp(-ref[j]/10700.);
+        for(int j=0;j<layerCount;++j) {
+            part[j]=edge[j]-edge[j+1];
+            mid[j]=.5*(edge[j]+edge[j+1]);
+            if(j) logStep[j]=log(mid[j-1]/mid[j]);
+        }
+    }
+};
+inline const Sigma sigmaGrid;
+struct Stratum {
+    Inventory gas{};             // kg/m² for this finite volume
+    double temperature=205.;     // K, enthalpy per m² = sum(cp*m)*T
+    double cloud=0.;            // kg/m² suspended H2O ice
+    double heat() const { return Mixture(gas).capacity*temperature; }
+};
+using Profile=std::array<Stratum,layerCount>;
+
 struct Column {
-    // Ratios of thermal flux to blackbody power. Refreshed on a fixed
-    // schedule by the global solver. Zero means no prior spectrum.
-    double absorb=0.,back=0.,out=0.;
+    Profile layers{};
+    // Cached totals for budgets and old saves. Only layers evolve.
+    double pending=0.,sunlight=0.; // seconds and J/m² since last vertical solve
     Inventory gas{}; // kg/m² in the entire atmospheric column
     double ground=210.,air=205.,dry=0.,ice=0.,bound=0.,haze=0.,dust=0.;
     // Seasonal frost is separate from the perennial reservoir. bulk and
@@ -90,15 +114,56 @@ struct Column {
         const double soil=.22+.29*iceCover();
         return clamp(soil+(.63-soil)*dryCover()-.12*(1.-exp(-dust/.05)),.12,.8);
     }
-    bool valid() const {
+    void collectAir() {
+        gas={};
+        haze=air=0.;
+        for(const auto& l:layers) {
+            for(int j=0;j<gasCount;++j) gas[j]+=l.gas[j];
+            haze+=l.cloud;
+            air+=l.heat();
+        }
+        air/=Mixture(gas).capacity;
+        nearAir=layers.front().temperature;
+    }
+    // Only during initialisation and migration. v0.8.1–0.10 used
+    // 0.45% of total air heat capacity for the near-surface anomaly.
+    void stratify() {
+        const double upper=air+(.0045-sigmaGrid.part[0])*(nearAir-air)/(1.-sigmaGrid.part[0]);
+        for(int j=0;j<layerCount;++j) {
+            auto& l=layers[j];
+            for(int k=0;k<gasCount;++k) l.gas[k]=gas[k]*sigmaGrid.part[j];
+            l.temperature=j ? upper : nearAir;
+            l.cloud=haze*sigmaGrid.part[j];
+        }
+        air+=.0045*(nearAir-air);
+    }
+    bool validBase() const {
         for(double v:gas) if(!(v>=0 && v<1.e5)) return false;
-        return absorb>=0. && absorb<=1. && back>=0. && back<=10000. && out>=0. && out<=10000. &&
+        return
             minGround>=70 && minGround<=maxGround && maxGround<500 &&
             minAir>=70 && minAir<=maxAir && maxAir<500 && Mixture(gas).mass>0 && ground>=70 && ground<500 && substrate>=70 && substrate<500 &&
             nearAir>=70 && nearAir<500 && air>=70 && air<500 &&
             dry>=0 && dry<1.e7 && ice>=0 && ice<1.e7 && bound>=0 && bound<1000 &&
             haze>=0 && haze<1000 && loss>=0 && loss<=bulk && core>=70 && core<500 &&
             dust>=0 && dust<1000;
+    }
+    bool valid() const {
+        if(!validBase() || !(pending>=0. && pending<120. && sunlight>=0. && sunlight<=pending*1000.)) return false;
+        Inventory sum{};
+        double energy=0.,cloud=0.;
+        for(const auto& l:layers) {
+            if(!(l.temperature>0. && l.temperature<2000. && l.cloud>=0. && l.cloud<1000.)) return false;
+            for(int k=0;k<gasCount;++k) {
+                if(!(l.gas[k]>=0. && l.gas[k]<1.e5)) return false;
+                sum[k]+=l.gas[k];
+            }
+            if(!(Mixture(l.gas).mass>0.)) return false;
+            energy+=l.heat(); cloud+=l.cloud;
+        }
+        for(int k=0;k<gasCount;++k)
+            if(fabs(sum[k]-gas[k])>1.e-10*(1.+gas[k])) return false;
+        return fabs(energy/Mixture(sum).capacity-air)<1.e-8 &&
+            nearAir==layers[0].temperature && fabs(cloud-haze)<1.e-10;
     }
     // A future reaction supplies stoichiometric changes in mol/m². All
     // reactants must be available and the closed gas mass must balance.
@@ -112,65 +177,57 @@ struct Column {
             balance+=change;
         }
         if(!(fabs(balance)<1.e-10) || Mixture(after).mass<=0.) return false;
-        gas=after;
-        absorb=back=out=0.;
+        // Preserve the vertical distribution of the reactants.
+        for(auto& l:layers) {
+            const double weight=Mixture(l.gas).mass/Mixture(gas).mass;
+            for(int i=0;i<gasCount;++i)
+                if(after[i]<gas[i]) l.gas[i]*=after[i]/gas[i];
+                else l.gas[i]+=weight*(after[i]-gas[i]);
+        }
+        collectAir();
         return true;
     }
 };
 
-inline constexpr double boundaries[]={0.,10.,100.,1000.,5000.,15000.,50000.,100000.};
-constexpr int layerCount=8;
 struct AirLayer {
     double temperature,pressure,density,relative,absolute,condensation;
-    double mass,volume,energy; // per unit area, last bin uses effective height
+    double mass,volume,energy,base,centre,top;
     Inventory partial{},amount{};
-    double eastWind=0,northWind=0,waterCloud=0,dryCloud=0,aerosol=0;
+    double waterCloud=0.;
 };
-// Lower boundary air follows the daily surface forcing. The excess over
-// the column temperature decays on an effective 45 m mixing scale.
-inline double surfaceAir(const Column& c,const Mixture& mix) {
-    if(c.nearAir>=c.air) return c.nearAir;
-    const double water=mix.partial(c.gas[Vapour],Vapour);
-    return water>saturationPa(c.nearAir) ? frostPoint(water) : c.nearAir;
+inline double surfaceAir(const Column& c,const Mixture&) {
+    return c.layers.front().temperature;
 }
-// A lapse rate weakening with air density. The vertical integral of
-// the lapse is finite even above 100 km. No fixed temperature floor.
-inline double profileTemperature(const Column& c,const Mixture& mix,double z) {
-    double h=gasConstant*c.air/(gravity*mix.molar());
-    double lapse=.29*gravity*mix.mass/mix.capacity;
-    return c.air*exp(lapse*h*expm1(-z/h)/c.air)+(c.nearAir-c.air)*exp(-z/45.);
-}
-// Diagnostic hydrostatic layers. Pressure and temperature are reported at
-// the lower boundary. Mixing ratios are shared until vertical transport exists.
+// Pressure at the mass midpoint. The last volume extends to zero pressure.
 inline AirLayer layerAt(const Column& cell,int layer) {
-    const Mixture mix(cell.gas);
-    double p=mix.pressure(),t=0,dp=0,dz=0;
-    for(int j=0;j<=layer;++j) {
-        const double z=boundaries[j];
-        t=j==0 ? surfaceAir(cell,mix) :
-           profileTemperature(cell,mix,z);
-        // Approximate saturated lapse limit for the diagnostic profile.
-        if(j>0) t=fmax(t,frostPoint(p*mix.fraction(cell.gas[Vapour],Vapour)));
-        const double scale=gasConstant*t/(gravity*mix.molar());
-        dz=j+1<layerCount ? boundaries[j+1]-boundaries[j] : scale;
-        dp=j+1<layerCount ? p*(1.-exp(-dz/scale)) : p;
-        if(j!=layer) p-=dp;
-    }
     AirLayer out{};
-    out.temperature=t; out.pressure=p;
-    out.mass=dp/gravity;
-    out.density=p*mix.molar()/(gasConstant*t);
-    out.volume=dz;
-    out.energy=out.mass*mix.capacity*t/mix.mass;
-    for(int i=0;i<gasCount;++i) {
-        out.partial[i]=p*mix.fraction(cell.gas[i],Gas(i));
-        out.amount[i]=out.mass*cell.gas[i]/mix.mass;
+    double p=0.;
+    for(int j=layer;j<layerCount;++j) p+=Mixture(cell.layers[j].gas).pressure();
+    double above=p;
+    for(int j=layer-1;j>=0;--j) {
+        const auto& l=cell.layers[j];
+        const Mixture mix(l.gas);
+        out.base+=gasConstant*l.temperature/(gravity*mix.molar())*log1p(mix.pressure()/above);
+        above+=mix.pressure();
     }
-    const double water=out.partial[Vapour];
-    out.absolute=water*gases[Vapour].molar/(gasConstant*t)*1.e6;
-    out.relative=100.*water/saturationPa(t);
+    const auto& l=cell.layers[layer];
+    const Mixture mix(l.gas);
+    out.temperature=l.temperature;
+    out.energy=l.heat();
+    out.mass=mix.mass;
+    out.pressure=p-.5*mix.pressure();
+    const double h=gasConstant*l.temperature/(gravity*mix.molar());
+    out.centre=out.base+h*log(p/out.pressure);
+    out.top=layer+1==layerCount ? INFINITY : out.base+h*log(p/(p-mix.pressure()));
+    out.volume=out.top-out.base;
+    out.density=out.pressure/(gravity*h);
+    out.amount=l.gas;
+    for(int i=0;i<gasCount;++i) out.partial[i]=out.pressure*mix.fraction(l.gas[i],Gas(i));
+    const auto water=out.partial[Vapour];
+    out.absolute=water*gases[Vapour].molar/(gasConstant*l.temperature)*1.e6;
+    out.relative=100.*water/saturationPa(l.temperature);
     out.condensation=frostPoint(water);
-    out.waterCloud=cell.haze*out.mass/mix.mass;
+    out.waterCloud=l.cloud;
     return out;
 }
 } // namespace mars

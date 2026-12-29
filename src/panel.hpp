@@ -4,10 +4,7 @@
 #include <cstdarg>
 
 namespace mars {
-constexpr int panelWidth=760,panelHeight=744;
-inline const wchar_t* heightsText[]={L"0–10 м",L"10–100 м",L"100 м – 1 км",L"1–5 км",
-    L"5–15 км",L"15–50 км",L"50–100 км",L"выше 100 км"};
-
+constexpr int panelWidth=760,panelHeight=834;
 inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,double time=0.) {
     const auto c=climate.local(p,time);
     const auto a=layerAt(c,layer);
@@ -16,7 +13,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
     const double glacier=polarSample(fields.glacier,p);
     const double initial=polarSample(atlas.polar,p);
     const double elevation=atlas.elevation(p.longitude(),p.latitude());
-    const Mixture air(c.gas),total(b.gas);
+    const Mixture air(a.amount),total(b.gas);
     constexpr COLORREF bg=RGB(19,24,28),line=RGB(53,61,64),ink=RGB(234,233,226),
                         grey=RGB(167,181,186),warm=RGB(237,173,124),cold=RGB(130,204,204);
     auto rect=[&](int x,int y,int w,int h,COLORREF colour) {
@@ -46,7 +43,12 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
     };
     text(24,16,2,ink,false,L"Атмосфера и поверхность");
     text(736,19,1,warm,true,L"%.2f°%ls   %.2f°E",fabs(p.latitude()/deg),p.z<0?L"S":L"N",p.longitude()/deg);
-    text(24,50,0,cold,false,L"Слой %d / 8     %ls",layer+1,heightsText[layer]);
+    if(layer==layerCount-1)
+        text(24,50,0,cold,false,L"Слой %d / 8     выше %.1f км над грунтом",layer+1,a.base*.001);
+    else if(a.top<1500.)
+        text(24,50,0,cold,false,L"Слой %d / 8     %.0f–%.0f м над грунтом",layer+1,a.base,a.top);
+    else
+        text(24,50,0,cold,false,L"Слой %d / 8     %.2f–%.2f км над грунтом",layer+1,a.base*.001,a.top*.001);
     text(736,50,3,grey,true,L"PgUp / PgDn   высота      ·      I   закрыть");
     rect(24,80,712,1,line);
     text(24,94,0,grey,false,L"Газ");
@@ -55,9 +57,9 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
     text(390,94,0,grey,true,L"Слой, кг/м²");
     for(int i=0;i<gasCount;++i) {
         const int y=125+i*26;
-        const COLORREF colour=i==CO2?warm:i==Vapour?cold:(c.gas[i]==0?grey:ink);
+        const COLORREF colour=i==CO2?warm:i==Vapour?cold:(a.amount[i]==0?grey:ink);
         text(24,y,0,colour,false,L"%ls",gases[i].name);
-        text(167,y,1,colour,true,L"%.5f",100.*air.fraction(c.gas[i],Gas(i)));
+        text(167,y,1,colour,true,L"%.5f",100.*air.fraction(a.amount[i],Gas(i)));
         text(270,y,1,colour,true,L"%.5g",a.partial[i]);
         text(390,y,1,colour,true,L"%.4g",a.amount[i]);
     }
@@ -68,13 +70,13 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         text(429,y,0,grey,false,L"%ls",key);
         text(736,y,1,colour,true,unit,val);
     };
-    readout(L"Температура воздуха",L"%.1f °C",a.temperature-273.15);
-    readout(L"Давление",L"%.5g Па",a.pressure);
+    readout(L"Средняя по слою",L"%.1f °C",a.temperature-273.15);
+    readout(L"Давление в середине",L"%.5g Па",a.pressure);
     readout(L"Плотность",L"%.4g г/м³",a.density*1000.);
     readout(L"Влажность",L"%.3g %%",a.relative,cold);
     readout(L"Водяной пар",L"%.4g мг/м³",a.absolute,cold);
     readout(L"Точка инея",L"%.1f °C",a.condensation-273.15);
-    readout(L"Поверхность",L"%.1f °C",c.ground-273.15);
+    readout(L"Температура грунта",L"%.1f °C",c.ground-273.15);
     readout(L"Вода в грунте",L"%.4g кг/м²",c.bound);
     readout(L"Водяной лёд",L"%.4g м",local.water,cold);
     readout(L"Сухой лёд",L"%.4g м",local.dry,warm);
@@ -156,7 +158,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         const double ti=atlas.thermalInertia(p.longitude(),p.latitude());
         const auto& cell=grid()[cellIndex(p.longitude(),p.latitude())];
         const double inertia=ti>0. ? ti : cell.inertia;
-        const auto radiation=ir::transfer(c,air);
+        const auto radiation=ir::transfer(c,Mixture(c.gas));
         text(24,618,0,ink,false,L"Тепловая инерция  ·  %ls",ti>0. ? L"TES" : L"оценка");
         text(736,618,1,cold,true,L"%.0f Дж/(м²·К·√с)",inertia);
         text(24,645,0,grey,false,L"ИК от атмосферы");
@@ -169,6 +171,28 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
     text(24,711,0,grey,false,L"Оценка за текущий сол");
     text(433,711,1,warm,true,L"Грунт  %.1f … %.1f °C",c.minGround-273.15,c.maxGround-273.15);
     text(736,711,1,cold,true,L"Воздух у земли  %.1f … %.1f °C",c.minAir-273.15,c.maxAir-273.15);
+    rect(24,743,712,1,line);
+    text(24,751,3,grey,false,L"Высота середины слоя по массе");
+    text(736,751,3,grey,true,L"Средняя температура воздуха, °C");
+    for(int j=0;j<layerCount;++j) {
+        const auto z=layerAt(c,j);
+        const int x=24+j*89;
+        if(j==layer) {
+            rect(x,775,87,49,RGB(28,53,56));
+            rect(x,775,87,2,cold);
+        } else if(j && j!=layer+1) rect(x-1,780,1,39,line);
+        auto centreText=[&](int y,int font,COLORREF colour,const wchar_t* format,double value) {
+            wchar_t label[32]{};
+            swprintf_s(label,format,value);
+            SIZE extent{};
+            SelectObject(dc,fonts[font]);
+            GetTextExtentPoint32W(dc,label,int(wcslen(label)),&extent);
+            text(x+(87-extent.cx)/2,y,font,colour,false,L"%ls",label);
+        };
+        if(z.centre<1000.) centreText(779,3,j==layer?cold:grey,L"%.0f м",z.centre);
+        else centreText(779,3,j==layer?cold:grey,L"%.1f км",.001*z.centre);
+        centreText(801,1,j==layer?cold:ink,L"%+.1f",z.temperature-273.15);
+    }
     SelectObject(dc,oldFont);
     for(auto font:fonts) DeleteObject(font);
 }

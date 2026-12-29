@@ -9,7 +9,8 @@ constexpr const wchar_t* legends[]={
     L"Лёд H₂O   0 … 4 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог."
 };
 inline double humidity(const Column& c,const Mixture& air) {
-    return air.partial(c.gas[Vapour],Vapour)/saturationPa(surfaceAir(c,air));
+    const auto& l=c.layers.front();
+    return air.pressure()*sigmaGrid.mid[0]*Mixture(l.gas).fraction(l.gas[Vapour],Vapour)/saturationPa(l.temperature);
 }
 
 // Piecewise log scale: leave half the palette for structure within the caps.

@@ -19,33 +19,37 @@ struct World {
     double seconds() const { return double(ticks)*6.; }
     int index(double x) const { return int(wrap(x)/step+.5)%count; }
     double temperature(double x) const { return climate.at(Track(meridian).at(x)).ground; }
-    void integrate(uint64_t steps,bool seasonal=false) {
+    uint64_t integratePart(uint64_t steps,bool seasonal) {
         // For long calendar jumps use the analytical diurnal mean of
         // insolation. Retain all reservoirs and resolve the last two sols.
         constexpr uint64_t fullDay=uint64_t(solSeconds/6.);
-        while(steps) {
-            const bool average=seasonal && steps>3*fullDay;
-            // Resolve latent and sensible heat exchange several times per sol
-            // even when using the daily mean flux in a long calendar jump.
-            const uint64_t n=average ? fullDay/3 : (steps<600 ? steps : 600);
-            climate.advance(seconds()+double(n)*3.,double(n)*6.,average);
-            const auto priorSol=uint64_t(seconds()/solSeconds);
-            ticks+=n;
-            if(uint64_t(seconds()/solSeconds)!=priorSol)
-                climate.sheet.advance(climate.cells,solSeconds);
-            steps-=n;
-        }
+        const bool average=seasonal && steps>3*fullDay;
+        // Resolve latent and sensible heat exchange several times per sol
+        // even when using the daily mean flux in a long calendar jump.
+        const uint64_t n=average ? fullDay/3 : (steps<600 ? steps : 600);
+        climate.advance(seconds()+double(n)*3.,double(n)*6.,average);
+        const auto priorSol=uint64_t(seconds()/solSeconds);
+        ticks+=n;
+        if(uint64_t(seconds()/solSeconds)!=priorSol)
+            climate.sheet.advance(climate.cells,solSeconds);
+        return n;
+    }
+    void integrate(uint64_t steps,bool seasonal=false) {
+        while(steps) steps-=integratePart(steps,seasonal);
     }
     void advance() {
         if(!paused) integrate(strides[speed]);
     }
     void changeTrack(double lon) { meridian=lon; }
-    void nextSeason() {
+    uint64_t nextSeasonTick() const {
         const auto ls=Sun(seconds()).ls;
         const double goal=seasonTime(double((int(ls/(tau*.25))+1)%4)*tau*.25);
         double dt=goal-fmod(seconds(),year);
         if(dt<.001) dt+=year;
-        integrate(uint64_t(ceil(dt/6.)),true);
+        return ticks+uint64_t(ceil(dt/6.));
+    }
+    void nextSeason() {
+        integrate(nextSeasonTick()-ticks,true);
     }
 };
 

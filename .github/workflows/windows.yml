@@ -8,7 +8,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,7 +24,7 @@ jobs:
           ./security/defender.ps1 -Stage Build
           "MARS_BUILD_HASH=$((Get-FileHash 'build/Mars.exe').Hash)" >> $env:GITHUB_ENV
 
-      - name: Check HITRAN, MGS TES, local pressure, daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
+      - name: Check eight independent layers, convection, heat and gas budgets, HITRAN, MGS TES, local pressure, daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
         run: |
           $failed = @()
           foreach ($test in 'relief','scale','ground','engine','planet','climate') {
@@ -63,13 +63,20 @@ jobs:
             } finally { $png.Dispose() }
           }
 
-          foreach ($name in 'atmosphere','glacier','cycle','olympus','slope') {
+          foreach ($name in 'atmosphere','glacier','cycle','olympus','slope','evening','aloft','upper') {
             $panel = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
             try {
-              if ($panel.Width -ne 760 -or $panel.Height -ne 744 -or
+              if ($panel.Width -ne 760 -or $panel.Height -ne 834 -or
                   $panel.GetPixel(10,10) -eq $panel.GetPixel(590,572)) { throw "Missing $name legend" }
             } finally { $panel.Dispose() }
           }
+
+          $low = [Drawing.Bitmap]::new((Resolve-Path build/frames/evening.png))
+          $high = [Drawing.Bitmap]::new((Resolve-Path build/frames/aloft.png))
+          try {
+            if ($low.GetPixel(28,776) -eq $high.GetPixel(28,776) -or
+                $low.GetPixel(295,776) -eq $high.GetPixel(295,776)) { throw 'Missing layer selection' }
+          } finally { $low.Dispose(); $high.Dispose() }
 
       - name: Upload visual checks
         id: previews
