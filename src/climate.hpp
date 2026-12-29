@@ -449,9 +449,9 @@ struct Climate {
 
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
                          Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.) {
-        Pending step;
-        prepare(step,c,solarFlux,dt,inertia,planet,column,time,gradientPa);
-        finish(c,*step,step->phase.solve());
+        Pending pending;
+        prepare(pending,c,solarFlux,dt,inertia,planet,column,time,gradientPa);
+        finish(c,*pending,pending->phase.solve());
     }
 
     // One workspace per simulation, outside World, saves and snapshots.

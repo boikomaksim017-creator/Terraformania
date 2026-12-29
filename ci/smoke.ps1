@@ -68,6 +68,7 @@ try {
                 Wait-MarsTitle 'CO₂ WARP [1-9][0-9]*/[1-9][0-9]*' -regex
                 Send-MarsKey 0x78 # restore before comparing the save below
                 Wait-MarsTitle 'Загружено'
+                Wait-MarsTitle 'CO₂ WARP 0/0'
             } else { Wait-MarsTitle 'CO₂ CPU' }
             Send-MarsKey 0x30 # planet statistics
             Wait-MarsTitle 'Статистика 1 · 1 · 1'

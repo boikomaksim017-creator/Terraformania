@@ -50,8 +50,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 class DirectCompute final : public Backend {
     using Clock=std::chrono::steady_clock;
-    static double elapsed(Clock::time_point start) {
-        return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    static double elapsed(Clock::time_point startedAt) {
+        return std::chrono::duration<double,std::milli>(Clock::now()-startedAt).count();
     }
     struct Constants {
         float molar,gravity,latent,gasConstant,referenceK,referencePa,sigma;
@@ -127,11 +127,11 @@ public:
         const Constants data{float(gases[CO2].molar),float(gravity),float(latentCO2),float(gasConstant),
                              float(dryReferenceK),float(dryReferencePa),float(ir::sigma),prefix,n,{}};
         D3D11_BOX region{0,0,0,n*UINT(sizeof(Input)),1,1};
-        auto start=Clock::now();
+        auto startedAt=Clock::now();
         ctx->UpdateSubresource(arguments.Get(),0,nullptr,&data,0,0);
         ctx->UpdateSubresource(input.Get(),0,&region,in,0,0);
-        times.upload=elapsed(start);
-        start=Clock::now();
+        times.upload=elapsed(startedAt);
+        startedAt=Clock::now();
         if(timing) { ctx->Begin(disjoint.Get()); ctx->End(first.Get()); }
         ctx->Dispatch((n+63)/64,1,1);
         if(timing) { ctx->End(last.Get()); ctx->End(disjoint.Get()); }
@@ -140,11 +140,11 @@ public:
         D3D11_MAPPED_SUBRESOURCE read{};
         const HRESULT hr=ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&read);
         if(FAILED(hr)) return hr==E_OUTOFMEMORY ? Status::memory : Status::device;
-        times.wait=elapsed(start);
-        start=Clock::now();
+        times.wait=elapsed(startedAt);
+        startedAt=Clock::now();
         std::memcpy(out,read.pData,n*sizeof(uint32_t));
         ctx->Unmap(staging.Get(),0);
-        times.read=elapsed(start);
+        times.read=elapsed(startedAt);
         if(FAILED(device->GetDeviceRemovedReason())) return Status::device;
         if(timing) {
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};

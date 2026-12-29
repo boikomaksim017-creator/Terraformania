@@ -16,6 +16,9 @@ struct World {
     int speed=0;
     double meridian=-1.;
     Climate climate;
+    // Last completed step, local to this snapshot. Neither these counters
+    // nor the compute device are part of the save format.
+    unsigned co2Active=0,co2Accepted=0;
     double seconds() const { return double(ticks)*6.; }
     int index(double x) const { return int(wrap(x)/step+.5)%count; }
     double temperature(double x) const { return climate.at(Track(meridian).at(x)).ground; }
@@ -28,6 +31,8 @@ struct World {
         // even when using the daily mean flux in a long calendar jump.
         const uint64_t n=average ? fullDay/3 : (steps<600 ? steps : 600);
         climate.advance(seconds()+double(n)*3.,double(n)*6.,average,hybrid);
+        co2Active=hybrid ? hybrid->active : 0u;
+        co2Accepted=hybrid ? hybrid->accepted : 0u;
         const auto priorSol=uint64_t(seconds()/solSeconds);
         ticks+=n;
         if(uint64_t(seconds()/solSeconds)!=priorSol)
@@ -181,7 +186,7 @@ public:
         return {world.seconds(),world.temperature(x),stepMs,world.paused,world.speed,
                 world.seconds()+6.*World::strides[world.speed]*fraction,
                 hybrid ? hybrid->status : co2::Status::unavailable,
-                hybrid ? hybrid->active : 0u,hybrid ? hybrid->accepted : 0u};
+                world.co2Active,world.co2Accepted};
     }
 };
 } // namespace mars

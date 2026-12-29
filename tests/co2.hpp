@@ -119,22 +119,42 @@ inline void check() {
         assert(batch.status==Status::ready);
     }
     assert(batch.batches>0);
+    assert(hybrid.world.co2Active==batch.active && hybrid.world.co2Accepted==batch.accepted);
+    // Load into a previously used world. Device diagnostics must not follow a save.
+    cpu.world.co2Active=cpu.world.co2Accepted=1;
     assert(storage::write(file,hybrid) && storage::read(file,cpu));
+    assert(cpu.world.co2Active==0 && cpu.world.co2Accepted==0);
     assert(std::filesystem::remove(file));
+    const auto sixSols=uint64_t(6*solSeconds/6.);
     for(int k=0;k<3;++k) {
-        const auto left=uint64_t(6*solSeconds/6.);
-        cpu.world.integratePart(left,true);
-        hybrid.world.integratePart(left,true,&batch);
+        cpu.world.integratePart(sixSols,true);
+        hybrid.world.integratePart(sixSols,true,&batch);
         same(cpu.world,hybrid.world);
         assert(batch.status==Status::ready && batch.accepted>0);
     }
-    const auto start=cpu.world;
+    {
+        Simulation sim(&batch);
+        auto paused=cpu.world;
+        paused.paused=true;
+        sim.restore(paused);
+        auto pending=paused;
+        sim.jumpPart(pending,sixSols);
+        assert(pending.co2Accepted>0 && pending.co2Active==batch.active);
+        // A cancelled jump must not leak its counters to the visible world.
+        assert(sim.sample(0.).active==0);
+        sim.restore(pending);
+        const auto committed=sim.sample(0.);
+        assert(committed.active==pending.co2Active && committed.accepted==pending.co2Accepted);
+        sim.restore(paused);
+        assert(sim.sample(0.).active==0 && sim.sample(0.).accepted==0);
+    }
+    const auto beforeFailure=cpu.world;
     cpu.world.integrate(600);
     for(auto error:{Status::device,Status::invalid,Status::memory,Status::unavailable}) {
         Fault fault;
         fault.failure=error;
         Climate::Hybrid failed(fault,error==Status::unavailable ? error : Status::ready);
-        auto retry=start;
+        auto retry=beforeFailure;
         retry.integrate(600,false,&failed);
         same(cpu.world,retry);
         assert(!failed.work && failed.status==error);
