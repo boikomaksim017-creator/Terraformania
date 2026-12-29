@@ -22,6 +22,11 @@ inline double saturate(double x) { return clamp(x,0,1); }
 inline double smooth(double x) { x = saturate(x); return x*x*(3-2*x); }
 inline double wrap(double x) { return x - length * floor(x / length); }
 inline double tangent(double a, double b) { return a*b <= 0 ? 0 : 2*a*b/(a+b); }
+inline uint32_t mixBits(uint32_t v) {
+    v=(v^(v>>16))*0x7feb352du;
+    v=(v^(v>>15))*0x846ca68bu;
+    return v^(v>>16);
+}
 
 // Monotone cubic interpolation, including the seam at longitude parameter zero.
 inline double measuredHeight(double x) {
@@ -49,6 +54,15 @@ struct Relief {
         { 268979,  5.2, 5323 },
         { 822593,  1.4, 7507 },
         {1982303,  0.3, 9901 },
+        // Metre-scale undulations down to fine changes in the soil surface.
+        // Each layer has an integer number of cells around the planet.
+        {   5242861, .3800, 11503 },
+        {  13883003, .1630, 13411 },
+        {  36871229, .0700, 16217 },
+        {  94604291, .0280, 19751 },
+        { 257180501, .0105, 21277 },
+        { 648132791, .0043, 25409 },
+        {1720860023, .0016, 30139 },
     };
     static constexpr int bandCount = sizeof bands / sizeof *bands;
     double amplitude[bandCount]{};
@@ -67,11 +81,7 @@ struct Relief {
     static double control(int i,const Band& b) {
         if(i<0) i+=b.cells;
         if(i>=b.cells) i-=b.cells;
-        uint32_t v=uint32_t(i)+b.seed;
-        v=(v^(v>>16))*0x7feb352du;
-        v=(v^(v>>15))*0x846ca68bu;
-        v^=v>>16;
-        return double(v)*(2.0/4294967295.0)-1.0;
+        return double(mixBits(uint32_t(i)+b.seed))*(2.0/4294967295.0)-1.;
     }
     double field(double turns) const {
         double sum=0;
@@ -108,6 +118,8 @@ struct Relief {
 };
 
 struct Camera {
+    static constexpr double minSpan=1.0;
+    static constexpr double wheelStep=1.2;
     double x = start;                  // distance along the great circle, metres
     double span = 18000.0;             // vertical size of the viewport, metres
     double shift = 0;                  // user pan as fraction of viewport height
@@ -115,15 +127,28 @@ struct Camera {
     double maxSpan(int w, int h) const {
         return 2.45*radius * (w<h ? double(h)/w : 1.0);
     }
+    double boundedSpan(double requested, int w, int h) const {
+        return clamp(requested,minSpan,maxSpan(w,h));
+    }
+    double wheelTarget(double current, double notches, int w, int h) const {
+        return boundedSpan(current*pow(wheelStep,-notches),w,h);
+    }
+    // At close range convert screen metres to distance along the reference
+    // sphere, accounting for the elevation of the visible terrain.
+    double localFactor() const {
+        if(span>=18000) return 1.;
+        const double elevation=Relief().height(x);
+        return 1.-(1.-smooth(span/18000.))*elevation/(radius+elevation);
+    }
     void pan(double dx, double dy, int h) {
-        x = wrap(x - dx * span / h);
+        x = wrap(x - dx * span / h * localFactor());
         shift = clamp(shift + dy/h, -.51, .40);
     }
     void zoom(double factor, double focus, int w, int h) {
-        const double next = clamp(span*factor,100.0,maxSpan(w,h));
+        const double next = boundedSpan(span*factor,w,h);
         // Track the point under the cursor locally. At orbital scales the
         // horizontal axis becomes angular, so fade to centre-based zoom.
-        x = wrap(x + focus*(span-next)*(1-smooth((span/radius-.25)/.8)));
+        x = wrap(x + focus*(span-next)*localFactor()*(1-smooth((span/radius-.25)/.8)));
         span = next;
     }
 };

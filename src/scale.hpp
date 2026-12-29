@@ -11,23 +11,33 @@ inline ScaleMode nextScaleMode(ScaleMode mode) {
 }
 
 struct ScaleBar {
-    int metres;
+    int64_t cm;
     double pixels;
     int divisions;
 
-    bool kilometres() const { return metres>=1000; }
-    int value() const { return kilometres() ? metres/1000 : metres; }
+    double metres() const { return cm*.01; }
+    bool kilometres() const { return cm>=100000; }
+    bool centimetres() const { return cm<100; }
+    int value() const { return int(cm/(kilometres() ? 100000 : centimetres() ? 1 : 100)); }
 };
 
 // Use the very same orthographic scale as Surface::draw. Keep the unrounded
 // spacing for the grid so rounding errors never accumulate across the window.
 inline ScaleBar scaleBar(const Camera& camera, int w, int h, int ui) {
-    const double limit=fmin(236.*ui, w*.62)*camera.span/h;
-    int step=1;
-    while(step*10<=limit) step*=10;
-    const int multiplier=step*5<=limit ? 5 : step*2<=limit ? 2 : 1;
-    const int metres=multiplier*step;
-    return {metres, metres*(h/camera.span), multiplier==5 ? 5 : 4};
+    const double pixelsPerMetre=h/camera.span;
+    // At maximum zoom one major square is 10 cm, including on short windows.
+    // Allow a shorter ruler on unusually narrow portrait displays.
+    const double limit=fmin(w*.62, fmax(236.*ui, h*.1))/pixelsPerMetre;
+    const double limitCm=100*fmin(limit, .10*camera.span*camera.span);
+    int64_t step=1;
+    while(step*10<=limitCm) step*=10;
+    const int multiplier=step*5<=limitCm ? 5 : step*2<=limitCm ? 2 : 1;
+    const int64_t cm=multiplier*step;
+    const double pixels=cm*.01*pixelsPerMetre;
+    int divisions=multiplier==2 ? 4 : 5;
+    if(cm==10 && pixels>=90*ui) divisions=10;
+    if(pixels<45*ui) divisions=2;
+    return {cm,pixels,divisions};
 }
 
 inline void drawScale(Surface& view, const Camera& camera, ScaleMode mode, int dpi=96) {
@@ -47,39 +57,47 @@ inline void drawScale(Surface& view, const Camera& camera, ScaleMode mode, int d
     };
     constexpr Pixel ink=0xfff6e5, shadow=0x1e100d;
     if(mode==ScaleMode::grid) {
-        for(int i=0;;++i) {
-            int x=left+int(i*bar.pixels+.5);
+        const double pitch=bar.pixels/bar.divisions;
+        const int minorAlpha=pitch<14*ui ? 10 : 16;
+        const int majorAlpha=bar.pixels<60*ui ? 38 : 48;
+        const int gap=y-36*ui;
+        const int end=left+int(fmax(bar.pixels,52.*ui))+6*ui;
+        for(int i=-int(left/pitch);;++i) {
+            const int x=left+int(round(i*pitch));
             if(x>=view.w) break;
-            // Leave a gap behind both labels above the ruler.
-            if(i<2) {
-                fill(x,0,ui,y-36*ui,ink,39);
-                fill(x,y,ui,view.h-y,ink,39);
-            } else fill(x,0,ui,view.h,ink,39);
+            const bool major=i%bar.divisions==0;
+            const int width=major ? ui : 1, alpha=major ? majorAlpha : minorAlpha;
+            if(x>=left-7*ui && x<=end) {
+                fill(x,0,width,gap,ink,alpha);
+                fill(x,y,width,view.h-y,ink,alpha);
+            } else fill(x,0,width,view.h,ink,alpha);
         }
-        for(int i=0;;++i) {
-            int row=y-int(i*bar.pixels+.5);
+        for(int i=-int((view.h-1-y)/pitch);;++i) {
+            const int row=y-int(round(i*pitch));
             if(row<0) break;
-            fill(0,row,view.w,ui,ink,39);
+            const bool major=i%bar.divisions==0;
+            const int startX=(row>=gap && row<y) ? end : 0;
+            fill(startX,row,view.w-startX,major ? ui : 1,ink,major ? majorAlpha : minorAlpha);
         }
     }
 
-    // The 1-2-5 series needs just four digits plus the Cyrillic units м and км.
+    // The 1-2-5 series needs just four digits plus the Cyrillic units см, м, км.
     // Draw these 9 x 13 glyphs into the same buffer as the terrain.
-    static constexpr char glyphs[][60]={
-        // 0         1         2         5         к         м
-        "  +###+  |   .##   |  +###+  | ####### |         |         ",
-        " +#####+ |  .###   | +#####+ | ####### |         |         ",
-        ".##. .##.| +####   |.##. .##.| ##      |         |         ",
-        "+#.   .#+| #+ ##   | +    .##| ##      |##    ## |##     ##",
-        "##     ##| .  ##   |       ##| ##.+++  |##   ##. |##+   +##",
-        "##     ##|    ##   |      +#.| ######+ |##  ##.  |###. .###",
-        "##     ##|    ##   |     +## | ##+..##+|##.##.   |###+ +###",
-        "##     ##|    ##   |    +##. |  .    ##|####+    |##.#.#.##",
-        "##     ##|    ##   |   +##.  |       ##|####+    |## +#+ ##",
-        "+#.   .#+|    ##   |  +##.   |       ##|##.##.   |## .#. ##",
-        ".##. .##.|    ##   | +##.    |.##. .##+|##  ##.  |##     ##",
-        " +#####+ | ####### |.#######.| +#####+ |##   ##. |##     ##",
-        "  +###+  | ####### |#########|  +###+  |##    ##.|##     ##",
+    static constexpr char glyphs[][70]={
+        // 0         1         2         5         к         м         с
+        "  +###+  |   .##   |  +###+  | ####### |         |         |         ",
+        " +#####+ |  .###   | +#####+ | ####### |         |         |         ",
+        ".##. .##.| +####   |.##. .##.| ##      |         |         |         ",
+        "+#.   .#+| #+ ##   | +    .##| ##      |##    ## |##     ##|  .+###+ ",
+        "##     ##| .  ##   |       ##| ##.+++  |##   ##. |##+   +##| .######+",
+        "##     ##|    ##   |      +#.| ######+ |##  ##.  |###. .###| ##.   +#",
+        "##     ##|    ##   |     +## | ##+..##+|##.##.   |###+ +###|+#.      ",
+        "##     ##|    ##   |    +##. |  .    ##|####+    |##.#.#.##|##       ",
+        "##     ##|    ##   |   +##.  |       ##|####+    |## +#+ ##|##       ",
+        "+#.   .#+|    ##   |  +##.   |       ##|##.##.   |## .#. ##|+#.      ",
+        ".##. .##.|    ##   | +##.    |.##. .##+|##  ##.  |##     ##| ##.   +#",
+        " +#####+ | ####### |.#######.| +#####+ |##   ##. |##     ##| .######+",
+        "  +###+  | ####### |#########|  +###+  |##    ##.|##     ##|  .+###+ ",
     };
     const int labelY=y-30*ui;
     auto glyph=[&](int x,int index) {
@@ -91,9 +109,10 @@ inline void drawScale(Surface& view, const Camera& camera, ScaleMode mode, int d
         }
     };
     int digit=bar.value();
-    int x=right-8*ui;
+    int x=int(fmax(right-8*ui,left+38*ui));
     glyph(x,5);
     if(bar.kilometres()) { x-=11*ui; glyph(x,4); }
+    if(bar.centimetres()) { x-=11*ui; glyph(x,6); }
     x-=17*ui;
     while(digit%10==0) { glyph(x,0); digit/=10; x-=11*ui; }
     glyph(x,digit==5 ? 3 : digit);

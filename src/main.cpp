@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
+#include "ground.hpp"
 #include "scale.hpp"
 
 namespace {
@@ -38,7 +39,7 @@ void advance(HWND w,int width,int h) {
     int z=(keys[VK_OEM_MINUS]||keys[VK_SUBTRACT])-(keys[VK_OEM_PLUS]||keys[VK_ADD]);
     if(z) {
         focus=0;
-        targetSpan=mars::clamp(targetSpan*exp(dt*2.7*z),100.,camera.maxSpan(width,h));
+        targetSpan=camera.boundedSpan(targetSpan*exp(dt*2.7*z),width,h);
     }
     const double speed=dt*h*(keys[VK_SHIFT]?2.1:.58);
     if(x||y) camera.pan(x*speed,y*speed,h);
@@ -57,7 +58,7 @@ void paint(HWND w,int width,int rows) {
     HDC dc=BeginPaint(w,&ps);
     if(width>0 && rows>0 && image.resize(width,rows)) {
         if(dirty) {
-            image.draw(camera);
+            mars::drawLandscape(image,camera);
             mars::drawScale(image,camera,scaleMode,GetDeviceCaps(dc,LOGPIXELSX));
             dirty=false;
         }
@@ -83,9 +84,8 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
         case WM_SIZE:
             if(key==SIZE_MINIMIZED) timer(w,false);
             else if(width>0&&h>0) {
-                double max=camera.maxSpan(width,h);
-                camera.span=mars::clamp(camera.span,100.,max);
-                targetSpan=mars::clamp(targetSpan,100.,max);
+                camera.span=camera.boundedSpan(camera.span,width,h);
+                targetSpan=camera.boundedSpan(targetSpan,width,h);
                 invalidate(w);
             }
             return 0;
@@ -120,7 +120,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 ScreenToClient(w,&cursor);
                 focus=(cursor.x-width*.5)/h;
                 double notches=double(GET_WHEEL_DELTA_WPARAM(key))/WHEEL_DELTA;
-                targetSpan=mars::clamp(targetSpan*exp(-.47*notches),100.,camera.maxSpan(width,h));
+                targetSpan=camera.wheelTarget(targetSpan,notches,width,h);
                 timer(w,true);
             }
             return 0;
