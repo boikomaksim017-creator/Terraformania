@@ -3,6 +3,7 @@
 #include "cave_heat.hpp"
 #include "space.hpp"
 #include "vertical.hpp"
+#include "pores.hpp"
 #include <algorithm>
 #ifdef _MSC_VER
 #include <execution>
@@ -10,12 +11,12 @@
 
 namespace mars {
 struct Budget {
-    double escaped=0.,caveIce=0.;
+    double escaped=0.,caveIce=0.,underground=0.;
     Inventory gas{};
     double dry=0,ice=0,soil=0,cloud=0,dryArea=0,iceArea=0;
     double cap[2]{},waterCap[2]{},area[2]{};
     double carbon() const { return gas[CO2]+dry; }
-    double water() const { return gas[Vapour]+ice+soil+cloud+caveIce; }
+    double water() const { return gas[Vapour]+ice+soil+cloud+caveIce+underground; }
     double meanPressure() const { return Mixture(gas).pressure()/planetArea; }
 };
 
@@ -92,6 +93,7 @@ struct Climate {
             double excess=fmax(0.,c.gas[Vapour]-saturationPa(cold)*gases[Vapour].molar/(gravity*mixture.molar()));
             c.gas[Vapour]-=excess;
             c.ice+=excess;
+            soil::initialise(c,s);
             c.medium(s.inertia).seed(c.subsurface,c.core,c.core);
             c.stratify();
             c.observe(c.nearAir,true);
@@ -154,6 +156,7 @@ struct Climate {
             const double frozen=c.ice+c.sheetMass();
             b.ice+=a*frozen;
             b.soil+=a*c.bound;
+            b.underground+=a*c.strata.water();
             b.cloud+=a*c.haze;
             if(c.dry>=1.) b.dryArea+=a;
             const double covered=c.ice>=1. ? 1. : (c.sheetMass()>0 ? c.fraction : 0.);
@@ -179,7 +182,9 @@ struct Climate {
             auto& l=c.layers[j];
             l.temperature+=dt*(lw.heating[j]+absorption*solarFlux*sigmaGrid.part[j])/Mixture(l.gas).capacity;
         }
-        const double incoming=solarFlux*(1.-absorption)*(1.-c.albedo())+lw.toGround();
+        const double solar=solarFlux*(1.-absorption)*(1.-c.albedo());
+        const double incoming=solar-soil::drive(c,solar,dt)+lw.toGround();
+        const auto medium=c.medium(inertia);
         double openings=0.,undergroundIR=0.;
         if(planet && !caveCells()[column].empty()) {
             const double area=grid()[column].area;
@@ -189,21 +194,24 @@ struct Climate {
                 const double outgoing=ir::emissivity*ir::flux(state.wall);
                 openings+=cave.aperture()/area;
                 undergroundIR+=outgoing*cave.aperture()/area;
-                state.exchange(cave,c,area,incoming-outgoing,dt);
+                state.exchange(cave,c,area,incoming-outgoing,dt,medium);
             }
             c.collectAir();
             mix=Mixture(c.gas);
         }
-        const soil::Step ground(c.medium(inertia),c.subsurface,dt);
+
         auto& base=c.layers.front();
         const double lower=.56*sqrt(mix.pressure()/610.);
+        undergroundIR+=soil::stones(c,medium,incoming,lower,dt);
+        openings+=c.strata.exposure;
+        const soil::Step ground(medium,c.subsurface,dt);
         vertical::Transport transport(c.layers,dt,c.ground,lower);
         transport.solve(c.layers,dt,lower);
         const Mixture low(base.gas);
         const double conduct=transport.surface;
         const double g=c.ground;
         const double radiating=(1.-openings)*ir::emissivity;
-        const double storage=soil::capacity[0]/dt;
+        const double storage=medium.heat[0]/dt;
         const double forcing=(1.-openings)*incoming+ground.source+conduct*transport.reference+storage*g;
         const double linear=storage+ground.load+conduct;
         // Surface energy residual and derivative in J/m² and J/(m² K).
@@ -271,6 +279,7 @@ struct Climate {
         }
         c.gas[CO2]-=moved;
         c.gas[Vapour]-=waterFlux.total();
+        soil::diffuse(c,Mixture(c.gas).pressure(),dt);
         vertical::remap(c.layers);
         vertical::clouds(c,dt);
         vertical::equilibrate(c);

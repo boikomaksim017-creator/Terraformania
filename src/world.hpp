@@ -100,6 +100,20 @@ public:
         ++revision;
         changed.notify_one();
     }
+    bool toggleDrive(Vec point,int edge) {
+        std::lock_guard<std::mutex> lock(guard);
+        const int i=cellIndex(point.longitude(),point.latitude());
+        auto& c=world.climate.cells[i];
+        // Close only the accumulated interval before changing the load.
+        if(c.pending>0.) {
+            Climate::exchange(c,c.sunlight/c.pending,c.pending,grid()[i].inertia,&world.climate,i);
+            c.observe(c.nearAir,false);
+            c.pending=c.sunlight=0.;
+        }
+        c.strata.drive^=1u<<edge;
+        ++generation;
+        return (c.strata.drive&(1u<<edge))!=0;
+    }
     void togglePause() {
         std::lock_guard<std::mutex> lock(guard);
         world.paused=!world.paused;

@@ -57,6 +57,7 @@ int main() {
         {L"humidity.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::humidity},
         {L"soil.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::soil},
         {L"water.png",1200,820,0,ScaleMode::hidden,seasonTime(90*deg),74,Chart::water},
+        {L"buried.png",1200,820,0,ScaleMode::hidden,daily.seconds(),47,Chart::buried},
         {L"dry.png",1200,820,0,ScaleMode::hidden,seasonTime(270*deg),74,Chart::dry},
         {L"terrain.png",960,480,camera.span,ScaleMode::grid,0,0},
         {L"twilight.png",960,480,camera.span,ScaleMode::grid,.055*solSeconds,0},
@@ -178,14 +179,14 @@ int main() {
     double instant=seasonTime(211.1*deg);
     for(int i=0;i<3;++i)
         instant+=remainder(19.95-Sun(instant).hour(location.longitude()),24.)*solSeconds/24.;
-    auto soilPanel=[&](const wchar_t* name,Vec p,int depth,int cave) {
+    auto soilPanel=[&](const wchar_t* name,Vec p,int depth,int cave,int bed=-1) {
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         fields.update(evening.climate,Chart::natural);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return false;
-            drawPanel(dc,evening.climate,p,0,Chart::natural,evening.seconds(),depth,cave);
+            drawPanel(dc,evening.climate,p,0,Chart::natural,evening.seconds(),depth,cave,bed);
             graphics.ReleaseHDC(dc);
         }
         return panel.Save(name,&png,nullptr)==Gdiplus::Ok;
@@ -213,6 +214,8 @@ int main() {
         if(minutes==780 && firstAir.temperature<=fourthAir.temperature) return 16;
         if(minutes==1197 && firstAir.temperature>=fourthAir.temperature) return 17;
     }
+    if(!soilPanel(L"geology.png",radial(105.*deg,46.*deg),-1,-1,9)) return 21;
+    if(!soilPanel(L"matrix.png",location,-1,-1,0)) return 22;
     for(int shot=0;shot<9;++shot) {
         const bool glacier=shot==1,cycle=shot==2 || shot>=4;
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);

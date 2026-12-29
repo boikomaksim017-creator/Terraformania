@@ -47,7 +47,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.13.0'
+            Wait-MarsTitle 'v0.14.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -63,6 +63,12 @@ try {
             Wait-MarsTitle 'Глубина 11.5 см'
             Send-MarsKey 0x21
             Wait-MarsTitle 'Глубина 10 см'
+            Send-MarsKey 0x4C # L
+            Wait-MarsTitle 'Пласт 3'
+            Send-MarsKey 0x22
+            Wait-MarsTitle 'Пласт 4'
+            Send-MarsKey 0x21
+            Wait-MarsTitle 'Пласт 3'
             Send-MarsKey 0x49 # I, switch panel in place
             Wait-MarsTitle 'Слой 1'
             Send-MarsKey 0x55
@@ -113,6 +119,8 @@ try {
                 Wait-MarsTitle 'Лёд H₂O'
                 Send-MarsKey 0x7A
                 Wait-MarsTitle 'Лёд CO₂'
+                Send-MarsKey 0x4B # K
+                Wait-MarsTitle 'Подземный лёд'
                 Send-MarsKey 0x71
                 Wait-MarsTitle 'Глобус'
                 Send-MarsKey 0x45 # E
@@ -143,6 +151,13 @@ try {
                 Wait-MarsTitle '81.01°N'
                 Send-MarsKey 0x47
                 Wait-MarsTitle '85.90°S'
+                Send-MarsKey 0x4C # L
+                Wait-MarsTitle 'Пласт 3'
+                Send-MarsKey 0x52 # R
+                Wait-MarsTitle 'Смешивание включено'
+                Send-MarsKey 0x52
+                Wait-MarsTitle 'Смешивание выключено'
+                Send-MarsKey 0x1B
                 Send-MarsKey 0x4D # M
                 Send-MarsKey 0x74 # F5
                 Wait-MarsTitle 'Сохранено'

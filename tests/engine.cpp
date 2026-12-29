@@ -20,18 +20,23 @@ static void checkCaveExchange(World& w) {
     auto balance=[&](double flux) {
         const auto air=lower;
         const auto rock=column.subsurface;
+        const double initial=column.strata.water();
+        const auto m=column.medium(207.);
+        const auto before=column;
         const auto old=state;
-        state.exchange(cave,column,area,flux,3600.);
+        state.exchange(cave,column,area,flux,3600.,m);
         const double mass=state.frost-old.frost;
-        assert(fabs(mass+(lower.gas[Vapour]-air.gas[Vapour])*50.)<1.e-15);
+        assert(fabs(mass+(lower.gas[Vapour]-air.gas[Vapour]+(column.strata.water()-initial))*50.)<1.e-9);
         double stored=0.;
         for(int i=1;i<=soil::n;++i) {
             const double change=column.subsurface.at(i)-rock.at(i);
-            if(i!=contact.a && i!=contact.a+1) assert(change==0.);
-            stored+=soil::capacity[i]*change;
+            if(i!=contact.a && i!=contact.a+1 && soil::bedAt(i)!=soil::layer(cave.axisDepth())) assert(change==0.);
+            stored+=m.heat[i]*change;
         }
+        const int j=soil::layer(cave.axisDepth());
+        stored+=soil::waterCp*column.meanBed(j)*(column.strata.bed[j].vapour-before.strata.bed[j].vapour);
         const double heat=CaveState::capacity*(state.wall-old.wall)-mass*latentH2O+
-            50.*(stored+Mixture(air.gas).capacity*(lower.temperature-air.temperature));
+            soil::waterCp*(state.frost*state.wall-old.frost*old.wall)+50.*(stored+lower.heat()-air.heat());
         assert(fabs(heat-3600.*flux*cave.aperture()/cave.walls())<2.e-4);
         assert(state.valid() && lower.gas[Vapour]>=0.);
         column.collectAir();
@@ -52,6 +57,7 @@ int main() {
     Save original;
     checkCaveExchange(original.world);
     const auto initial=original.world.climate.caves[0].wall;
+    original.world.climate.cells[cellIndex(originLon,0.)].strata.drive=5;
     const auto t0=original.world.temperature(0),t1=original.world.temperature(length*.5);
     original.camera.span=1.5;
     original.camera.shift=.21;
@@ -75,8 +81,16 @@ int main() {
     b.world.paused=original.world.paused=false;
     for(int i=0;i<10;++i) { b.world.advance(); original.world.advance(); }
     assert(b.world.climate.cells[0].gas==original.world.climate.cells[0].gas && b.world.temperature(0)==original.world.temperature(0));
-    for(int i=0;i<cellCount;++i)
-        assert(original.world.climate.cells[i].subsurface.t==b.world.climate.cells[i].subsurface.t);
+    for(int i=0;i<cellCount;++i) {
+        const auto& live=original.world.climate.cells[i];
+        const auto& resumed=b.world.climate.cells[i];
+        assert(live.subsurface.t==resumed.subsurface.t);
+        std::vector<double> left,right;
+        storage::geology(live,[&](double v){left.push_back(v);});
+        storage::geology(resumed,[&](double v){right.push_back(v);});
+        assert(left==right);
+    }
+    assert(b.world.climate.cells[cellIndex(originLon,0.)].strata.work>0.);
     assert(initial!=b.world.climate.caves[0].wall);
     for(int id=0;id<caveCount;++id) {
         const auto& a=original.world.climate.caves[id];
@@ -97,6 +111,20 @@ int main() {
     fs::resize_file(path,16);
     assert(!storage::read(path,b));
     assert(fs::remove(path));
+    auto& strata=b.world.climate.cells.back().strata;
+    const auto pristine=strata;
+    strata.bed[0].kg[soil::Basalt]=-1.;
+    assert(!storage::write(path,b));
+    strata=pristine;
+    strata.bed[8].pore=std::numeric_limits<double>::quiet_NaN();
+    assert(!storage::write(path,b));
+    strata=pristine;
+    strata.bed[0].lens=1000.;
+    assert(!storage::write(path,b));
+    strata=pristine;
+    strata.drive=1u<<soil::beds;
+    assert(!storage::write(path,b));
+    strata=pristine;
     b.world.climate.caves[1].frost=-.01;
     assert(!storage::write(path,b));
     b.world.climate.caves[1].frost=0.;

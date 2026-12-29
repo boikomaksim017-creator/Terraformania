@@ -1,5 +1,6 @@
 #include "../src/save.hpp"
 #include "../src/maps.hpp"
+#include "geology.hpp"
 #include <cassert>
 #include <algorithm>
 #include <cstdio>
@@ -158,10 +159,10 @@ static void checkGlaciers() {
     c.subsurface.t.fill(c.ground);
     for(auto& l:c.layers) l.temperature=235.;
     c.collectAir();
-    const auto wet=c.sheetMass()+c.gas[Vapour]+c.bound+c.haze;
+    const auto wet=c.sheetMass()+c.gas[Vapour]+c.bound+c.haze+c.strata.water();
     Climate::exchange(c,350.,300.);
     assert(c.loss>0 && c.sheetMass()<c.bulk);
-    assert(fabs(c.sheetMass()+c.ice+c.gas[Vapour]+c.bound+c.haze-wet)<1.e-8);
+    assert(fabs(c.sheetMass()+c.ice+c.gas[Vapour]+c.bound+c.haze+c.strata.water()-wet)<1.e-8);
     auto after=air.budget();
     air.sheet.advance(air.cells,solSeconds);
     compare(air.budget(),after);
@@ -406,6 +407,7 @@ static void checkSol() {
 int main() {
     assert(atlas.load());
     checkSoil();
+    checkGeology();
     checkSpectrum();
     checkTransport();
     checkSol();
@@ -452,6 +454,15 @@ int main() {
         for(const auto& cave:w.climate.caves) assert(cave.valid());
         for(const auto& cave:continuous.climate.caves) assert(cave.valid());
         std::printf("H2O in caves, seasonal %.6g kg, hourly %.6g kg\n",balance.caveIce,hourly.caveIce);
+        const auto point=radial(105.*deg,46.*deg);
+        const auto& fast=w.climate.at(point);
+        const auto& fine=continuous.climate.at(point);
+        assert(fine.valid() && fast.valid() && fine.strata.bed[9].lens>0.);
+        for(int j=0;j<soil::beds;++j)
+            assert(fabs(fine.strata.bed[j].water()-fast.strata.bed[j].water())<1.);
+        std::printf("Utopia Y/hourly, ground K %.3f..%.3f / %.3f..%.3f, ice kg/m2 %.6f / %.6f, surface pore ice %.6g / %.6g\n",
+            fast.minGround,fast.maxGround,fine.minGround,fine.maxGround,fast.strata.ice(),fine.strata.ice(),
+            fast.strata.bed[0].pore,fine.strata.bed[0].pore);
         assert(balance.escaped>0 && drift(hourly.escaped,balance.escaped)<.01);
         assert(fabs(balance.meanPressure()-hourly.meanPressure())<12.);
         if(season==0 || season==2) {
@@ -480,6 +491,7 @@ int main() {
     w.changeTrack(1.7); w.changeTrack(-1.);
     for(int i=0;i<cellCount;++i) {
         const auto& c=w.climate.cells[i];
+        assert(c.strata.water()==frozen[i].strata.water() && c.strata.stone==frozen[i].strata.stone);
         assert(c.gas==frozen[i].gas && c.ice==frozen[i].ice && c.ground==frozen[i].ground && c.subsurface.t==frozen[i].subsurface.t);
     }
     const auto path=std::filesystem::temp_directory_path()/("mars7-"+
