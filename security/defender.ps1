@@ -19,8 +19,12 @@ if (!$status.AntivirusSignatureVersion -or !$status.AntivirusSignatureLastUpdate
     throw 'Missing or stale Microsoft Defender definitions'
 }
 # Only enable additional scanning on an ephemeral GitHub-hosted runner.
-if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and (Get-MpPreference).DisableArchiveScanning) {
-    Set-MpPreference -DisableArchiveScanning $false
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+    $pref = Get-MpPreference
+    if ($pref.DisableArchiveScanning) { Set-MpPreference -DisableArchiveScanning $false }
+    # Hosted images can exclude entire drives. Restore coverage on this disposable VM.
+    if ($pref.ExclusionPath) { Remove-MpPreference -ExclusionPath $pref.ExclusionPath }
+    if ($pref.ExclusionExtension) { Remove-MpPreference -ExclusionExtension $pref.ExclusionExtension }
 }
 if ((Get-MpPreference).DisableArchiveScanning) { throw 'Archive scanning is disabled' }
 Write-Result "### Defender $($status.AMEngineVersion) / $($status.AntivirusSignatureVersion) · $Stage"
@@ -41,7 +45,7 @@ function Invoke-MarsScan([string]$path, [switch]$Internet) {
     if (!$files.Count) { throw "No files at $path" }
     $label = if ($Internet) { "$path (Internet zone)" } else { $path }
     # The hosted runner's checkout can be excluded. Scan only byte-identical
-    # copies in a new, checked directory. Never change Defender exclusions.
+    # copies in a new, checked directory. Verify coverage individually.
     $root = Join-Path $env:USERPROFILE ("MarsScan-" + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $root | Out-Null
     $copies = @()
