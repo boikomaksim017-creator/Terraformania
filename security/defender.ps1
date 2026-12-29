@@ -25,6 +25,12 @@ if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and (Get-MpPreference).DisableA
 if ((Get-MpPreference).DisableArchiveScanning) { throw 'Archive scanning is disabled' }
 Write-Result "### Defender $($status.AMEngineVersion) / $($status.AntivirusSignatureVersion) · $Stage"
 
+$platform = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' }
+           else { "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+if (!(Test-Path -LiteralPath $scanner -PathType Leaf)) { throw 'Missing MpCmdRun' }
+
 function Invoke-MarsScan([string]$path) {
     $full = (Resolve-Path -LiteralPath $path).Path
     $files = if (Test-Path -LiteralPath $full -PathType Leaf) {
@@ -34,7 +40,17 @@ function Invoke-MarsScan([string]$path) {
     }
     if (!$files.Count) { throw "No files at $path" }
     $before = @($files | Get-FileHash -Algorithm SHA256)
-    Start-MpScan -ScanType CustomScan -ScanPath $full
+    if ($before.Count -ne $files.Count) { throw "Incomplete inventory at $path" }
+    foreach ($item in $before) {
+        # Microsoft documents 1 for a file covered by scanning, 0 for an exclusion.
+        $check = & $scanner -CheckExclusion -Path $item.Path 2>&1
+        if ($LASTEXITCODE -ne 1 -or "$check" -notmatch 'is not excluded') {
+            throw "Cannot confirm Defender coverage for $($item.Path) ($check)"
+        }
+    }
+    & $scanner -Scan -ScanType 3 -File $full
+    $scanCode = $LASTEXITCODE
+    # A successful exit alone is insufficient if Defender already remediated the file.
     $hits = @(Get-MpThreatDetection | Where-Object {
         ($_.Resources -join ' ') -match [regex]::Escape($full)
     })
@@ -45,12 +61,13 @@ function Invoke-MarsScan([string]$path) {
         }
         throw "Defender detected a threat at $path"
     }
+    if ($scanCode -ne 0) { throw "Defender exit $scanCode at $path" }
     foreach ($item in $before) {
         if ((Get-FileHash -LiteralPath $item.Path).Hash -ne $item.Hash) {
             throw "Changed during scan $($item.Path)"
         }
     }
-    Write-Result "- OK $path ($($files.Count) files)"
+    Write-Result "- OK $path ($($files.Count) files, coverage checked)"
 }
 
 if ($Stage -eq 'History') {

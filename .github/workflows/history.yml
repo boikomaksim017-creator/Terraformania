@@ -52,6 +52,17 @@ jobs:
           echo "### $("${scan[@]}" --version)" | tee -a "$GITHUB_STEP_SUMMARY"
           "${scan[@]}" --recursive --allmatch --fail-if-cvd-older-than=3 --alert-exceeds-max=yes \
             --max-filesize=128M --max-scansize=512M /zips /files | tee "$RUNNER_TEMP/clamav.log"
+          # Require a positive result for every input file, including scripts and source.
+          for folder in zips files; do
+            root=dist
+            if [[ "$folder" = files ]]; then root=build/history; fi
+            while IFS= read -r -d '' item; do
+              grep -Fxq "/$folder/${item#"$root"/}: OK" "$RUNNER_TEMP/clamav.log" || {
+                echo "::error::Missing scan result for $item"
+                exit 1
+              }
+            done < <(find "$root" -type f -print0)
+          done
           while IFS=$'\t' read -r version rest; do
             grep -Fx "/zips/Mars-Win64-v$version.zip: OK" "$RUNNER_TEMP/clamav.log"
             grep -Fx "/files/$version/Mars.exe: OK" "$RUNNER_TEMP/clamav.log"
