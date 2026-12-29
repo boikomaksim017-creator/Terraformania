@@ -41,6 +41,35 @@ struct ClimateMap {
                        float(1.-exp(-c.haze*80.))};
             depth[i]={float(water),float(dry)};
         }
+        // Longitude cells get very narrow at high latitudes. Give the
+        // displayed ice field a comparable footprint east-west and north-
+        // south. Keep the actual mass, section depths and panel data intact.
+        if(mode==Chart::natural || mode==Chart::water || mode==Chart::dry) {
+            for(int y=0;y<gridH;++y) {
+                double width=sin((y+.5)*tau/gridW);
+                if(width>=.5) continue;
+                const double sigma=.55/width;
+                int extent=int(ceil(3.*sigma));
+                float kernel[gridW]{};
+                double sum=0.;
+                for(int d=0;d<=extent;++d) {
+                    kernel[d]=float(exp(-.5*d*d/(sigma*sigma)));
+                    sum+=kernel[d]*(d?2.:1.);
+                }
+                std::array<Reading,gridW> row{};
+                const int start=y*gridW;
+                for(int x=0;x<gridW;++x) {
+                    double ice=0,dry=0,value=0;
+                    for(int d=-extent;d<=extent;++d) {
+                        auto v=pixels[start+(x+d+gridW)%gridW];
+                        double weight=kernel[d<0?-d:d];
+                        ice+=v.ice*weight; dry+=v.dry*weight; value+=v.value*weight;
+                    }
+                    row[x]={float(ice/sum),float(dry/sum),float(value/sum),pixels[start+x].haze};
+                }
+                for(int x=0;x<gridW;++x) pixels[start+x]=row[x];
+            }
+        }
         ++revision;
     }
     Reading sample(Vec p) const {

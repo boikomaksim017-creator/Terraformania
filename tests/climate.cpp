@@ -76,13 +76,23 @@ int main() {
     const auto initial=w.climate.budget();
     // Thin frost must be distinguishable from bare soil in both maps.
     auto sample=w.climate;
-    sample.cells[0].ice=0; sample.cells[0].dry=0;
-    sample.cells[1].ice=densityIce*.001; sample.cells[1].dry=densityCO2*.006;
-    sample.cells[2].ice=densityIce*1000.; sample.cells[2].dry=densityCO2*3.;
+    const int equator=cellCount/2;
+    sample.cells[equator].ice=0; sample.cells[equator].dry=0;
+    sample.cells[equator+1].ice=densityIce*.001; sample.cells[equator+1].dry=densityCO2*.006;
+    sample.cells[equator+2].ice=densityIce*1000.; sample.cells[equator+2].dry=densityCO2*3.;
+    for(int i=0;i<gridW;++i) {
+        sample.cells[i].ice=(i==0 ? densityIce*1000. : 0.);
+        sample.cells[i].dry=(i==0 ? densityCO2*3. : 0.);
+    }
     for(auto mode:{Chart::dry,Chart::water}) {
         fields.update(sample,mode);
-        assert(fields.pixels[0].value==0 && fields.pixels[2].value==1);
-        assert(fields.pixels[1].value>.23 && fields.pixels[1].value<.26);
+        assert(fields.pixels[equator].value==0 && fields.pixels[equator+2].value==1);
+        assert(fields.pixels[equator+1].value>.23 && fields.pixels[equator+1].value<.26);
+        // The polar filter crosses longitude zero without changing mass or section depth.
+        double sum=0;
+        for(int i=0;i<gridW;++i) sum+=fields.pixels[i].value;
+        assert(fabs(sum-1.)<1.e-6 && fields.pixels[1].value==fields.pixels[gridW-1].value);
+        assert(fields.depth[0].water==1000 && fields.depth[0].dry==3 && fields.depth[1].water==0);
     }
     checkLayer(w.climate.cells[cellCount/2]);
     double lowest=initial.meanPressure(),highest=lowest,maxRH=0;
