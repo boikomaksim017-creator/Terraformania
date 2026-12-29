@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <fstream>
 #include <cassert>
+#ifdef _WIN32
+#include "../src/co2_benchmark.hpp"
+#endif
 
 using namespace mars;
 using Clock=std::chrono::steady_clock;
@@ -120,6 +123,10 @@ int main() {
     std::printf("Cache: %llu hits / %llu misses. Sample %u\n",
                 (unsigned long long)cache.hits,(unsigned long long)cache.misses,sample);
     report<<"\nCPU reference renderer, active grid, moving camera. No presentation or GPU timing.\n";
+#ifdef _WIN32
+    // Exercise the real compiled shader even on runners without an adapter.
+    ok &= co2::benchmark(report,true);
+#endif
     report.close();
     if(!ok || !report || !cache.hits || !sample) return 1;
     return 0;

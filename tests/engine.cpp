@@ -2,6 +2,7 @@
 #include "../src/save.hpp"
 #include "caves.hpp"
 #include "thermal.hpp"
+#include "co2.hpp"
 #include "../src/ground.hpp"
 #include <cassert>
 #include <cstdio>
@@ -13,6 +14,7 @@ namespace fs=std::filesystem;
 int main() {
     // Match separate runs, pauses and continuation from a saved simulation.
     assert(atlas.load());
+    testco2::check();
     Save original;
     checkInstruments(original.world);
     checkCaveExchange(original.world);

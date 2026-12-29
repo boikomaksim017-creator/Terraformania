@@ -2,6 +2,7 @@
 #include "../src/maps.hpp"
 #include "geology.hpp"
 #include "thermal.hpp"
+#include "co2.hpp"
 #include <cassert>
 #include <algorithm>
 #include <cstdio>
@@ -442,14 +443,39 @@ int main() {
     checkLayer(w.climate.cells[cellCount/2]);
     double lowest=initial.meanPressure(),highest=lowest,maxRH=0;
     World continuous;
+    testco2::Device compute;
+    assert(compute.init(true)==co2::Status::ready);
+    Climate::Hybrid hybrid(compute);
     for(int season=0;season<4;++season) {
-        w.nextSeason();
+        // Whole year on the hybrid path with matched CPU checkpoints.
+        const auto target=w.nextSeasonTick();
+        for(unsigned j=0;w.ticks<target;++j) {
+            const auto remaining=target-w.ticks;
+            if(j%128==0 || remaining<=600) {
+                auto reference=w;
+                reference.integratePart(remaining,true);
+                w.integratePart(remaining,true,&hybrid);
+                testco2::same(reference,w);
+            } else w.integratePart(remaining,true,&hybrid);
+        }
+        assert(hybrid.status==co2::Status::ready && hybrid.batches>0);
         const auto balance=w.climate.budget();
         compare(balance,initial);
         // Replay at the fastest continuous speed (one hour per update) up
         // to the very same tick. A warm bias can erase the winter cap even
         // if conservation alone still passes.
-        continuous.integrate(w.ticks-continuous.ticks);
+        // Retain the full hourly CPU reference. Replay selected ordinary
+        // steps through the shader from exactly the same world and time.
+        for(unsigned j=0;continuous.ticks<w.ticks;++j) {
+            const auto remaining=w.ticks-continuous.ticks;
+            if(j%256==0 || remaining<=600) {
+                auto replay=continuous;
+                replay.integratePart(remaining,false,&hybrid);
+                continuous.integratePart(remaining,false);
+                testco2::same(continuous,replay);
+                assert(hybrid.status==co2::Status::ready);
+            } else continuous.integratePart(remaining,false);
+        }
         const auto hourly=continuous.climate.budget();
         compare(hourly,initial);
         checkAccounts(w);

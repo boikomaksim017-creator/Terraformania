@@ -19,7 +19,7 @@ struct World {
     double seconds() const { return double(ticks)*6.; }
     int index(double x) const { return int(wrap(x)/step+.5)%count; }
     double temperature(double x) const { return climate.at(Track(meridian).at(x)).ground; }
-    uint64_t integratePart(uint64_t steps,bool seasonal) {
+    uint64_t integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybrid=nullptr) {
         // Use mean daily light away from cave columns during long
         // jumps. Resolve the final sols everywhere, retaining all stocks.
         constexpr uint64_t fullDay=uint64_t(solSeconds/6.);
@@ -27,7 +27,7 @@ struct World {
         // Resolve latent and sensible heat exchange several times per sol
         // even when using the daily mean flux in a long calendar jump.
         const uint64_t n=average ? fullDay/3 : (steps<600 ? steps : 600);
-        climate.advance(seconds()+double(n)*3.,double(n)*6.,average);
+        climate.advance(seconds()+double(n)*3.,double(n)*6.,average,hybrid);
         const auto priorSol=uint64_t(seconds()/solSeconds);
         ticks+=n;
         if(uint64_t(seconds()/solSeconds)!=priorSol)
@@ -36,11 +36,11 @@ struct World {
             climate.log(seconds());
         return n;
     }
-    void integrate(uint64_t steps,bool seasonal=false) {
-        while(steps) steps-=integratePart(steps,seasonal);
+    void integrate(uint64_t steps,bool seasonal=false,Climate::Hybrid* hybrid=nullptr) {
+        while(steps) steps-=integratePart(steps,seasonal,hybrid);
     }
-    void advance() {
-        if(!paused) integrate(strides[speed]);
+    void advance(Climate::Hybrid* hybrid=nullptr) {
+        if(!paused) integrate(strides[speed],false,hybrid);
     }
     void changeTrack(double lon) { meridian=lon; }
     uint64_t nextSeasonTick() const {
@@ -50,8 +50,8 @@ struct World {
         if(dt<.001) dt+=year;
         return ticks+uint64_t(ceil(dt/6.));
     }
-    void nextSeason() {
-        integrate(nextSeasonTick()-ticks,true);
+    void nextSeason(Climate::Hybrid* hybrid=nullptr) {
+        integrate(nextSeasonTick()-ticks,true,hybrid);
     }
 };
 
@@ -67,6 +67,9 @@ class Simulation {
     uint64_t revision=0, generation=1;
     double stepMs=0;
     Clock::time_point lastTick=Clock::now();
+    // Owned by the caller for the worker lifetime. All access, including
+    // calendar jumps on a private copy, is serialised by guard.
+    Climate::Hybrid* hybrid;
     std::thread worker;
 
     void run() {
@@ -79,7 +82,7 @@ class Simulation {
                 continue;
             }
             const auto begin=Clock::now();
-            if(!world.paused) { world.advance(); ++generation; }
+            if(!world.paused) { world.advance(hybrid); ++generation; }
             lastTick=begin;
             stepMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
             next+=interval;
@@ -88,11 +91,15 @@ class Simulation {
         }
     }
 public:
-    Simulation():worker([this]{run();}) {}
+    explicit Simulation(Climate::Hybrid* compute=nullptr):hybrid(compute),worker([this]{run();}) {}
     ~Simulation() {
         { std::lock_guard<std::mutex> lock(guard); stopping=true; }
         changed.notify_one();
         worker.join();
+    }
+    void jumpPart(World& next,uint64_t remaining) {
+        std::lock_guard<std::mutex> lock(guard);
+        next.integratePart(remaining,true,hybrid);
     }
     void restore(const World& from) {
         std::lock_guard<std::mutex> lock(guard);
@@ -130,7 +137,7 @@ public:
         std::lock_guard<std::mutex> lock(guard);
         const auto target=moon<0 ? Impact::when(Impact::countAt(world.ticks)) :
                                   nextTransit(world.ticks,moon);
-        world.integrate(target-world.ticks,true);
+        world.integrate(target-world.ticks,true,hybrid);
         world.paused=true;
         ++generation; ++revision;
         lastTick=Clock::now();
@@ -141,9 +148,9 @@ public:
         world.changeTrack(meridian);
         world.speed=speed;
         if(jump=='Y' || jump=='T' || jump=='.') ++generation;
-        if(jump=='Y') world.nextSeason();
-        if(jump=='.') { world.paused=true; world.integrate(1); }
-        if(jump=='T') world.integrate(uint64_t(round(solSeconds/24.)));
+        if(jump=='Y') world.nextSeason(hybrid);
+        if(jump=='.') { world.paused=true; world.integrate(1,false,hybrid); }
+        if(jump=='T') world.integrate(uint64_t(round(solSeconds/24.)),false,hybrid);
         lastTick=Clock::now();
         ++revision;
         changed.notify_one();
@@ -160,12 +167,21 @@ public:
         seen=generation;
         return true;
     }
-    struct Sample { double seconds,kelvin,ms; bool paused; int speed; double display; };
+    struct Sample {
+        double seconds,kelvin,ms;
+        bool paused;
+        int speed;
+        double display;
+        co2::Status status;
+        unsigned active,accepted;
+    };
     Sample sample(double x) const {
         std::lock_guard<std::mutex> lock(guard);
         double fraction=world.paused ? 0. : saturate(std::chrono::duration<double>(Clock::now()-lastTick).count()*10.);
         return {world.seconds(),world.temperature(x),stepMs,world.paused,world.speed,
-                world.seconds()+6.*World::strides[world.speed]*fraction};
+                world.seconds()+6.*World::strides[world.speed]*fraction,
+                hybrid ? hybrid->status : co2::Status::unavailable,
+                hybrid ? hybrid->active : 0u,hybrid ? hybrid->accepted : 0u};
     }
 };
 } // namespace mars

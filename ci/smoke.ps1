@@ -36,20 +36,21 @@ function Send-MarsKey([int]$code) {
         }
     }
 }
-function Wait-MarsTitle([string]$match, [int]$seconds = 20) {
+function Wait-MarsTitle([string]$match, [int]$seconds = 20, [switch]$regex) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 100
         $app.Refresh()
         if ($app.HasExited) { throw "Premature exit $($app.ExitCode)" }
         if ($clock.Elapsed.TotalSeconds -gt $seconds) { throw "Expected $match, got $($app.MainWindowTitle)" }
-    } until ($app.MainWindowHandle -ne [IntPtr]::Zero -and $app.Responding -and $app.MainWindowTitle.Contains($match))
+        $found = if ($regex) { $app.MainWindowTitle -match $match } else { $app.MainWindowTitle.Contains($match) }
+    } until ($app.MainWindowHandle -ne [IntPtr]::Zero -and $app.Responding -and $found)
     Write-Host "Responsive: $($app.MainWindowTitle)"
 }
 $prior = $env:LOCALAPPDATA
 try {
     $env:LOCALAPPDATA = $profileRoot
-    foreach ($mode in 'default','--warp','--cpu') {
+    foreach ($mode in 'default','--warp','--cpu','--cpu --co2-warp') {
         $params = @{FilePath=$exe; WorkingDirectory=(Split-Path $exe); WindowStyle='Normal'; PassThru=$true}
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
@@ -60,7 +61,14 @@ try {
             Send-MarsKey 0x72 # F3
             Wait-MarsTitle 'FPS'
             if ($mode -eq '--warp') { Wait-MarsTitle 'D3D11 WARP' }
-            if ($mode -eq '--cpu')  { Wait-MarsTitle 'CPU' }
+            if ($mode -like '--cpu*') { Wait-MarsTitle '|  CPU  ' }
+            if ($mode -eq '--cpu --co2-warp') {
+                Wait-MarsTitle 'CO₂ WARP'
+                Send-MarsKey 0x54 # a quarter sol on the restored paused world
+                Wait-MarsTitle 'CO₂ WARP [1-9][0-9]*/[1-9][0-9]*' -regex
+                Send-MarsKey 0x78 # restore before comparing the save below
+                Wait-MarsTitle 'Загружено'
+            } else { Wait-MarsTitle 'CO₂ CPU' }
             Send-MarsKey 0x30 # planet statistics
             Wait-MarsTitle 'Статистика 1 · 1 · 1'
             Send-MarsKey 0x22

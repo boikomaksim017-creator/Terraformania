@@ -5,6 +5,9 @@
 #include "space.hpp"
 #include "vertical.hpp"
 #include "pores.hpp"
+#include "co2.hpp"
+#include <memory>
+#include <optional>
 #include <algorithm>
 #ifdef _MSC_VER
 #include <execution>
@@ -294,9 +297,36 @@ struct Climate {
         return hypot(east,(atHeight(a)-atHeight(b))/(spacing*((b-a)/gridW)));
     }
 
+    // The state below lives only inside one vertical solve. The GPU gets
+    // neither a Column nor access to the reservoirs being updated.
+    struct SurfaceStep {
+        ir::Radiation lw;
+        soil::Step substrate;
+        thermal::IceStep ground;
+        vertical::Transport transport;
+        double solarFlux,reflected,undergroundIR,heat;
+        co2::Equation phase;
+
+        SurfaceStep(Column& c,const soil::Medium& medium,const ir::Radiation& light,
+                    const Mixture& mix,double dt,double lower,double flux,double reflection,
+                    double interior,double openings,double incoming)
+            :lw(light),substrate(medium,c.subsurface,dt),ground(c,substrate,dt),
+             transport(c.layers,dt,c.ground,lower),solarFlux(flux),reflected(reflection),
+             undergroundIR(interior),heat(medium.heat[0]) {
+            transport.solve(c.layers,dt,lower);
+            const double conduct=transport.surface;
+            const double storage=heat/dt;
+            const double forcing=(1.-openings)*incoming+ground.source+conduct*transport.reference+storage*c.ground;
+            phase={c.gas[CO2],mix.mass,mix.moles,dt,storage+ground.load+conduct,
+                   (1.-openings)*ir::emissivity,forcing};
+            phase.bound(c.dry);
+        }
+    };
+    using Pending=std::optional<SurfaceStep>;
+
     // Conservative IR sweeps and implicit surface / lower air conduction.
-    static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
-                         Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.) {
+    static void prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
+                        Climate* planet,int column,double time,double gradientPa) {
         Mixture mix(c.gas);
         ir::Radiation lw(c,mix);
         lw.downward(c,dt);
@@ -310,7 +340,6 @@ struct Climate {
         const double reflected=shortwave*c.albedo(rocks);
         const double solar=shortwave-reflected;
         const double absorbed=solar-soil::drive(c,solar,dt);
-        double incoming=absorbed+lw.toGround();
         const auto medium=c.medium(inertia);
         double openings=rocks.area,undergroundIR=0.,redirected=0.;
         if(planet && !caveCells()[column].empty()) {
@@ -339,65 +368,32 @@ struct Climate {
             mix=Mixture(c.gas);
         }
 
-        auto& base=c.layers.front();
         const double lower=.56*sqrt(mix.pressure()/610.);
         undergroundIR+=soil::stones(c,medium,shortwave,lw.down,lower,dt);
-        incoming=lw.toGround()+(absorbed-redirected-shortwave*rocks.absorptance)/(1.-openings);
-        const soil::Step substrate(medium,c.subsurface,dt);
-        const thermal::IceStep ground(c,substrate,dt);
-        vertical::Transport transport(c.layers,dt,c.ground,lower);
-        transport.solve(c.layers,dt,lower);
-        const Mixture low(base.gas);
-        const double conduct=transport.surface;
-        const double g=c.ground;
-        const double radiating=(1.-openings)*ir::emissivity;
-        const double storage=medium.heat[0]/dt;
-        const double forcing=(1.-openings)*incoming+ground.source+conduct*transport.reference+storage*g;
-        const double linear=storage+ground.load+conduct;
-        // Surface energy residual and derivative in J/m² and J/(m² K).
-        auto cost=[&](double t) { return dt*(linear*t+radiating*ir::flux(t)-forcing); };
-        auto derivative=[&](double t) { return dt*(linear+4.*radiating*ir::sigma*t*t*t); };
-        auto solve=[&](double t,double latent) {
-            for(int j=0;j<16;++j) {
-                const double change=(cost(t)-latent)/derivative(t);
-                t-=change;
-                if(fabs(change)<1.e-9) break;
-            }
-            return t;
-        };
+        const double incoming=lw.toGround()+(absorbed-redirected-shortwave*rocks.absorptance)/(1.-openings);
+        slot.emplace(c,medium,lw,mix,dt,lower,solarFlux,reflected,undergroundIR,openings,incoming);
+    }
 
-        // Surface CO2 equilibrium. Downward replenishment during long
-        // steps is limited by the actual mass in the overlying volumes.
-        auto co2Pressure=[&](double mass) {
-            const double n=(c.gas[CO2]-mass)/gases[CO2].molar;
-            const double all=mix.moles-mass/gases[CO2].molar;
-            return all>0. ? gravity*(mix.mass-mass)*n/all : 0.;
-        };
-        const double freeze=dryPoint(co2Pressure(0.));
-        double moved=fmax(-c.dry,cost(freeze)/latentCO2);
-        if(moved>0. || (moved<0. && -moved<c.dry)) {
-            double lo=moved>0. ? 0. : moved,hi=moved>0. ? fmin(c.gas[CO2],moved) : 0.;
-            for(int i=0;i<22;++i) {
-                const double amount=.5*(lo+hi);
-                if(cost(dryPoint(co2Pressure(amount)))>amount*latentCO2) lo=amount;
-                else hi=amount;
-            }
-            moved=.5*(lo+hi);
-        }
-        double next=solve(g,moved*latentCO2);
-        const double effective=derivative(next);
+    static void finish(Column& c,SurfaceStep& state,double moved) {
+        auto& lw=state.lw;
+        auto& base=c.layers.front();
+        const auto& phase=state.phase;
+        const double dt=phase.dt;
+        const Mixture low(base.gas);
+        double next=phase.temperature(c.ground,moved*latentCO2);
+        const double effective=phase.derivative(next);
 
         // Surface water only contacts the lowest volume.
-        const double factor=low.moles*gases[Vapour].molar/mix.pressure();
+        const double factor=low.moles*gases[Vapour].molar/(phase.mass*gravity);
         const auto waterFlux=vertical::surfaceWater(c,base.gas[Vapour],factor,next,effective,dt);
         const double eroded=fmax(0.,-waterFlux.frost-c.ice);
         const double oldDry=c.dry/densityCO2,oldWater=c.waterDepth();
         const double latent=moved*latentCO2+waterFlux.total()*latentH2O;
-        next=solve(next,latent);
-        substrate.finish(c.subsurface,ground.finish(c,next));
-        transport.finish(c.layers,next);
+        next=phase.temperature(next,latent);
+        state.substrate.finish(c.subsurface,state.ground.finish(c,next));
+        state.transport.finish(c.layers,next);
         const auto downHeat=lw.heating;
-        lw.upward(c,undergroundIR+radiating*ir::flux(next),dt);
+        lw.upward(c,state.undergroundIR+phase.radiating*ir::flux(next),dt);
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
             l.temperature+=dt*(lw.heating[j]-downHeat[j])/l.capacity();
@@ -411,7 +407,7 @@ struct Climate {
         if(waterFlux.bound>0.) c.boundT+=(oldAir-c.boundT)*waterFlux.bound/c.bound;
         base.gas[Vapour]-=waterFlux.total();
         if(waterFlux.bound<0.) base.temperature+=soil::waterCp*waterFlux.bound*(oldAir-c.boundT)/base.capacity();
-        if(c.bound>0.) soil::Reservoir{c.boundT,c.bound*soil::waterCp}.exchange({c.ground,medium.heat[0]},1.,dt);
+        if(c.bound>0.) soil::Reservoir{c.boundT,c.bound*soil::waterCp}.exchange({c.ground,state.heat},1.,dt);
         const double lost=c.frost.water.resize(oldWater,c.waterDepth(),oldAir);
         if(waterFlux.frost<0.) base.temperature+=soil::waterCp*
             (lost*densityIce+waterFlux.frost*oldAir)/base.capacity();
@@ -435,8 +431,8 @@ struct Climate {
         }
         auto& ledger=c.meter;
         ledger.seconds+=dt;
-        ledger.solar+=dt*solarFlux;
-        ledger.reflected+=dt*reflected;
+        ledger.solar+=dt*state.solarFlux;
+        ledger.reflected+=dt*state.reflected;
         ledger.outgoing+=dt*lw.space;
         ledger.latent+=latent;
         ledger.deposit+=fmax(0.,waterFlux.frost);
@@ -450,7 +446,78 @@ struct Climate {
         vertical::clouds(c,dt);
         vertical::equilibrate(c);
     }
-    void advance(double mid,double dt,bool average=false) {
+
+    static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
+                         Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.) {
+        Pending step;
+        prepare(step,c,solarFlux,dt,inertia,planet,column,time,gradientPa);
+        finish(c,*step,step->phase.solve());
+    }
+
+    // One workspace per simulation, outside World, saves and snapshots.
+    struct Hybrid {
+        struct Slot {
+            Pending step;
+            unsigned index=0;
+            bool used=false,reset=false;
+        };
+        struct Scratch {
+            Slot slots[cellCount];
+            co2::Input input[cellCount];
+            uint32_t guesses[cellCount];
+        };
+        co2::Backend& backend;
+        std::unique_ptr<Scratch> work;
+        co2::Status status;
+        co2::Times times;
+        unsigned active=0,accepted=0;
+        uint64_t batches=0;
+        explicit Hybrid(co2::Backend& device,co2::Status initial=co2::Status::ready)
+            :backend(device),status(initial) {
+            if(status==co2::Status::ready) {
+                work.reset(new(std::nothrow) Scratch);
+                if(!work) status=co2::Status::memory;
+            }
+        }
+        void complete(std::vector<Column>& cells) {
+            active=accepted=0;
+            times={};
+            auto& w=*work;
+            for(auto& slot:w.slots) if(slot.step) {
+                slot.index=active;
+                w.input[active++]=slot.step->phase.pack();
+            }
+            if(!active) return;
+            status=backend.dispatch(w.input,w.guesses,active,times);
+            if(status==co2::Status::ready) {
+                ++batches;
+                for(unsigned j=0;j<active;++j)
+                    if(w.guesses[j]>=co2::bins) { status=co2::Status::invalid; break; }
+            }
+            // Even on loss after upload, all prepared columns still have
+            // their FP64 input. Complete once, without replaying IR or caves.
+            auto apply=[&](Column& c) {
+                auto& slot=w.slots[&c-cells.data()];
+                if(!slot.step) return;
+                const auto guess=status==co2::Status::ready ? w.guesses[slot.index] : co2::none;
+                const double moved=slot.step->phase.solve(guess,&slot.used);
+                finish(c,*slot.step,moved);
+                c.observe(c.nearAir,slot.reset);
+            };
+#ifdef _MSC_VER
+            std::for_each(std::execution::par,cells.begin(),cells.end(),apply);
+#else
+            std::for_each(cells.begin(),cells.end(),apply);
+#endif
+            for(auto& slot:w.slots) if(slot.step) {
+                accepted+=slot.used;
+                slot.step.reset();
+            }
+            if(status!=co2::Status::ready) work.reset();
+        }
+    };
+
+    void advance(double mid,double dt,bool average=false,Hybrid* hybrid=nullptr) {
         const auto& sites=grid();
         const Sun sun(mid);
         double loss[cellCount]{};
@@ -487,9 +554,22 @@ struct Climate {
             localSuns.reserve(parts);
             for(int j=0;j<parts;++j) localSuns.emplace_back(begin+(j+.5)*interval);
         }
+        auto* batch=hybrid && hybrid->work ? hybrid : nullptr;
         auto solve=[&](Column& c) {
             const int i=int(&c-cells.data());
             const auto& s=sites[i];
+            // Only independent final solves can share a dispatch. Earlier
+            // cave substeps feed the next one and stay strictly sequential.
+            auto last=[&](double flux,double seconds,double time,bool reset) {
+                if(batch) {
+                    auto& slot=batch->work->slots[i];
+                    prepare(slot.step,c,flux,seconds,s.inertia,this,i,time,slopes[i]);
+                    if(slot.step->phase.search) { slot.reset=reset; return; }
+                    finish(c,*slot.step,slot.step->phase.amount);
+                    slot.step.reset();
+                } else exchange(c,flux,seconds,s.inertia,this,i,time,slopes[i]);
+                c.observe(c.nearAir,reset);
+            };
             if(average && !caveCells()[i].empty()) {
                 if(c.pending>0.) {
                     exchange(c,c.sunlight/c.pending,c.pending,s.inertia,this,i,
@@ -502,8 +582,11 @@ struct Climate {
                 for(int j=0;j<parts;++j) {
                     const auto& sub=localSuns[j];
                     const double irradiance=sub.flux*fmax(0.,s.normal.dot(sub.dir));
-                    exchange(c,irradiance,interval,s.inertia,this,i,sub.time,slopes[i]);
-                    c.observe(c.nearAir,j==rollover);
+                    if(j+1==parts) last(irradiance,interval,sub.time,j==rollover);
+                    else {
+                        exchange(c,irradiance,interval,s.inertia,this,i,sub.time,slopes[i]);
+                        c.observe(c.nearAir,j==rollover);
+                    }
                 }
                 return;
             }
@@ -513,15 +596,15 @@ struct Climate {
             c.pending+=dt;
             const uint64_t offset=(i*37+i/gridW)%20;
             if(!midnight[i%gridW] && (firstTick+offset)/20==(lastTick+offset)/20) return;
-            exchange(c,c.sunlight/c.pending,c.pending,s.inertia,this,i,mid+.5*(dt-c.pending),slopes[i]);
+            last(c.sunlight/c.pending,c.pending,mid+.5*(dt-c.pending),midnight[i%gridW]);
             c.sunlight=c.pending=0.;
-            c.observe(c.nearAir,midnight[i%gridW]);
         };
 #ifdef _MSC_VER
         std::for_each(std::execution::par,cells.begin(),cells.end(),solve);
 #else
         std::for_each(cells.begin(),cells.end(),solve);
 #endif
+        if(batch) batch->complete(cells);
         // Horizontal circulation mixes corresponding pressure levels only.
         // Keep reductions in fixed order independently of worker scheduling.
         constexpr uint64_t cadence=100;

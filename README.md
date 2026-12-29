@@ -6,6 +6,8 @@
 
 [План концептов](docs/CONCEPTS.md) · [Философия проекта](docs/PHILOSOPHY.md)
 
+**Экспериментальная ветка · обмен CO₂.** Для проверки используйте `Mars-Win64.zip` из GitHub Actions этой ветки. В распакованной папке запустите `Mars.exe --co2-gpu`, нажмите **F3** и посмотрите счётчик подтверждённых и отправленных ячеек. Обычный запуск сохраняет расчёт на CPU. Команда `Mars.exe --co2-bench` сравнивает оба режима без изменения сохранений. [Как провести опыт и прочитать отчёт](data/CO2-COMPUTE.md). Ссылка ниже ведёт на прежний стабильный выпуск.
+
 **[Скачать Mars v0.17.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.17.0.zip)**
 
 [Контрольная сумма SHA-256](dist/Mars-Win64-v0.17.0.zip.sha256) · [Сборка, тесты и проверка Microsoft Defender](https://github.com/boikomaksim017-creator/Terraformania/actions/runs/52610181393)
