@@ -4,7 +4,9 @@
 
 Интерактивный разрез Марса длиной около 21 338 км. Камера свободно перемещается вдоль поверхности. При отдалении видна кривизна планеты.
 
-**[Скачать Mars v0.4.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.4.0.zip)**
+**[Скачать Mars v0.5.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.5.0.zip)**
+
+[Контрольная сумма SHA-256](dist/Mars-Win64-v0.5.0.zip.sha256) · [Проверка этой сборки](https://github.com/boikomaksim017-creator/Terraformania/actions/runs/52488230620)
 
 Распакуйте архив и откройте `Mars.exe`. Программа работает без установки и подключения к интернету.
 
