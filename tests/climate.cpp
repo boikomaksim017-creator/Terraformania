@@ -115,8 +115,45 @@ static void checkGlaciers() {
     for(double z:air.sheet.h) assert(z>=0.);
     compare(air.budget(),after);
 }
+static void checkSol() {
+    const double lon=267.13*deg;
+    const Vec site=radial(lon,1.60*deg);
+    double time=seasonTime(33.1*deg);
+    time+=(10.+37./60.-Sun(time).hour(lon))*solSeconds/24.;
+    World scene;
+    scene.integrate(uint64_t(round(time/6.)),true);
+    for(uint64_t stride:{60u,600u}) {
+        World w=scene;
+        double low[3]={500,500,500},high[3]{};
+        bool crossed=false;
+        for(uint64_t ticks=0;ticks*6.<solSeconds;ticks+=stride) {
+            const auto& c=w.climate.at(site);
+            double sample[]={c.ground,layerAt(c,0).temperature,layerAt(c,1).temperature};
+            if(!ticks) {
+                std::printf("1.60 N 267.13 E, Ls %.2f, hour %.2f: ground %.2f C, low air %.2f C, 10 m %.2f C\n",
+                    Sun(w.seconds()).ls/deg,Sun(w.seconds()).hour(lon),sample[0]-273.15,sample[1]-273.15,sample[2]-273.15);
+            }
+            for(int j=0;j<3;++j) {
+                low[j]=fmin(low[j],sample[j]); high[j]=fmax(high[j],sample[j]);
+            }
+            assert(c.minGround<=c.ground && c.maxGround>=c.ground);
+            assert(c.minAir<=sample[1] && c.maxAir>=sample[1]);
+            const double last=Sun(w.seconds()).hour(268.5*deg);
+            w.integrate(stride);
+            if(Sun(w.seconds()).hour(268.5*deg)<last) {
+                crossed=true;
+                assert(c.minGround==c.maxGround && c.minAir==c.maxAir);
+            }
+        }
+        const double ground=high[0]-low[0],nearGround=high[1]-low[1],upper=high[2]-low[2];
+        std::printf("Step %.0f s, daily ranges %.2f / %.2f / %.2f K\n",stride*6.,ground,nearGround,upper);
+        assert(crossed && ground>70. && ground<120. && nearGround>45. && upper>35.);
+        assert(ground>nearGround && nearGround>upper);
+    }
+}
 int main() {
     assert(atlas.load());
+    checkSol();
     checkExchange();
     checkGlaciers();
     World w;
@@ -203,7 +240,9 @@ int main() {
         const auto& b=dst.world.climate.cells[i];
         assert(a.gas==b.gas && a.air==b.air && a.ground==b.ground && a.dry==b.dry &&
                a.ice==b.ice && a.bound==b.bound && a.haze==b.haze && a.dust==b.dust &&
-               a.core==b.core && a.bulk==b.bulk && a.loss==b.loss);
+               a.core==b.core && a.bulk==b.bulk && a.loss==b.loss && a.nearAir==b.nearAir &&
+               a.substrate==b.substrate && a.minGround==b.minGround && a.maxGround==b.maxGround &&
+               a.minAir==b.minAir && a.maxAir==b.maxAir);
     }
     compare(dst.world.climate.budget(),initial);
     std::puts("Conservation, all layers, frost, gas fractions, humidity and full climate restore passed.");

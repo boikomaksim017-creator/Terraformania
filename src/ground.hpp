@@ -27,10 +27,6 @@ struct StoneCache {
     }
 };
 
-struct Stone {
-    double cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut;
-};
-
 // A cell belongs to a fixed interval of the profile. Integer cell counts per
 // MOLA interval keep the distribution continuous across the profile seam.
 struct Ground {
@@ -102,61 +98,38 @@ struct Ground {
         if(first>=last || cy+size<0 || cy-size>=view.h) return;
         const double height=size*(.26+.39*rng.next());
         const double peak=.21+.38*rng.next(), shoulder=.64+.23*rng.next();
-        const double bevel=.47+.49*rng.next(), tilt=.16+.55*rng.next();
+        const double bevel=.47+.49*rng.next();
         const double opacity=smooth((size-1.1)/2.8)*(depth>0 ? .43 : 1.);
-        const double tone=rng.next();
+        // Keep the old shape sequence after removing two palette draws.
+        rng.next(); rng.next();
         const double chip=.06+.11*rng.next(), ledge=.32+.46*rng.next();
-        const double foot=.19+.41*rng.next(), lean=.15+.34*rng.next();
-        const double cut=.11+.29*rng.next();
-        emit(Stone{cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut});
+        const double foot=.19+.41*rng.next();
+        emit(Stone{cx,cy,size,height,slope,peak,shoulder,bevel,opacity,chip,ledge,foot});
     }
 
     void raster(const Stone& stone,const Light* light=nullptr) {
-        const auto& [cx,cy,size,height,slope,peak,shoulder,bevel,tilt,opacity,tone,chip,ledge,foot,lean,cut]=stone;
+        const double cx=stone.cx,cy=stone.cy,size=stone.size,height=stone.height;
         const int first=int(fmax(0.,floor(cx-size*.5)));
         const int last=int(fmin(view.w,ceil(cx+size*.5)));
-        // MOLA is the top of the section. Anchor the whole stone to the
-        // mineral bed at its centre, without deforming individual facets.
+        // A single matte material and light sample for the entire stone.
         const int anchor=int(clamp(cx,0.,view.w-1.));
         const double bed=cy+(light ? light[anchor].thickness() : 0.);
         if(bed-size>=view.h) return;
-        const Pixel lit=mix(0x925c45,0xf2a566,tone);
-        const Pixel face=mix(0x51332e,0xb35e39,tone);
-        const Pixel dark=mix(0x302023,0x793724,tone);
-        const Pixel side=mix(lit,face,.54);
+        Pixel basalt=0x684338;
+        if(light) {
+            Light gain=light[anchor];
+            gain.surface=gain.rock;
+            basalt=exposure(basalt,gain,0);
+        }
         for(int i=first;i<last;++i) {
-            double dx=i+.5-cx, u=saturate(dx/size+.5);
-            double line=bed+slope*dx;
-            // Randomised angular shoulders, a chipped top and a buried underside.
-            double rise=u<chip ? ledge*u/chip :
-                        u<peak ? ledge+(1.-ledge)*(u-chip)/(peak-chip) :
-                        u<shoulder ? 1.-(1.-bevel)*(u-peak)/(shoulder-peak) :
-                        bevel*(1.-u)/(1.-shoulder);
-            const double roof=line-height*(rise-.14);
-            const double bottom=line+height*(.15+.34*fmin(1.,fmin(u/foot,(1.-u)/.27)));
-            const double ridge=line-height*(.06+tilt*(1.-u)+.17*fabs(peak-u));
-            const double split=shoulder-lean*(1.-rise);
-            int y0=int(fmax(0.,floor(roof))), y1=int(fmin(view.h,ceil(bottom)));
+            const double dx=i+.5-cx,u=saturate(dx/size+.5);
+            const double roof=stone.roof(dx,u,bed-cy);
+            const double bottom=bed+stone.slope*dx+height*(.15+.34*smooth(fmin(u/stone.foot,(1.-u)/.27)));
+            const int y0=int(fmax(0.,floor(roof))),y1=int(fmin(view.h,ceil(bottom)));
             for(int j=y0;j<y1;++j) {
-                const double y=j+.5;
-                const double v=(y-ridge)/height;
-                Pixel p=u>split-.18*v ? dark :
-                        u<chip+.36*v ? side :
-                        v<0 ? lit : v<cut*(u-peak) ? side : face;
                 const double coverage=saturate(fmin(j+1.,bottom)-fmax(double(j),roof));
-                p=mix(p,dark,.72*smooth((y-line)/(.45*height)));
-                if(light) {
-                    // The cut face is solid rock. Only tint its upper contact
-                    // with ice, over at most 2 mm in the section.
-                    const double top=view.edge[i].top, cap=light[i].thickness();
-                    if(cap>0 && roof>=top && roof<top+cap) {
-                        const double rim=fmin(.002*scale,top+cap-roof);
-                        p=mix(p,0xc3c6c3,.58*saturate(fmin(j+1.,roof+rim)-fmax(double(j),roof)));
-                    }
-                    p=exposure(p,light[i],0);
-                }
                 Pixel& dest=view.pixels[size_t(j)*view.w+i];
-                dest=mix(dest,p,opacity*coverage);
+                dest=mix(dest,basalt,stone.opacity*coverage);
             }
         }
     }
@@ -204,8 +177,10 @@ inline void drawLandscape(Surface& surface,const Camera& camera,StoneCache* cach
     if(surface.pixels && surface.w>=2 && camera.span<surface.h*.5) {
         Ground terrain(surface,camera);
         terrain.soil();
-        if(sun) illuminate(surface,camera,*sun,light);
-        terrain.stones(cache,threshold,[&](const Stone& rock){terrain.raster(rock,sun?light.data():nullptr);});
+        std::vector<Stone> stones;
+        terrain.stones(cache,threshold,[&](const Stone& rock){stones.push_back(rock);});
+        if(sun) illuminate(surface,camera,*sun,light,stones);
+        for(const auto& rock:stones) terrain.raster(rock,sun?light.data():nullptr);
     } else if(surface.pixels && sun) illuminate(surface,camera,*sun,light);
 }
 } // namespace mars

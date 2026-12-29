@@ -47,7 +47,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.8.0'
+            Wait-MarsTitle 'v0.8.1'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3

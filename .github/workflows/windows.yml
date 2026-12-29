@@ -24,7 +24,7 @@ jobs:
           ./security/defender.ps1 -Stage Build
           "MARS_BUILD_HASH=$((Get-FileHash 'build/Mars.exe').Hash)" >> $env:GITHUB_ENV
 
-      - name: Check MOLA, SHARAD, MARSIS, glacial flow, rotation, seasons, polar caps, atmospheric mass, humidity, camera and saves
+      - name: Check daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
         run: |
           $failed = @()
           foreach ($test in 'relief','scale','ground','engine','planet','climate') {
@@ -54,7 +54,7 @@ jobs:
           Add-Type -AssemblyName System.Drawing
           if ((Get-FileHash planet.png).Hash -eq (Get-FileHash rotation.png).Hash) { throw 'Static globe' }
           if ((Get-FileHash terrain.png).Hash -eq (Get-FileHash night.png).Hash) { throw 'Static sun' }
-          foreach ($name in 'planet','rotation','north','south','terrain','twilight','night','rocks','closeup','temperature','pressure','humidity','soil','water','dry','ice','ice-margin','sharad','marsis') {
+          foreach ($name in 'planet','rotation','north','south','terrain','twilight','night','rocks','closeup','temperature','pressure','humidity','soil','water','dry','ice','ice-margin','sharad','marsis','shadows') {
             $png = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
             try {
               if ($png.GetPixel(10,10) -eq $png.GetPixel($png.Width / 2,$png.Height * 3 / 4)) {
@@ -63,10 +63,10 @@ jobs:
             } finally { $png.Dispose() }
           }
 
-          foreach ($name in 'atmosphere','glacier') {
+          foreach ($name in 'atmosphere','glacier','cycle') {
             $panel = [Drawing.Bitmap]::new((Resolve-Path "$name.png").Path)
             try {
-              if ($panel.Width -ne 760 -or $panel.Height -ne 704 -or
+              if ($panel.Width -ne 760 -or $panel.Height -ne 744 -or
                   $panel.GetPixel(10,10) -eq $panel.GetPixel(590,572)) { throw "Missing $name legend" }
             } finally { $panel.Dispose() }
           }

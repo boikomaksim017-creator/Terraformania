@@ -35,6 +35,12 @@ int main() {
         return 4;
     }
     struct Scene { const wchar_t* name; int width,height; double span; ScaleMode mode; double time; double lat; Chart chart=Chart::natural; };
+    double slopeTime=seasonTime(31.6*deg);
+    slopeTime+=(11.35-Sun(slopeTime).hour(32.99*deg))*solSeconds/24.;
+    double siteTime=seasonTime(33.1*deg);
+    siteTime+=(10.+37./60.-Sun(siteTime).hour(267.13*deg))*solSeconds/24.;
+    World site;
+    site.integrate(uint64_t(round(siteTime/6.)),true);
     const Scene scenes[]={
         {L"planet.png",1440,960,0,ScaleMode::hidden,0,12},
         {L"rotation.png",1440,960,0,ScaleMode::hidden,sidereal*.25,12},
@@ -54,6 +60,7 @@ int main() {
         {L"ice.png",1100,640,2400.,ScaleMode::grid,seasonTime(90*deg),90},
         {L"sharad.png",1440,810,2650.,ScaleMode::ruler,seasonTime(90*deg),81.01},
         {L"marsis.png",1440,810,6400.,ScaleMode::ruler,seasonTime(270*deg),-85.90},
+        {L"shadows.png",1450,760,1.,ScaleMode::ruler,slopeTime,-68.21},
         {L"ice-margin.png",1712,896,2.49,ScaleMode::ruler,.16*solSeconds,69}
     };
     int result=0;
@@ -65,7 +72,7 @@ int main() {
         else if(scene.time==daily.seconds()) fields.update(daily.climate,scene.chart);
         else {
             auto snapshot=initial;
-            snapshot.integrate(uint64_t(scene.time/6.));
+            snapshot.integrate(uint64_t(scene.time/6.),true);
             fields.update(snapshot.climate,scene.chart);
         }
         if(scene.span==0.) {
@@ -80,6 +87,11 @@ int main() {
                 atlas.select((scene.lat>0 ? 357.82 : 1.)*deg);
                 camera.x=wrap(scene.lat*deg*radius);
                 camera.shift=-.295;
+            }
+            if(scene.lat==-68.21) {
+                atlas.select(32.99*deg);
+                camera.x=wrap(scene.lat*deg*radius);
+                camera.shift=-.09;
             }
             if(scene.lat==69.) {
                 // Reproduce the reported margin independently of season drift.
@@ -124,20 +136,23 @@ int main() {
         if(frame.Save(scene.name,&png,nullptr)!=Gdiplus::Ok) { result=3; break; }
         std::printf("%ls %dx%d\n",scene.name,view.w,view.h);
     }
-    if(!result && (!gpu.cache.misses || gpu.builds!=7)) result=8;
-    for(bool glacier:{false,true}) {
+    if(!result && (!gpu.cache.misses || gpu.builds!=8)) result=8;
+    for(int shot=0;shot<3;++shot) {
+        const bool glacier=shot==1,cycle=shot==2;
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return 12;
-            const auto chart=glacier ? Chart::water : Chart::humidity;
-            const auto& climate=glacier ? summer : daily.climate;
+            const auto chart=cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
+            const auto& climate=cycle ? site.climate : glacier ? summer : daily.climate;
             fields.update(climate,chart);
-            drawPanel(dc,climate,glacier ? radial(357.82*deg,81.01*deg) : radial(270.*deg,12.*deg),0,chart);
+            const Vec p=cycle ? radial(267.13*deg,1.6*deg) :
+                        glacier ? radial(357.82*deg,81.01*deg) : radial(270.*deg,12.*deg);
+            drawPanel(dc,climate,p,cycle ? 1 : 0,chart);
             graphics.ReleaseHDC(dc);
         }
-        if(panel.Save(glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
+        if(panel.Save(cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
     }
     Gdiplus::GdiplusShutdown(token);
     return result;

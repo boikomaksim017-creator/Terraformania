@@ -36,10 +36,11 @@ class DirectRenderer {
     } data{};
     static_assert(sizeof(Data)==112);
     struct Pair { float top,bottom; };
-    struct Instance { float values[16]; };
+    struct Instance { float values[12]; };
     struct Mark { float values[8]; };
     std::vector<Pair> edges;
     std::vector<Instance> stones;
+    std::vector<Stone> casters;
     std::vector<Mark> marks;
     Surface mesh;
     Camera previous{};
@@ -230,12 +231,13 @@ public:
             edges.resize(w);
             for(int i=0;i<w;++i) edges[i]={float(mesh.edge[i].top),float(mesh.edge[i].bottom)};
             stones.clear();
+            casters.clear();
             if(cam.span<h*.5) {
                 Ground(mesh,cam).stones(&cache,threshold,[&](const Stone& s){
+                    casters.push_back(s);
                     stones.push_back({{float(s.cx),float(s.cy),float(s.size),float(s.height),
                         float(s.slope),float(s.peak),float(s.shoulder),float(s.bevel),
-                        float(s.tilt),float(s.opacity),float(s.tone),float(s.chip),
-                        float(s.ledge),float(s.foot),float(s.lean),float(s.cut)}});
+                        float(s.opacity),float(s.chip),float(s.ledge),float(s.foot)}});
                 });
             }
             if(!edgeBuffer.upload(*this,edges) || !stoneBuffer.upload(*this,stones)) return false;
@@ -253,7 +255,7 @@ public:
             if(!markBuffer.upload(*this,marks)) return false;
             gridDpi=dpi; gridSpan=cam.span; gridMode=mode;
         }
-        lighting(mesh,cam,sun,lights);
+        lighting(mesh,cam,sun,lights,casters);
         if(!lightBuffer.upload(*this,lights)) return false;
         bind(w,h);
         ID3D11ShaderResourceView* input[]={edgeBuffer.resource.Get(),stoneBuffer.resource.Get(),markBuffer.resource.Get(),lightBuffer.resource.Get()};

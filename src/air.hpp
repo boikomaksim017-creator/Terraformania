@@ -71,6 +71,14 @@ struct Column {
     double ground=210.,air=205.,dry=0.,ice=0.,bound=0.,haze=0.,dust=0.;
     // Seasonal frost is separate from the perennial reservoir. bulk and
     // fraction are derived from the sheet; loss is pending sublimation (kg/m²).
+    double minGround=210.,maxGround=210.,minAir=205.,maxAir=205.;
+    void observe(double lowAir,bool reset) {
+        minGround=reset ? ground : fmin(minGround,ground);
+        maxGround=reset ? ground : fmax(maxGround,ground);
+        minAir=reset ? lowAir : fmin(minAir,lowAir);
+        maxAir=reset ? lowAir : fmax(maxAir,lowAir);
+    }
+    double substrate=210.,nearAir=205.; // K, subsurface and lower boundary layer
     double bulk=0.,fraction=0.,loss=0.,core=170.;
     double sheetMass() const { return bulk-loss; }
     double iceCover() const { return 1.-(1.-(sheetMass()>0 ? fraction : 0.))*exp(-ice/.032); }
@@ -81,7 +89,9 @@ struct Column {
     }
     bool valid() const {
         for(double v:gas) if(!(v>=0 && v<1.e5)) return false;
-        return gas[CO2]>.0001 && ground>=70 && ground<500 && air>=70 && air<500 &&
+        return minGround>=70 && minGround<=maxGround && maxGround<500 &&
+            minAir>=70 && minAir<=maxAir && maxAir<500 && gas[CO2]>.0001 && ground>=70 && ground<500 && substrate>=70 && substrate<500 &&
+            nearAir>=70 && nearAir<500 && air>=70 && air<500 &&
             dry>=0 && dry<1.e7 && ice>=0 && ice<1.e7 && bound>=0 && bound<1000 &&
             haze>=0 && haze<1000 && loss>=0 && loss<=bulk && core>=70 && core<500 &&
             dust>=0 && dust<1000;
@@ -111,13 +121,22 @@ struct AirLayer {
     Inventory partial{},amount{};
     double eastWind=0,northWind=0,waterCloud=0,dryCloud=0,aerosol=0;
 };
+// Lower boundary air follows the daily surface forcing. The excess over
+// the column temperature decays on an effective 45 m mixing scale.
+inline double surfaceAir(const Column& c,const Mixture& mix) {
+    if(c.nearAir>=c.air) return c.nearAir;
+    const double water=mix.partial(c.gas[Vapour],Vapour);
+    return water>saturationPa(c.nearAir) ? frostPoint(water) : c.nearAir;
+}
 // Diagnostic hydrostatic layers. Pressure and temperature are reported at
 // the lower boundary. Mixing ratios are shared until vertical transport exists.
 inline AirLayer layerAt(const Column& cell,int layer) {
     const Mixture mix(cell.gas);
     double p=mix.pressure(),t=0,dp=0,dz=0;
     for(int j=0;j<=layer;++j) {
-        t=fmax(128.,cell.air-0.00145*boundaries[j]);
+        const double z=boundaries[j];
+        t=j==0 ? surfaceAir(cell,mix) :
+           fmax(128.,cell.air+(cell.nearAir-cell.air)*exp(-z/45.)-.00145*z);
         // Approximate saturated lapse limit for the diagnostic profile.
         if(j>0) t=fmax(t,frostPoint(p*mix.fraction(cell.gas[Vapour],Vapour)));
         const double scale=gasConstant*t/(gravity*mix.molar());

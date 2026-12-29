@@ -43,12 +43,15 @@ struct Climate {
             c.ground=217.-60.*s.normal.z*s.normal.z-.001*s.elevation;
             if(c.dry>0) c.ground=dryPoint(Mixture(c.gas).partial(c.gas[CO2],CO2));
             c.air=202.+.48*(c.ground-205.);
+            c.substrate=c.ground;
+            c.nearAir=c.air;
             // A cold start partitions initial water between air and surface.
             auto mixture=Mixture(c.gas);
             double cold=fmin(c.air,c.ground);
             double excess=fmax(0.,c.gas[Vapour]-saturationPa(cold)*gases[Vapour].molar/(gravity*mixture.molar()));
             c.gas[Vapour]-=excess;
             c.ice+=excess;
+            c.observe(c.nearAir,true);
         }
     }
 
@@ -86,20 +89,31 @@ struct Climate {
         Mixture mix(c.gas);
         const double ir=1.-exp(-mix.depth);
         const double absorption=.07+.07*ir;
-        // Effective sensible heat conductance of the thin surface air, W/(m² K).
-        const double coupling=.14*sqrt(mix.pressure()/610.);
-        const double groundHeat=88000.+48000.*c.iceCover()+22000.*c.dryCover();
-        const double airHeat=mix.capacity;
-        double g=c.ground,t=c.air;
-        const double g3=g*g*g,t3=t*t*t;
-        const double groundLoss=surfaceEmissivity*sigma*g3;
-        const double airLoss=ir*sigma*t3;
+        // Four coupled heat reservoirs. Capacities J/(m² K), conductances
+        // W/(m² K). The thin surface exchanges heat with a deeper slab.
+        // Frost affects reflectance long before it can store much heat.
+        const double icy=saturate(c.fraction+c.ice/40.+c.dry/100.);
+        const double skin=11500.+75000.*icy,deep=90000.+85000.*icy;
+        const double conductivity=1.30+2.7*icy;
+        const double k=conductivity*deep/(deep+dt*conductivity);
+        const double pressureFactor=sqrt(mix.pressure()/610.);
+        const double lower=.56*pressureFactor,upper=.19*pressureFactor;
+        const double nearHeat=.0045*mix.capacity;
+        const double airHeat=mix.capacity-nearHeat;
+        const double g=c.ground,t=c.air,n=c.nearAir;
+        const double groundLoss=surfaceEmissivity*sigma*g*g*g;
+        const double airLoss=ir*sigma*t*t*t;
+        // Eliminate the deep slab and low air temperature increments
+        // from the backward Euler system. All internal fluxes cancel.
+        const double nn=nearHeat+dt*(lower+upper);
+        const double gn=dt*lower/nn,an=dt*upper/nn;
+        const double qn=lower*(g-n)+upper*(t-n);
         const double qg=solarFlux*(1.-absorption)*(1.-c.albedo())-groundLoss*g+
-                        airLoss*t+coupling*(t-g);
-        const double qa=solarFlux*absorption+ir*groundLoss*g-2.*airLoss*t-coupling*(t-g);
-        const double gg=groundHeat+dt*(4.*groundLoss+coupling);
-        const double aa=airHeat+dt*(8.*airLoss+coupling);
-        const double ga=dt*(4.*airLoss+coupling),ag=dt*(4.*ir*groundLoss+coupling);
+                        airLoss*t+lower*(n-g)+k*(c.substrate-g)+gn*qn;
+        const double qa=solarFlux*absorption+ir*groundLoss*g-2.*airLoss*t+upper*(n-t)+an*qn;
+        const double gg=skin+dt*(4.*groundLoss+k+lower*(1.-gn));
+        const double aa=airHeat+dt*(8.*airLoss+upper*(1.-an));
+        const double ga=dt*(4.*airLoss+upper*gn),ag=dt*(4.*ir*groundLoss+lower*an);
         const double effective=gg-ga*ag/aa;
         double next=g+dt*(qg+ga*qa/aa)/effective;
         // Limit CO2 exchange both by available energy and by local stocks.
@@ -108,7 +122,6 @@ struct Climate {
         c.dry+=moved;
         c.gas[CO2]-=moved;
         next+=moved*latentCO2/effective;
-        c.air=t+(dt*qa+ag*(next-g))/aa;
 
         // Thin near-surface moisture reservoir, distinct from bulk water ice.
         // Transfer water by mass, including latent heat and shielding by CO2.
@@ -133,6 +146,9 @@ struct Climate {
         c.bound+=bind;
         c.gas[Vapour]-=bind;
         c.ground=next+(change+bind)*latentH2O/effective;
+        c.substrate+=dt*k*(c.ground-c.substrate)/deep;
+        c.air=t+(dt*qa+ag*(c.ground-g))/aa;
+        c.nearAir=n+dt*qn/nn+gn*(c.ground-g)+an*(c.air-t);
         c.core+=(c.ground-c.core)*dt/(dt+50.*year);
 
         // Airborne ice is a reservoir for future cloud transport. Settle it
@@ -150,6 +166,14 @@ struct Climate {
     void advance(double mid,double dt,bool average=false) {
         const auto& sites=grid();
         const Sun sun(mid);
+        // Reset each longitude's measured extrema when its local sol starts.
+        bool midnight[gridW]{};
+        const double before=Sun(mid-dt*.5).dir.longitude();
+        const double after=Sun(mid+dt*.5).dir.longitude();
+        for(int x=0;x<gridW;++x) {
+            const double noon=(x+.5)*tau/gridW+tau*.5;
+            midnight[x]=positive(noon-after)<positive(noon-before);
+        }
         Inventory total{};
         double energy=0,capacity=0;
         // Preserve the relaxation timescale across calendar and hourly steps.
@@ -199,6 +223,7 @@ struct Climate {
                 c.air+=condensed*latentH2O/mix.capacity;
                 gas[Vapour]=remaining;
             }
+            c.observe(surfaceAir(c,excess>0 ? Mixture(c.gas) : mix),midnight[i%gridW]);
         }
     }
 };

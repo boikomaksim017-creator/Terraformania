@@ -12,12 +12,12 @@ cbuffer Scene : register(b0) {
     float2 padding;
     float4 front, rightAxis, upAxis, solar;
 };
-struct Rock { float4 shape, profile, surface, facets; };
+struct Rock { float4 shape, profile, surface; };
 struct Rect { float4 bounds, colour; };
 StructuredBuffer<float2> edges : register(t0);
 StructuredBuffer<Rock> rocks : register(t1);
 StructuredBuffer<Rect> marks : register(t2);
-struct Lighting { float4 gain; float2 deposit; float4 bedding; };
+struct Lighting { float4 gain; float2 deposit; float4 bedding; float rock, ambient; };
 StructuredBuffer<Lighting> sunlight : register(t3);
 Texture2D<float4> atlas : register(t4);
 Texture2D<float4> climate : register(t5);
@@ -87,34 +87,21 @@ float3 landscape(float2 p) {
     return soil;
 }
 
-float4 stone(float2 p,Rock rock,float top,float cap) {
+float ramp(float t) { return t*(.55+.45*t*(3.-2.*t)); }
+float4 stone(float2 p,Rock rock) {
     float dx=p.x-rock.shape.x, width=rock.shape.z, h=rock.shape.w;
     float u=saturate(dx/width+.5);
     float baseline=rock.shape.y+rock.profile.x*dx;
     float peak=rock.profile.y, shoulder=rock.profile.z, bevel=rock.profile.w;
-    float tilt=rock.surface.x, opacity=rock.surface.y, tone=rock.surface.z, chip=rock.surface.w;
-    float ledge=rock.facets.x, foot=rock.facets.y, lean=rock.facets.z, cut=rock.facets.w;
-    float rise=u<chip ? ledge*u/chip :
-        u<peak ? ledge+(1.-ledge)*(u-chip)/(peak-chip) :
-        u<shoulder ? 1.-(1.-bevel)*(u-peak)/(shoulder-peak) :
-        bevel*(1.-u)/(1.-shoulder);
+    float opacity=rock.surface.x, chip=rock.surface.y, ledge=rock.surface.z, foot=rock.surface.w;
+    float rise=u<chip ? ledge*ramp(u/chip) :
+        u<peak ? ledge+(1.-ledge)*ramp((u-chip)/(peak-chip)) :
+        u<shoulder ? 1.-(1.-bevel)*ramp((u-peak)/(shoulder-peak)) :
+        bevel*ramp((1.-u)/(1.-shoulder));
     float roof=baseline-h*(rise-.14);
-    float bottom=baseline+h*(.15+.34*min(1.,min(u/foot,(1.-u)/.27)));
-    float ridge=baseline-h*(.06+tilt*(1.-u)+.17*abs(u-peak));
-    float v=(p.y-ridge)/h;
-    float3 lit=lerp(rgb(0x925c45),rgb(0xf2a566),tone);
-    float3 face=lerp(rgb(0x51332e),rgb(0xb35e39),tone);
-    float3 dark=lerp(rgb(0x302023),rgb(0x793724),tone);
-    float3 side=lerp(lit,face,.54);
-    float3 colour=u>shoulder-lean*(1.-rise)-.18*v ? dark :
-        u<chip+.36*v ? side : v<0 ? lit : v<cut*(u-peak) ? side : face;
-    colour=lerp(colour,dark,.72*curve((p.y-baseline)/(.45*h)));
+    float bottom=baseline+h*(.15+.34*curve(min(u/foot,(1.-u)/.27)));
     float coverage=saturate(min(p.y+.5,bottom)-max(p.y-.5,roof));
-    if(cap>0. && roof>=top && roof<top+cap) {
-        float rim=min(.002*scale,top+cap-roof);
-        colour=lerp(colour,rgb(0xc3c6c3),.58*saturate(min(p.y+.5,roof+rim)-max(p.y-.5,roof)));
-    }
-    return float4(colour,coverage*opacity);
+    return float4(rgb(0x684338),coverage*opacity);
 }
 float3 globe(float2 p) {
     float2 xy=(p-screen*.5)*float2(1,-1)/front.w;
@@ -212,8 +199,10 @@ float4 psMain(Vertex v) : SV_TARGET {
     float2 edge=edges[x];
     float2 cap=sunlight[x].deposit;
     if(layer==1) {
-        float4 c=stone(v.pos.xy-float2(0.,v.bedShift),rocks[v.id],edge.x-v.bedShift,cap.x+cap.y);
-        return float4(expose(c.rgb,sunlight[x].gain,0),c.a);
+        Rock r=rocks[v.id];
+        float4 c=stone(v.pos.xy-float2(0.,v.bedShift),r);
+        int anchor=clamp(int(r.shape.x),0,int(screen.x)-1);
+        return float4(expose(c.rgb,sunlight[anchor].rock.xxxx,0),c.a);
     }
     float d=floor(v.pos.y)-edge.x;
     float amount=saturate(min(1.,cap.x+cap.y-d)-max(0.,-d));

@@ -94,8 +94,8 @@ void checkSave() {
     assert(storage::write(path,src) && storage::read(path,dst));
     assert(dst.orbit.enabled && dst.orbit.zoom==1.75 && dst.orbit.longitude==2. && dst.orbit.latitude==-.8);
     assert(dst.world.meridian==1.7 && dst.world.speed==2);
-    for(uint32_t version:{1u,2u,3u}) {
-        // Recreate the packed v0.5 through v0.7 layouts, including the checksum.
+    for(uint32_t version:{1u,2u,3u,4u}) {
+        // Recreate the packed v0.5 through v0.8.0 layouts, including the checksum.
         std::vector<char> old;
         auto put=[&](auto v){
             const auto p=reinterpret_cast<const char*>(&v);
@@ -109,10 +109,11 @@ void checkSave() {
             put(uint32_t(1)); put(uint32_t(2)); put(1.7);
             put(2.); put(-.8); put(1.75);
         }
-        if(version==3) {
+        if(version>=3) {
             put(uint32_t(gridW)); put(uint32_t(gridH)); put(uint32_t(gasCount));
             for(int i=0;i<cellCount;++i) {
                 Column c=src.world.climate.cells[i];
+                if(version==4) { storage::visit(c,put); continue; }
                 const auto& s=grid()[i];
                 const double lat=s.normal.latitude()/deg;
                 const double oldCap=smooth((fabs(lat)-77.)/5.)*
@@ -120,6 +121,10 @@ void checkSave() {
                 c.ice=densityIce*oldCap*(lat>0 ? 700. : 850.)+.35;
                 storage::visit(c,put);
             }
+        }
+        if(version==4) {
+            for(const auto& c:src.world.climate.cells) { put(c.loss); put(c.core); }
+            for(double height:src.world.climate.sheet.h) put(height);
         }
         put(uint32_t(0));
         const auto hash=storage::checksum(old);
@@ -133,11 +138,17 @@ void checkSave() {
         else {
             const auto& c=dst.world.climate;
             assert(c.cells[0].gas==src.world.climate.cells[0].gas);
-            assert(c.cells[0].bulk>densityIce*1000 && fabs(c.cells[0].ice-.35)<1.e-7);
+            assert(c.cells[0].bulk>densityIce*1000);
+            if(version==3) assert(fabs(c.cells[0].ice-.35)<1.e-7);
+            else {
+                assert(c.cells[0].ice==src.world.climate.cells[0].ice);
+                assert(c.sheet.h==src.world.climate.sheet.h);
+                assert(c.cells[0].minGround==c.cells[0].ground);
+            }
             assert(c.sheet.h[0]==atlas.polar[0]);
         }
         assert(storage::write(path,dst));
-        auto backup=path; backup+=(version==3 ? ".pre-0.8" : ".pre-0.7");
+        auto backup=path; backup+=(version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
         assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
     }
     assert(std::filesystem::remove(path));
@@ -147,5 +158,5 @@ int main() {
     checkOrbit();
     checkGeography();
     checkSave();
-    std::puts("MOLA, globe picking, solar day, orbit, seasons, polar light, v0.5 to v0.7 saves passed.");
+    std::puts("MOLA, globe picking, solar day, orbit, seasons, polar light, v0.5 to v0.8.0 saves passed.");
 }

@@ -3,16 +3,63 @@
 #include <vector>
 
 namespace mars {
+struct Stone {
+    double cx,cy,size,height,slope,peak,shoulder,bevel,opacity,chip,ledge,foot;
+
+    // Rounded transitions between the chipped edge, crest and shoulder.
+    // The light pass uses exactly the profile rasterised by both backends.
+    double roof(double dx,double u,double shift) const {
+        auto ramp=[](double t) { return t*(.55+.45*t*(3.-2.*t)); };
+        const double rise=u<chip ? ledge*ramp(u/chip) :
+            u<peak ? ledge+(1.-ledge)*ramp((u-chip)/(peak-chip)) :
+            u<shoulder ? 1.-(1.-bevel)*ramp((u-peak)/(shoulder-peak)) :
+            bevel*ramp((1.-u)/(1.-shoulder));
+        return cy+shift+slope*dx-height*(rise-.14);
+    }
+};
 struct Light {
     float surface,soil,sky,twilight;
     float water,dry; // pixels from the top of the deposit to the mineral bed
     float horizon,interval,basal,fraction; // bedding origin, m/px, thickness, strain
+    float rock,ambient;
     float thickness() const { return water+dry; }
 };
 
+// The shadow falls only on the exposed surface of the section. Ground
+// deeper than the illuminated rim keeps its cut-face shading.
+inline void castStones(const Surface& view,const std::vector<Stone>& stones,
+                       std::vector<Light>& out,double along,double up) {
+    if(stones.empty() || up<=0. || fabs(along)<1.e-6) return;
+    std::vector<double> roof(view.w,1.e12);
+    for(const auto& s:stones) {
+        if(s.opacity<.5) continue; // buried fragments and subpixel gravel
+        const int center=int(clamp(s.cx,0.,view.w-1.));
+        const double cap=out[center].thickness();
+        const int left=int(fmax(0.,ceil(s.cx-.5*s.size-.5)));
+        const int right=int(fmin(view.w,ceil(s.cx+.5*s.size-.5)));
+        for(int x=left;x<right;++x) {
+            const double dx=x+.5-s.cx;
+            const double y=s.roof(dx,saturate(.5+dx/s.size),cap);
+            if(y<view.edge[x].top) roof[x]=fmin(roof[x],y);
+        }
+    }
+    const int dir=along>0 ? -1 : 1;
+    const double rise=up/fabs(along);
+    double horizon=1.e12;
+    for(int k=0;k<view.w;++k) {
+        const int x=dir>0 ? k : view.w-1-k;
+        auto& light=out[x];
+        // Sample before adding this column so a stone cannot shadow its
+        // own footprint from directly overhead. Leave skylight intact.
+        const double visible=smooth((horizon-view.edge[x].top+1.)/1.5);
+        light.surface=float(light.ambient+(light.surface-light.ambient)*visible);
+        horizon=fmin(horizon,roof[x])+rise;
+    }
+}
 // Project the 3D solar vector onto the vertical plane of the section.
 // March away from the Sun to test each column against the upstream skyline.
-inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::vector<Light>& out) {
+inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::vector<Light>& out,
+                     const std::vector<Stone>& stones={}) {
     const Track track(surveyLon);
     const double up=track.at(cam.x).dot(sun.dir),along=track.tangentAt(cam.x).dot(sun.dir);
     const double scale=view.h/cam.span;
@@ -63,8 +110,9 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
         }
         out[x]={float(lit),float(soil),float(air),float(low*toward*toward*(1.-smooth(cam.span/100000.))),
                 float(scale*depth.water),float(scale*depth.dry),float(datum),
-                float(1./scale),float(h),float(strain)};
+                float(1./scale),float(h),float(strain),float(lit),float(ambient)};
     }
+    castStones(view,stones,out,along,up);
 }
 // Dust packets at several physical scales. Fade subpixel laminae instead
 // of undersampling them. Identical integer sequence in the D3D shader.
@@ -132,8 +180,9 @@ struct Gain {
         return ((cr>255 ? 255 : cr)<<16)|((cg>255 ? 255 : cg)<<8)|(cb>255 ? 255 : cb);
     }
 };
-inline void illuminate(Surface& view,const Camera& camera,const Sun& sun,std::vector<Light>& light) {
-    lighting(view,camera,sun,light);
+inline void illuminate(Surface& view,const Camera& camera,const Sun& sun,std::vector<Light>& light,
+                       const std::vector<Stone>& stones={}) {
+    lighting(view,camera,sun,light,stones);
     Laminae strata;
     const float inv=1.f/float(fmax(1.8,fmin(10.,view.h*.025/camera.span)));
     struct ExposureRange { Gain air,ground; int first,last,end; };

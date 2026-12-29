@@ -34,7 +34,7 @@ void checkIceMargin() {
         std::vector<Light> columns;
         lighting(s,c,Sun(),columns);
         auto stone=[&](double x,double y,double size) {
-            terrain.raster({x,y,size,.5*size,0,.5,.75,.7,.25,1,.4,.1,.5,.3,.2,.2},columns.data());
+            terrain.raster({x,y,size,.5*size,0,.5,.75,.7,1,.1,.5,.3},columns.data());
         };
         stone(75.5,200.,140.);
         stone(170.5,200.,40.);
@@ -57,7 +57,38 @@ void checkIceMargin() {
     assert(render({})==bare);
 }
 
+void checkShadows() {
+    Surface s;
+    assert(s.resize(300,220));
+    for(int x=0;x<s.w;++x) s.edge[x]={120.,221.};
+    const Stone basalt{150.,120.,64.,32.,0.,.5,.75,.7,1.,.1,.5,.3};
+    auto shade=[&](double along,double up,float ice) {
+        std::vector<Light> lights(s.w);
+        for(auto& l:lights) { l.surface=l.rock=1.f; l.ambient=.25f; l.water=ice; }
+        castStones(s,{basalt},lights,along,up);
+        for(auto& l:lights) assert(l.surface>=l.ambient && l.rock==1.);
+        return lights;
+    };
+    const auto left=shade(1.,.25,0.f),right=shade(-1.,.25,0.f);
+    assert(left[80].surface<.4f && left[220].surface==1.);
+    assert(right[80].surface==1. && right[220].surface<.4f);
+    assert(shade(1.,1.,0.f)[80].surface==1.);
+    assert(shade(1.,.25,32.f)[80].surface==1.);
+    assert(shade(1.,.25,4.f)[80].surface<.4f);
+    assert(shade(1.,-.1,0.f)[80].surface==1.);
+    assert(shade(0.,1.,0.f)[80].surface==1.);
+    std::fill_n(s.pixels,s.w*s.h,0);
+    Camera camera;
+    Ground(s,camera).raster(basalt,left.data());
+    // Interior pixels on both sides and below the rim have one colour.
+    const Pixel base=s.pixels[110*s.w+150];
+    assert(base);
+    for(int y=110;y<124;++y) for(int x=140;x<161;++x)
+        assert(s.pixels[y*s.w+x]==base);
+}
+
 int main() {
+    checkShadows();
     checkIceMargin();
     Surface a,b;
     constexpr int w=960,h=540;

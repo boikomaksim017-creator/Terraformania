@@ -4,7 +4,7 @@
 #include <cstdarg>
 
 namespace mars {
-constexpr int panelWidth=760,panelHeight=704;
+constexpr int panelWidth=760,panelHeight=744;
 inline const wchar_t* heightsText[]={L"0–10 м",L"10–100 м",L"100 м – 1 км",L"1–5 км",
     L"5–15 км",L"15–50 км",L"50–100 км",L"выше 100 км"};
 
@@ -99,7 +99,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
         text(24,574,0,ink,false,L"%ls",legends[int(chart)]);
         // Values in both ice maps are log(1 + thickness / reference).
         static const wchar_t* labels[][5]={
-            {}, {L"−100", L"−85", L"−70", L"−55", L"−40"},
+            {}, {L"−110", L"−80", L"−50", L"−20", L"+10"},
             {L"200",L"400",L"600",L"800",L"1 000"},
             {L"0",L"25",L"50",L"75",L"100"},
             {L"0",L"0,1",L"0,2",L"0,3",L"0,4"},
@@ -145,6 +145,10 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
         text(24,646,0,cold,false,L"G    Разрезы северного и южного ледников");
         text(24,672,3,grey,false,L"В площадь шапок входят участки с ≥ 1 кг/м² льда H₂O или CO₂.");
     }
+    rect(24,699,712,1,line);
+    text(24,711,0,grey,false,L"Замеры за текущий сол");
+    text(433,711,1,warm,true,L"Грунт  %.1f … %.1f °C",c.minGround-273.15,c.maxGround-273.15);
+    text(736,711,1,cold,true,L"Воздух у земли  %.1f … %.1f °C",c.minAir-273.15,c.maxAir-273.15);
     SelectObject(dc,oldFont);
     for(auto font:fonts) DeleteObject(font);
 }
