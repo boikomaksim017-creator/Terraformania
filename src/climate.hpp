@@ -210,20 +210,12 @@ struct Climate {
 
         // Surface water only contacts the lowest volume.
         const double factor=low.moles*gases[Vapour].molar/mix.pressure();
-        const double target=factor*saturationPa(next);
-        double change=(base.gas[Vapour]-target)*dt/(dt+6000.);
-        if(change<0) {
-            const double limit=.000002*dt;
-            const double available=fmin(c.ice+fmin(c.sheetMass(),limit*c.fraction),limit)*(1.-c.dryCover());
-            change=fmax(change,-available);
-        }
-        const double eroded=fmax(0.,-change-c.ice);
+        const auto waterFlux=vertical::surfaceWater(c,base.gas[Vapour],factor,next,effective,dt);
+        const double eroded=fmax(0.,-waterFlux.frost-c.ice);
         c.loss=fmin(c.bulk,c.loss+eroded);
-        c.ice=fmax(0.,c.ice+change);
-        const double available=base.gas[Vapour]-change;
-        const double bind=vertical::adsorb(c.bound,available,target,c.dryCover(),dt);
-        c.bound+=bind;
-        next+=(change+bind)*latentH2O/effective;
+        c.ice=fmax(0.,c.ice+waterFlux.frost);
+        c.bound+=waterFlux.bound;
+        next+=waterFlux.total()*latentH2O/effective;
         c.substrate+=dt*k*(next-c.substrate)/deep;
         transport.finish(c.layers,next);
         const auto downHeat=lw.heating;
@@ -234,7 +226,7 @@ struct Climate {
         }
         c.ground=next;
         c.core+=(next-c.core)*dt/(dt+50.*year);
-        base.gas[Vapour]=available-bind;
+        base.gas[Vapour]-=waterFlux.total();
         c.dry+=moved;
         if(moved<0.) base.gas[CO2]-=moved;
         else if(moved>0.) {
@@ -247,7 +239,7 @@ struct Climate {
             }
         }
         c.gas[CO2]-=moved;
-        c.gas[Vapour]-=change+bind;
+        c.gas[Vapour]-=waterFlux.total();
         vertical::remap(c.layers);
         vertical::clouds(c,dt);
         vertical::equilibrate(c);

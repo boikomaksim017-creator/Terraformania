@@ -232,6 +232,25 @@ static void checkTransport() {
         assert(vertical::adsorb(bound,vapour,saturated,1.,dt)==0.);
         assert(vertical::adsorb(bound,0.,saturated,0.,dt)<0.);
     }
+    // No constant sublimation ceiling. Latent cooling feeds back on
+    // vapour demand and an exhausted reservoir cannot supply extra ice.
+    Column site;
+    site.ice=1.;
+    constexpr double inventory=1.e-5,kgPerPa=.00011,interval=3600.;
+    auto water=[&](double ground,double effective) {
+        const auto w=vertical::surfaceWater(site,inventory,kgPerPa,ground,effective,interval);
+        const double t=ground+w.total()*latentH2O/effective;
+        const double demand=(kgPerPa*saturationPa(t)-inventory)*interval/(6000.+interval);
+        assert(fabs(w.frost+fmin(site.ice,demand))<1.e-11);
+        assert(w.total()<=inventory && w.bound>=-site.bound);
+        return -w.frost;
+    };
+    const double warmIce=water(265.,1.e5);
+    assert(warmIce>water(265.,1.e4) && warmIce>water(255.,1.e5));
+    site.ice=1.e-6;
+    assert(water(265.,1.e5)==site.ice);
+    site.ice=0.;
+    assert(water(265.,1.e5)==0.);
     std::puts("Independent slabs: enthalpy, species, convection, stable inversion, adiabatic displacement, ice, IR passed.");
 }
 

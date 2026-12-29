@@ -142,6 +142,46 @@ inline double adsorb(double bound,double vapour,double saturated,double cover,do
     return fmin(plateau,linear);
 }
 
+// Signed surface fluxes (kg/m² per step), positive towards the ground.
+// Solve the vapour balance with the surface temperature AFTER latent heat
+// exchange. A warm ice patch cools as it sublimes, reducing its own flux.
+struct SurfaceWater {
+    double frost,bound;
+    double total() const { return frost+bound; }
+};
+inline SurfaceWater surfaceWater(const Column& c,double vapour,double kgPerPa,
+                                 double ground,double effective,double dt) {
+    const double cover=c.dryCover();
+    const double rate=dt/(dt+6000.); // finite transfer time in the surface layer
+    const double heat=latentH2O/effective;
+    auto flux=[&](double net) {
+        const double target=kgPerPa*saturationPa(ground+heat*net);
+        double frost=rate*(vapour-target);
+        if(frost<0.) {
+            const double demand=-frost*(1.-cover);
+            // Loose frost is used first. Only the glacier-covered area
+            // can supply additional water after the frost runs out.
+            frost=-fmin(demand,c.ice+fmin(c.sheetMass(),demand*c.fraction));
+        }
+        return SurfaceWater{frost,adsorb(c.bound,vapour-frost,target,cover,dt)};
+    };
+    // Net deposition decreases with temperature. Its value at zero
+    // feedback brackets the root with zero. Use a safeguarded secant.
+    SurfaceWater result=flux(0.);
+    double x=0.,residual=result.total(),next=residual;
+    double lo=fmin(0.,next),hi=fmax(0.,next);
+    for(int it=0;it<48 && fabs(heat*residual)>1.e-9;++it) {
+        result=flux(next);
+        const double diff=result.total()-next;
+        if(diff>0.) lo=next; else hi=next;
+        const double trial=diff==residual ? next : next-diff*(next-x)/(diff-residual);
+        x=next;
+        residual=diff;
+        next=it<6 && trial>lo && trial<hi ? trial : .5*(lo+hi);
+    }
+    return result;
+}
+
 // Water vapour in saturation equilibrium with suspended ice. Use the
 // latent heat solution, never a floor on the displayed temperature.
 inline double condense(Stratum& l,double pressure) {
