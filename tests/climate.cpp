@@ -76,6 +76,8 @@ static void checkGlaciers() {
     assert(fabs(h(-.000001,81.)-h(.000001,81.))<.01);
     assert(h(0.,90.)==h(211.,90.) && h(0.,-90.)==h(133.,-90.));
     assert(h(1.,-85.90)>3400 && h(0.,-90.)>1500 && h(0.,65.)<.01);
+    for(double metres:{0.,.001,.05,1.,10.,15.,2000.,4000.})
+        assert(fabs(iceMetres(iceScale(metres))-metres)<1.e-9);
     const auto initial=air.budget();
     const double north=initial.waterCap[0]/densityIce/1.e9,south=initial.waterCap[1]/densityIce/1.e9;
     std::printf("SHARAD %.0f km3, MARSIS %.0f km3; %.1f m at 81.01 N, 357.82 E\n",

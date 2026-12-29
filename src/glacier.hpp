@@ -130,10 +130,10 @@ struct Glacier {
         }
         for(int i=0;i<iceSize;++i) h[i]+=delta[i]/sites[i].area;
         // All longitudes meet at one pole. The first ring has uniform area.
-        for(int start:{0,iceSize/2}) {
+        for(int poleOffset:{0,iceSize/2}) {
             double total=0.;
-            for(int j=0;j<iceW;++j) total+=h[start+j];
-            for(int j=0;j<iceW;++j) h[start+j]=total/iceW;
+            for(int j=0;j<iceW;++j) total+=h[poleOffset+j];
+            for(int j=0;j<iceW;++j) h[poleOffset+j]=total/iceW;
         }
         collect(cells);
     }

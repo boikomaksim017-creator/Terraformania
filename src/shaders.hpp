@@ -141,11 +141,15 @@ float3 globe(float2 p) {
         float v=(clamp(row,.5,83.5)+(lat<0. ? 84. : 0.))/168.;
         float h=polar.SampleLevel(linearMap,float2(lon/6.28318530718,v),0);
         cell.x+=(1.-cell.x)*curve(h/.05);
-        if(upAxis.w>.5) {
+        if(upAxis.w>.5 && h>0.) {
+            // Sum seasonal and glacial thickness in metres before mapping.
+            h+=cell.z<=.25 ? (exp(4.*cell.z*log(101.))-1.)/100000. :
+               cell.z<=.5 ? .001*exp(4.*(cell.z-.25)*log(10000.)) :
+               10.+600.*(exp(2.*(cell.z-.5)*log(7.65))-1.);
             float level=h<=.001 ? .25*log(1.+h*100000.)/log(101.) :
                         h<=10. ? .25+.25*log(max(.001,h)*1000.)/log(10000.) :
                         .5+.5*log(1.+(h-10.)/600.)/log(7.65);
-            cell.z=max(cell.z,saturate(level));
+            cell.z=saturate(level);
         }
     }
     if(rightAxis.w>.5) {

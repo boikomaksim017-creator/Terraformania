@@ -18,6 +18,11 @@ inline double iceScale(double h) {
            h<=10. ? .25+.25*log(h*1000.)/log(10000.) :
            .5+.5*log1p((h-10.)/600.)/log(7.65);
 }
+inline double iceMetres(double level) {
+    return level<=.25 ? expm1(4.*level*log(101.))/100000. :
+           level<=.5 ? .001*exp(4.*(level-.25)*log(10000.)) :
+           10.+600.*expm1(2.*(level-.5)*log(7.65));
+}
 struct Reading { float ice,dry,value,haze; };
 struct Deposit { float water,dry; };
 
@@ -157,7 +162,7 @@ struct ClimateMap {
         if(h>0.) {
             c.ice+=float((1.-c.ice)*smooth(h/.05));
             if(chart==Chart::water)
-                c.value=float(fmax(c.value,saturate(iceScale(h))));
+                c.value=float(saturate(iceScale(h+iceMetres(c.value))));
         }
         return c;
     }

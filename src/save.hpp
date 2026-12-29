@@ -165,7 +165,7 @@ inline bool read(const fs::path& path,Save& dest) {
             }
         } else {
             for(auto& c:climate.cells) { get(c.loss); get(c.core); }
-            for(double& h:climate.sheet.h) get(h);
+            for(double& thickness:climate.sheet.h) get(thickness);
             climate.sheet.collect(climate.cells);
         }
     } else {
