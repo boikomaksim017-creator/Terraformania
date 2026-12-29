@@ -8,6 +8,7 @@
 #include "world.hpp"
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
 
 namespace mars {

@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdio>
 #include <limits>
+#include <string>
 
 using namespace mars;
 namespace fs=std::filesystem;
