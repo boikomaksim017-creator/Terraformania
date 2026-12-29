@@ -57,17 +57,17 @@ struct ClimateMap {
                     sum+=kernel[d]*(d?2.:1.);
                 }
                 std::array<Reading,gridW> row{};
-                const int start=y*gridW;
+                const int rowOffset=y*gridW;
                 for(int x=0;x<gridW;++x) {
                     double ice=0,dry=0,value=0;
                     for(int d=-extent;d<=extent;++d) {
-                        auto v=pixels[start+(x+d+gridW)%gridW];
+                        auto v=pixels[rowOffset+(x+d+gridW)%gridW];
                         double weight=kernel[d<0?-d:d];
                         ice+=v.ice*weight; dry+=v.dry*weight; value+=v.value*weight;
                     }
-                    row[x]={float(ice/sum),float(dry/sum),float(value/sum),pixels[start+x].haze};
+                    row[x]={float(ice/sum),float(dry/sum),float(value/sum),pixels[rowOffset+x].haze};
                 }
-                for(int x=0;x<gridW;++x) pixels[start+x]=row[x];
+                for(int x=0;x<gridW;++x) pixels[rowOffset+x]=row[x];
             }
         }
         ++revision;
