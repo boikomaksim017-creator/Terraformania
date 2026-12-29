@@ -55,7 +55,7 @@ struct CaveState {
         if(mass!=0.) {
             double lo=fmin(0.,mass),hi=fmax(0.,mass);
             if((mass>0. && demand(mass)<mass) || (mass<0. && demand(mass)>mass)) {
-                for(int j=0;j<20;++j) {
+                for(int iteration=0;iteration<20;++iteration) {
                     const double trial=.5*(lo+hi);
                     if(demand(trial)>trial) lo=trial; else hi=trial;
                 }

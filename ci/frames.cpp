@@ -216,17 +216,17 @@ int main() {
     }
     if(!soilPanel(L"geology.png",radial(105.*deg,46.*deg),-1,-1,9)) return 21;
     if(!soilPanel(L"matrix.png",location,-1,-1,0)) return 22;
-    for(int shot=0;shot<9;++shot) {
+    for(int shot=0;shot<10;++shot) {
         const bool glacier=shot==1,cycle=shot==2 || shot>=4;
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return 12;
-            const auto chart=shot==3 ? Chart::natural : cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
+            const auto chart=shot==9 ? Chart::buried : shot==3 ? Chart::natural : cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
             const auto& climate=shot>=6 ? evening.climate : cycle ? site.climate : glacier ? summer : daily.climate;
             fields.update(climate,chart);
-            const Vec p=shot>=6 ? location : shot==4 ? radial(227.125*deg,17.375*deg) :
+            const Vec p=shot==9 ? radial(105.*deg,46.*deg) : shot>=6 ? location : shot==4 ? radial(227.125*deg,17.375*deg) :
                         shot==5 ? radial(227.875*deg,15.125*deg) :
                         cycle ? radial(267.13*deg,1.6*deg) :
                         glacier ? radial(357.82*deg,81.01*deg) : radial(270.*deg,12.*deg);
@@ -235,7 +235,7 @@ int main() {
             drawPanel(dc,climate,p,layer,chart,moment);
             graphics.ReleaseHDC(dc);
         }
-        if(panel.Save(shot==8 ? L"upper.png" : shot==7 ? L"aloft.png" : shot==6 ? L"evening.png" : shot==4 ? L"olympus.png" : shot==5 ? L"slope.png" : shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
+        if(panel.Save(shot==9 ? L"buried-legend.png" : shot==8 ? L"upper.png" : shot==7 ? L"aloft.png" : shot==6 ? L"evening.png" : shot==4 ? L"olympus.png" : shot==5 ? L"slope.png" : shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
     }
     Gdiplus::GdiplusShutdown(token);
     return result;

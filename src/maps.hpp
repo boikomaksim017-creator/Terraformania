@@ -91,7 +91,7 @@ struct ClimateMap {
         // Longitude cells get very narrow at high latitudes. Give the
         // displayed ice field a comparable footprint east-west and north-
         // south. Keep the actual mass, section depths and panel data intact.
-        if(mode==Chart::natural || mode==Chart::water || mode==Chart::dry) {
+        if(mode==Chart::natural || mode==Chart::water || mode==Chart::dry || mode==Chart::buried) {
             for(int y=0;y<gridH;++y) {
                 double width=sin((y+.5)*tau/gridW);
                 if(width>=.5) continue;

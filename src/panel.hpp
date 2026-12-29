@@ -353,7 +353,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         text(736,618,1,cold,true,L"%.5g м",g.ice()/densityIce);
         text(24,645,0,grey,false,L"Запас в ячейке 3° × 3°");
         text(736,645,1,cold,true,L"%.6g кг/м²",g.ice());
-        text(24,672,3,grey,false,L"Расчёт до 500 м без поверхностного льда. Цвет сглажен между ячейками.   L   Геологический разрез");
+        text(24,672,3,grey,false,L"До 500 м. Ледники показаны отдельно на F10. Цвет сглажен между ячейками.   L   Разрез");
     } else if(glacier>.01 || initial>0.) {
         const auto m=climate.sheet.motion(p,climate.cells);
         const wchar_t* source=initial<=0 ? L"Модель" : p.z>=0 ? L"SHARAD" :

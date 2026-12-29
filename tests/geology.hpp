@@ -19,6 +19,19 @@ inline void checkGeology() {
     assert(fabs(fields.pixels[position].value-buriedScale(area.ice()/densityIce))<1.e-6);
     assert(buriedScale(.0001)>0. && buriedScale(0.)==0. && buriedScale(500.)==1.);
     assert(fields.sample(radial(0.,.9)).value==fields.sample(radial(tau,.9)).value);
+    // A single polar cell must not become a sharp radial spoke. Smoothing
+    // wraps in longitude and changes only the displayed field.
+    for(int i=0;i<gridW;++i) {
+        auto& polar=climate.cells[i].strata;
+        for(auto& b:polar.bed) b.pore=b.lens=0.;
+    }
+    climate.cells[0].strata.bed[0].pore=.1;
+    fields.update(climate,Chart::buried);
+    double sum=0.;
+    for(int i=0;i<gridW;++i) sum+=fields.pixels[i].value;
+    assert(fabs(sum-buriedScale(.1/densityIce))<1.e-7);
+    assert(fields.pixels[1].value>0. && fields.pixels[1].value==fields.pixels[gridW-1].value);
+    assert(climate.cells[0].strata.ice()==.1 && climate.cells[1].strata.ice()==0.);
     auto energy=[](const Column& c,bool potential) {
         double e=c.layers[0].heat()+latentH2O*c.layers[0].gas[Vapour];
         for(int j=0;j<beds;++j) {
