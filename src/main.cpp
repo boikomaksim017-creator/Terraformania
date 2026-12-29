@@ -120,6 +120,16 @@ void caption(HWND w) {
         swprintf_s(geo,L"%ls   ·   от центра %.0f км   ·   период %.2f ч   ·   ×%d",body.name,
             sqrt(v.dot(v))*.001,body.period/3600.,mars::World::strides[info.speed]*60);
     }
+    if(!orbit.enabled && camera.span<250.) {
+        for(const auto& pit:mars::craters) {
+            const double dx=remainder(camera.x-pit.x,mars::length);
+            if(hypot(dx,pit.offset)>.5*pit.diameter) continue;
+            wchar_t crater[56]{};
+            swprintf_s(crater,L"   ·   Кратер Ø %.1f м",pit.diameter);
+            wcscat_s(geo,crater);
+            break;
+        }
+    }
     if(diagnostics) {
         const auto& active=gpu ? gpu->cache : cache;
         double percent=100.*double(active.hits)/double(active.hits+active.misses+1);

@@ -96,7 +96,7 @@ try {
                 Wait-MarsTitle 'Пауза'
                 Send-MarsKey 0xBE # single six-second step
                 Send-MarsKey 0x42 # B
-                Wait-MarsTitle 'Ударный кратер'
+                Wait-MarsTitle 'Кратер Ø'
                 Send-MarsKey 0x4A # J
                 Wait-MarsTitle 'Разрез'
                 Send-MarsKey 0x71

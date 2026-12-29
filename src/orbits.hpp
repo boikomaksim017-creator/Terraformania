@@ -137,6 +137,7 @@ inline void orbitMarks(const Surface& view,const Orbit& orbit,const Sun& sun,Sca
     if(!orbit.target) {
         // Paint distant bodies before near ones, with exact occultation at
         // the limb. Subpixel coverage is proportional to projected area.
+        int priorX=-500,priorY=-500;
         const int farther=g.front.dot(sky.centre[0])<g.front.dot(sky.centre[1]) ? 0 : 1;
         for(int index=0;index<2;++index) {
             const int i=index^farther;
@@ -160,8 +161,24 @@ inline void orbitMarks(const Surface& view,const Orbit& orbit,const Sun& sun,Sca
             }
             if(overview && marks && !p.hidden(g)) {
                 ring(p.x,p.y,8.,colour);
-                const int x=int(clamp(p.x+15.,10.,w-140.));
-                const int y=int(clamp(p.y+(i?32.:-24.),36.,h-31.));
+                // Place the label outward from the planet. Try the opposite
+                // quadrant near an edge, at conjunction or over the legend.
+                int x=0,y=0;
+                for(int attempt=0;attempt<4;++attempt) {
+                    const bool left=(p.x<g.cx)!=bool(attempt&2);
+                    const bool above=(p.y<g.cy)!=bool(attempt&1);
+                    const int u=int(clamp(p.x+(left?-158.:16.),10.,w-153.));
+                    const int v=int(clamp(p.y+(above?-36.:34.),30.,h-30.));
+                    const double dx=clamp(g.cx,u-6,u+149)-g.cx;
+                    const double dy=clamp(g.cy,v-23,v+28)-g.cy;
+                    if(dx*dx+dy*dy<(g.r+4.)*(g.r+4.)) continue;
+                    if(abs(u-priorX)<156 && abs(v-priorY)<56) continue;
+                    if((u<250 && (v<92 || v>h-91)) ||
+                       (w>=760 && u+147>w-360 && (v<112 || v>h-71))) continue;
+                    x=u; y=v; break;
+                }
+                if(!x) continue;
+                priorX=x; priorY=y;
                 label(x,y,m.name,colour,true);
                 std::swprintf(text,150,L"%.0f км  ·  %.2f ч",sqrt(sky.centre[i].dot(sky.centre[i]))*.001,m.period/3600.);
                 label(x,y+21,text,ink);
