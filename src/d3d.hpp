@@ -172,8 +172,8 @@ public:
         }
         if(gridSpan!=cam.span || gridDpi!=dpi || gridMode!=mode) {
             marks.clear();
-            scaleRects(mesh,cam,mode,dpi,[&](int x,int y,int r,int b,Pixel col,unsigned a){
-                if(r>x && b>y) marks.push_back({{float(x),float(y),float(r),float(b),
+            scaleRects(mesh,cam,mode,dpi,[&](int x,int y,int width,int height,Pixel col,unsigned a){
+                if(width>0 && height>0) marks.push_back({{float(x),float(y),float(x+width),float(y+height),
                     float(col>>16)/255.f,float((col>>8)&255)/255.f,float(col&255)/255.f,float(a)/256.f}});
             });
             if(!markBuffer.upload(*this,marks)) return false;

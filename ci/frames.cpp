@@ -57,7 +57,10 @@ int main() {
         }
         error/=3.*area;
         std::printf("D3D11 WARP vs CPU: mean %.4f, %d/%d pixels above 12 levels.\n",error,outliers,area);
-        if(error>1.8 || outliers>area/500) { result=7; break; }
+        // The left end of the ruler must be opaque even at orbital zoom.
+        const Pixel origin=view.pixels[(view.h-24)*view.w+24]&0xffffff;
+        if(origin!=0xfff6e5) { std::printf("Missing ruler: %x\n",origin); result=9; }
+        if(error>1.8 || outliers>area/500) result=7;
         Gdiplus::Bitmap frame(view.w,view.h,view.w*4,PixelFormat32bppRGB,
                               reinterpret_cast<BYTE*>(view.pixels));
         if(frame.Save(scene.name,&png,nullptr)!=Gdiplus::Ok) { result=3; break; }
