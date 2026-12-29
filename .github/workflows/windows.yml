@@ -71,8 +71,8 @@ jobs:
             } finally { $panel.Dispose() }
           }
 
-          $low = [Drawing.Bitmap]::new((Resolve-Path build/frames/evening.png))
-          $high = [Drawing.Bitmap]::new((Resolve-Path build/frames/aloft.png))
+          $low = [Drawing.Bitmap]::new((Resolve-Path evening.png).Path)
+          $high = [Drawing.Bitmap]::new((Resolve-Path aloft.png).Path)
           try {
             if ($low.GetPixel(28,776) -eq $high.GetPixel(28,776) -or
                 $low.GetPixel(295,776) -eq $high.GetPixel(295,776)) { throw 'Missing layer selection' }
