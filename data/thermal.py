@@ -88,22 +88,28 @@ def collision(name):
     for header in raw:
         if not header.strip():
             continue
-        lo,hi,count,temp = map(float,header[20:54].split()[:4])
-        xy = np.loadtxt([next(raw) for _ in range(int(count))])
+        lo,hi,count,temp = [float(header[a:b]) for a,b in [(20,30),(30,40),(40,47),(47,54)]]
+        xy = np.loadtxt([next(raw) for _ in range(int(count))],usecols=(0,1),ndmin=2)
         assert xy.shape == (count,2)
-        groups.setdefault((lo,hi),[]).append((temp,xy))
+        # Multiple spectra with slightly different coverage for the same
+        # vibrational band are alternatives, not additive contributions.
+        band = next((span for span in groups if min(hi,span[1])-max(lo,span[0])
+                     > .5*min(hi-lo,span[1]-span[0])),(lo,hi))
+        groups.setdefault(band,[]).append((temp,xy))
     print("Collision",name,[(g,len(d)) for g,d in groups.items()])
     # Integrate each tabulated interval separately, cm^5 molecule^-2 to m^5.
     coeff = np.zeros((len(temperatures),len(bands)-1))
     for group in groups.values():
         group.sort(key=lambda v:v[0])
+        temps = np.unique([t for t,_ in group])
         for i,(l,r) in enumerate(zip(bands,bands[1:])):
             values = []
             for t,xy in group:
                 x,y = xy.T
                 pts = np.r_[l,x[(x>l)&(x<r)],r]
                 values.append(np.trapezoid(np.interp(pts,x,np.maximum(y,0),left=0,right=0),pts)/(r-l))
-            coeff[:,i] += np.interp(temperatures,[t for t,_ in group],values)*1e-10
+            avg = [np.mean([z for (t,_),z in zip(group,values) if t==tt]) for tt in temps]
+            coeff[:,i] += np.interp(temperatures,temps,avg)*1e-10
     return coeff
 
 if __name__ == "__main__":
