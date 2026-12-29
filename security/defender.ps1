@@ -18,12 +18,20 @@ if (!$status.AntivirusSignatureVersion -or !$status.AntivirusSignatureLastUpdate
     $status.AntivirusSignatureLastUpdated -lt (Get-Date).AddDays(-3)) {
     throw 'Missing or stale Microsoft Defender definitions'
 }
+# Only enable additional scanning on an ephemeral GitHub-hosted runner.
+if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and (Get-MpPreference).DisableArchiveScanning) {
+    Set-MpPreference -DisableArchiveScanning $false
+}
 if ((Get-MpPreference).DisableArchiveScanning) { throw 'Archive scanning is disabled' }
 Write-Result "### Defender $($status.AMEngineVersion) / $($status.AntivirusSignatureVersion) · $Stage"
 
 function Invoke-MarsScan([string]$path) {
     $full = (Resolve-Path -LiteralPath $path).Path
-    $files = @(Get-ChildItem -LiteralPath $full -Recurse -File -Force)
+    $files = if (Test-Path -LiteralPath $full -PathType Leaf) {
+        @(Get-Item -LiteralPath $full)
+    } else {
+        @(Get-ChildItem -LiteralPath $full -Recurse -File -Force)
+    }
     if (!$files.Count) { throw "No files at $path" }
     $before = @($files | Get-FileHash -Algorithm SHA256)
     Start-MpScan -ScanType CustomScan -ScanPath $full

@@ -40,11 +40,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker pull clamav/clamav:stable
-          image=$(docker image inspect --format '{{.Id}}' clamav/clamav:stable)
+          image=clamav/clamav@sha256:46eb6eaa5c37f92e472b9347090a5bb09f6d2ed57a0fce36af0843ddea98eddd # 1.5.5
+          docker pull "$image"
+          db=$(docker volume create)
+          trap 'docker volume rm "$db"' EXIT
+          # Only the updater has network access. No repository files are mounted here.
+          docker run --rm -v "$db:/var/lib/clamav" --entrypoint freshclam "$image" --stdout
           scan=(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
             --tmpfs /tmp:rw,noexec,nosuid,size=768m -v "$PWD/dist:/zips:ro" -v "$PWD/build/history:/files:ro"
-            --entrypoint clamscan "$image")
+            -v "$db:/var/lib/clamav:ro" --entrypoint clamscan "$image")
           echo "### $("${scan[@]}" --version)" | tee -a "$GITHUB_STEP_SUMMARY"
           "${scan[@]}" --recursive --allmatch --fail-if-cvd-older-than=3 --alert-exceeds-max=yes \
             --max-filesize=128M --max-scansize=512M /zips /files | tee "$RUNNER_TEMP/clamav.log"
