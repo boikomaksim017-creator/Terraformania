@@ -103,12 +103,25 @@ public:
         ++revision;
         changed.notify_one();
     }
+    // Stop exactly on a six-second tick. Use the same calendar integration
+    // and reservoirs as Y, even for an eclipse several seasons away.
+    void event(int moon) {
+        std::lock_guard<std::mutex> lock(guard);
+        const auto target=moon<0 ? Impact::when(Impact::countAt(world.ticks)) :
+                                  nextTransit(world.ticks,moon);
+        world.integrate(target-world.ticks,true);
+        world.paused=true;
+        ++generation; ++revision;
+        lastTick=Clock::now();
+        changed.notify_one();
+    }
     void configure(double meridian,int speed,char jump=0) {
         std::lock_guard<std::mutex> lock(guard);
         world.changeTrack(meridian);
         world.speed=speed;
-        if(jump=='Y' || jump=='T') ++generation;
+        if(jump=='Y' || jump=='T' || jump=='.') ++generation;
         if(jump=='Y') world.nextSeason();
+        if(jump=='.') { world.paused=true; world.integrate(1); }
         if(jump=='T') world.integrate(uint64_t(round(solSeconds/24.)));
         lastTick=Clock::now();
         ++revision;

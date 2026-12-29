@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.8.1";
+constexpr wchar_t title[]=L"Марс · v0.9.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -42,6 +42,7 @@ int selectedLayer=0;
 mars::Chart chart=mars::Chart::natural;
 
 mars::Vec centerPoint(double time) {
+    if(orbit.enabled && orbit.target) return mars::unit(mars::moons[orbit.target-1].at(time));
     return orbit.enabled ? mars::radial(orbit.facing(time),orbit.latitude) :
                            mars::Track(mars::surveyLon).at(camera.x);
 }
@@ -55,7 +56,8 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
         if(key==VK_ESCAPE || key=='I') { ShowWindow(w,SW_HIDE); return 0; }
-        if(key=='G' || key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
+        if(key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
+           key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
         }
@@ -68,7 +70,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     HBITMAP imageBuffer=CreateCompatibleBitmap(dc,mars::panelWidth,mars::panelHeight);
     auto previousBitmap=SelectObject(buffer,imageBuffer);
     refreshFields();
-    mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,chart);
+    mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,chart,shownTime);
     SetStretchBltMode(dc,HALFTONE);
     SetBrushOrgEx(dc,0,0,nullptr);
     StretchBlt(dc,0,0,client.right,client.bottom,buffer,0,0,mars::panelWidth,mars::panelHeight,SRCCOPY);
@@ -100,10 +102,11 @@ void caption(HWND w) {
     const auto now=GetTickCount64();
     const auto info=sim->sample(camera.x);
     const auto status=notice && now<noticeEnd ? notice : info.paused ? L"Пауза" : L"";
-    const auto mode=orbit.enabled ? (chart==mars::Chart::natural?L"Глобус":mars::legends[int(chart)]) : L"Разрез";
+    const auto mode=orbit.enabled && orbit.target ? mars::moons[orbit.target-1].name :
+                    orbit.enabled && chart==mars::Chart::natural && orbit.zoom<.55 ? L"Орбиты" :
+                    orbit.enabled ? (chart==mars::Chart::natural?L"Глобус":mars::legends[int(chart)]) : L"Разрез";
     const mars::Sun sun(info.display);
-    const auto p=orbit.enabled ? mars::radial(orbit.facing(info.display),orbit.latitude) :
-                                mars::Track(mars::surveyLon).at(camera.x);
+    const auto p=centerPoint(info.display);
     const wchar_t* seasons[]={L"весна",L"лето",L"осень",L"зима"};
     int minutes=int(sun.hour(p.longitude())*60.)%1440;
     wchar_t geo[222]{};
@@ -111,6 +114,12 @@ void caption(HWND w) {
         mode,fabs(p.latitude()/mars::deg),p.z<0?L"S":L"N",p.longitude()/mars::deg,
         minutes/60,minutes%60,seasons[sun.season(p.latitude())],sun.ls/mars::deg,
         mars::World::strides[info.speed]*60);
+    if(orbit.enabled && orbit.target) {
+        const auto& body=mars::moons[orbit.target-1];
+        const mars::Vec v=body.at(info.display);
+        swprintf_s(geo,L"%ls   ·   от центра %.0f км   ·   период %.2f ч   ·   ×%d",body.name,
+            sqrt(v.dot(v))*.001,body.period/3600.,mars::World::strides[info.speed]*60);
+    }
     if(diagnostics) {
         const auto& active=gpu ? gpu->cache : cache;
         double percent=100.*double(active.hits)/double(active.hits+active.misses+1);
@@ -119,7 +128,7 @@ void caption(HWND w) {
         swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
            title,status,gpu ? (warp ? L"D3D11 WARP" : L"D3D11") : L"CPU",fps,frameMs,
            geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);
-    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   G · ледники   I · атмосфера   F1 · помощь",title,status,geo);
+    } else swprintf_s(text,L"%ls  %ls   |   %ls   |   O · орбиты   I · атмосфера   F1 · помощь",title,status,geo);
     if(panel && IsWindowVisible(panel)) {
         wchar_t label[56]{};
         swprintf_s(label,L"   |   Слой %d",selectedLayer+1);
@@ -185,6 +194,7 @@ void timer(HWND w,bool enabled) {
 }
 void switchView(HWND w,bool original=false) {
     const auto info=sim->sample(camera.x);
+    if(orbit.target) { orbit.target=0; orbit.zoom=1.; }
     if(original) {
         orbit.enabled=false;
         camera=mars::Camera{};
@@ -215,12 +225,50 @@ void openSection(HWND w,mars::Vec point,double span=180000.,double shift=0.) {
     orbit.enabled=true;
     switchView(w);
 }
+void spaceView(HWND w,int target) {
+    chart=mars::Chart::natural;
+    orbit.enabled=true;
+    orbit.target=target;
+    orbit.zoom=target ? 1. : mars::Orbit::overview;
+    orbit.latitude=(target ? 17. : 48.)*mars::deg;
+    const auto time=sim->sample(camera.x).display;
+    const mars::Sun sun(time);
+    if(target) {
+        const mars::MoonView view(orbit,sun,1,1);
+        orbit.longitude=mars::positive(view.light.longitude()+53*mars::deg);
+    } else orbit.longitude=mars::positive(sun.dir.longitude()+mars::spin(time)+49.*mars::deg);
+    if(scaleMode==mars::ScaleMode::hidden) scaleMode=mars::ScaleMode::ruler;
+    timer(w,false);
+    notice=nullptr;
+    caption(w);
+    invalidate(w);
+}
+void siteEvent(HWND w,WPARAM key) {
+    const int id=key=='E' ? (keys[VK_SHIFT] ? 1 : 0) : -1;
+    if(key!='J') sim->event(id);
+    const auto time=sim->sample(camera.x).seconds;
+    refreshFields();
+    if(id<0) {
+        const auto& log=observed->history;
+        if(log.impacts==log.start) { notify(w,L"Падений пока нет · B — к следующему"); return; }
+        const mars::Impact hit(log.impacts-1);
+        openSection(w,hit.site,hit.diameter*1.22,-.07);
+        notify(w,L"Ударный кратер");
+    } else {
+        mars::Vec p{};
+        if(!mars::Sky(mars::Sun(time)).footprint(id,p)) { notify(w,L"Прохождение не найдено"); return; }
+        spaceView(w,0);
+        orbit.center(p,time);
+        orbit.zoom=mars::Orbit::maxZoom;
+        caption(w);
+    }
+}
 void changeTime(HWND w,WPARAM key) {
     const auto info=sim->sample(camera.x);
     int speed=key>='1' && key<='4'?int(key-'1'):info.speed;
     const auto phase=orbit.facing(info.display)-mars::Sun(info.display).dir.longitude();
     sim->configure(mars::surveyLon,speed,char(key));
-    if(key=='Y' && orbit.enabled) {
+    if(key=='Y' && orbit.enabled && !orbit.target) {
         // Keep the terminator in view when jumping by several months.
         const auto t=sim->sample(camera.x).display;
         orbit.longitude=mars::positive(mars::Sun(t).dir.longitude()+phase+mars::spin(t));
@@ -241,9 +289,9 @@ void advance(HWND w,int width,int h) {
     int y=(keys[VK_UP]||keys['W'])-(keys[VK_DOWN]||keys['S']);
     int z=(keys[VK_OEM_MINUS]||keys[VK_SUBTRACT])-(keys[VK_OEM_PLUS]||keys[VK_ADD]);
     if(orbit.enabled) {
-        const double rate=dt*(keys[VK_SHIFT]?2.1:.88)/orbit.zoom;
+        const double rate=dt*(keys[VK_SHIFT]?2.1:.88)/fmax(.55,orbit.zoom);
         turn(x*rate,y*rate);
-        orbit.zoom=mars::clamp(orbit.zoom*exp(-dt*1.6*z),.6,4.);
+        orbit.magnify(exp(-dt*1.6*z));
         if(!x && !y && !z) timer(w,false);
         invalidate(w);
         return;
@@ -275,7 +323,7 @@ void paint(HWND w,int width,int rows) {
         shownTime=sim->sample(camera.x).display;
         refreshFields();
         const mars::Sun sun(shownTime);
-        if(gpu && !(orbit.enabled ? gpu->globe(width,rows,orbit,shownTime) :
+        if(gpu && !(orbit.enabled ? gpu->globe(width,rows,orbit,shownTime,scaleMode) :
                    gpu->render(width,rows,camera,scaleMode,dpi,sun,threshold))) {
             gpu.reset();
             dirty=true;
@@ -283,7 +331,7 @@ void paint(HWND w,int width,int rows) {
         }
         if(!gpu && image.resize(width,rows)) {
             if(dirty && orbit.enabled) {
-                mars::drawGlobe(image,orbit,shownTime);
+                mars::drawGlobe(image,orbit,shownTime,scaleMode);
             } else if(dirty) {
                 mars::drawLandscape(image,camera,&cache,threshold,&sun);
                 mars::drawScale(image,camera,scaleMode,dpi);
@@ -338,7 +386,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 POINT point={GET_X_LPARAM(data),GET_Y_LPARAM(data)};
                 moved=moved || abs(point.x-pressed.x)>3 || abs(point.y-pressed.y)>3;
                 if(orbit.enabled) {
-                    const double r=.432*fmin(width,h)*orbit.zoom;
+                    const double r=.432*fmin(width,h)*fmax(.55,orbit.zoom);
                     if(r>0) turn((point.x-previous.x)/r,(point.y-previous.y)/r);
                 } else camera.pan(point.x-previous.x,point.y-previous.y,h);
                 previous=point;
@@ -346,10 +394,14 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             }
             return 0;
         case WM_LBUTTONUP:
-            if(dragging && !moved && orbit.enabled && width>0 && h>0) {
+            if(dragging && !moved && orbit.enabled && !orbit.target && width>0 && h>0) {
                 mars::Vec point{};
                 const mars::GlobeView view(orbit,shownTime,width,h);
-                if(view.pick(GET_X_LPARAM(data)+.5,GET_Y_LPARAM(data)+.5,point)) openSection(w,point);
+                const double x=GET_X_LPARAM(data)+.5,y=GET_Y_LPARAM(data)+.5;
+                const int target=chart==mars::Chart::natural ?
+                    mars::pickMoon(view,mars::Sky(mars::Sun(shownTime)),x,y) : 0;
+                if(target) spaceView(w,target);
+                else if(view.pick(x,y,point)) openSection(w,point);
             }
             if(dragging) ReleaseCapture();
             dragging=false;
@@ -362,7 +414,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 focus=(cursor.x-width*.5)/h;
                 double notches=double(GET_WHEEL_DELTA_WPARAM(key))/WHEEL_DELTA;
                 if(orbit.enabled) {
-                    orbit.zoom=mars::clamp(orbit.zoom*pow(1.2,notches),.6,4.);
+                    orbit.magnify(pow(1.2,notches));
                     invalidate(w);
                     return 0;
                 }
@@ -380,6 +432,15 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             if(key==VK_F10 && !(data&(1L<<29))) return 0;
             break;
         case WM_KEYDOWN:
+            if(key=='O' || key=='P' || key=='E' || key=='B' || key=='J' || key==VK_OEM_PERIOD) {
+                if(data & (1L<<30)) return 0;
+                if(key=='O') spaceView(w,0);
+                else if(key=='P') spaceView(w,orbit.target==1 ? 2 : 1);
+                else if(key==VK_OEM_PERIOD) changeTime(w,'.');
+                else siteEvent(w,key);
+                if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
+                return 0;
+            }
             if(key=='G') {
                 if(data & (1L<<30)) return 0;
                 const bool south=!orbit.enabled && centerPoint(shownTime).z>.93;
@@ -403,6 +464,11 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                key==VK_F8 || key==VK_F10 || key==VK_F11) {
                 if(data & (1L<<30)) return 0;
                 if(!orbit.enabled) switchView(w);
+                if(orbit.target || orbit.zoom<.55 || orbit.zoom>4.) {
+                    if(orbit.target) orbit.center(centerPoint(shownTime),shownTime);
+                    orbit.target=0;
+                    orbit.zoom=1.;
+                }
                 using mars::Chart;
                 chart=key==VK_F4 ? Chart::temperature : key==VK_F6 ? Chart::pressure :
                       key==VK_F7 ? Chart::humidity : key==VK_F8 ? Chart::soil :
@@ -419,7 +485,12 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                     MessageBoxW(w,L"Tab    Глобус / разрез     ·     Home    Исходный профиль\n"
                         L"На глобусе щёлкните по месту, чтобы открыть его разрез.\n"
                         L"Мышь или стрелки    Перемещение     ·     Колесо    Масштаб\n"
-                        L"M    Разметка разреза     ·     F3    Показатели\n\n"
+                        L"M    Разметка     ·     F3    Показатели\n\n"
+                        L"O    Орбиты и солнечный ветер     ·     P    Фобос / Деймос\n"
+                        L"Щелчок по метке приближает спутник. F2 возвращает Марс.\n"
+                        L"E    Прохождение Фобоса    ·    Shift+E    Деймоса\n"
+                        L"B    Следующее падение    ·    J    Последний кратер\n"
+                        L"E и B переводят время вперёд и включают паузу. Точка    +6 с\n\n"
                         L"Пробел    Пауза     ·     T    Вперёд на четверть сола\n"
                         L"Y    Следующий сезон     ·     1–4    ×60 / ×600 / ×3600 / ×36000\n"
                         L"В заголовке показаны координаты центра, местное солнечное\n"
@@ -481,7 +552,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             if(key==3) autosaveWorld();
             if(key==4 && !IsIconic(w)) {
                 const auto info=sim->sample(camera.x);
-                if(!info.paused && (orbit.enabled || fabs(info.display-shownTime)>=60.)) invalidate(w);
+                if(!info.paused && (orbit.enabled || fabs(info.display-shownTime)>=6.)) invalidate(w);
             }
             return 0;
         case WM_ENDSESSION: if(key) autosaveWorld(); return 0;

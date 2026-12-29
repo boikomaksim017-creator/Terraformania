@@ -1,5 +1,6 @@
 #pragma once
-#include "astro.hpp"
+#include "space.hpp"
+#include <vector>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,41 @@ inline double measuredHeight(double x) {
     double c=point((i+1)%count), d=point((i+2)%count);
     double m = tangent(b-a,c-b), n = tangent(c-b,d-c);
     return b + f * (m + f * (3*(c-b)-2*m-n + f*(m+n-2*(c-b))));
+}
+
+// Only the small set of new craters intersecting the current great
+// circle participates in terrain queries. Keep the MOLA datum untouched.
+struct Crater {
+    double x,offset,diameter;
+    double elevation(double along) const {
+        double dx=along-x;
+        dx-=length*round(dx/length);
+        if(fabs(dx)>diameter) return 0.;
+        const double u=2.*sqrt(dx*dx+offset*offset)/diameter;
+        const double bowl=1.-saturate(u*u);
+        return diameter*(.033*smooth(1.-fabs(u-1.)/.36)-.145*bowl*bowl);
+    }
+};
+inline std::vector<Crater> craters;
+inline void selectImpacts(const SpaceHistory& history) {
+    static uint64_t first=0,end=0;
+    static double meridian=-1.;
+    if(meridian==surveyLon && first==history.start && end==history.impacts) return;
+    const bool reset=meridian!=surveyLon || first!=history.start || end>history.impacts;
+    bool changed=reset && !craters.empty();
+    if(reset) craters.clear();
+    const Track track(surveyLon);
+    const Vec normal=cross(track.a,track.b);
+    for(uint64_t j=reset?history.start:end;j<history.impacts;++j) {
+        const Impact impact(j);
+        const double offset=impact.site.dot(normal)*radius;
+        if(fabs(offset)>impact.diameter*.68) continue;
+        const double angle=atan2(impact.site.dot(track.b),impact.site.dot(track.a));
+        craters.push_back({wrap(angle*radius),offset,impact.diameter});
+        changed=true;
+    }
+    meridian=surveyLon; first=history.start; end=history.impacts;
+    if(changed) ++surveyId;
 }
 
 // Rounded forms below the MOLA sampling interval. A cubic B-spline keeps
@@ -103,6 +139,7 @@ struct Relief {
     double left=0, right=0;
     double height(double x) {
         double base=measuredHeight(x);
+        for(const auto& pit:craters) base+=pit.elevation(x);
         if(!active) return base;
         double t=wrap(x)/step;
         int i=int(t);

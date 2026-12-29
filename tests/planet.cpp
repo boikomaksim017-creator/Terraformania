@@ -83,6 +83,79 @@ void checkGeography() {
     assert((noon>>16)>(s.pixels[300]>>16)+40);
 }
 
+void checkSpace() {
+    for(int id=0;id<2;++id) {
+        const auto& m=moons[id];
+        const Vec a=m.at(0),b=m.at(m.period);
+        const Vec back=radial(b.longitude()+spin(m.period),unit(b).latitude());
+        assert(unit(a).dot(back)>1.-1.e-12);
+        for(int i=0;i<96;++i) {
+            const Vec p=m.at(i*m.period/96.);
+            assert(fabs(sqrt(p.dot(p))-m.a)<=m.e*m.a+.01);
+            assert(fabs(unit(p).latitude())<=m.tilt+1.e-10);
+        }
+        // Prograde, yet only Phobos overtakes a point on the surface.
+        assert((cross(a,m.at(60.)).z>0)==(id==0));
+        for(double startTime:{0.,year*.27,year*.70}) {
+            const auto t=nextTransit(uint64_t(startTime/6.),id);
+            const Sun sun(6.*t);
+            const Sky sky(sun);
+            Vec p{};
+            assert(t*6.>startTime && t*6.<startTime+year && sky.footprint(id,p));
+            assert(sky.transmission(p)>0. && sky.transmission(p)<.999);
+            assert(sky.transmission(p*(-1.))==1.);
+            if(startTime==0.) {
+                assert(Sky(Sun(t*6.+360.)).transmission(p)==1.);
+                double losses[cellCount]{};
+                eclipseLoss(t*6.,6.,losses);
+                const auto j=cellIndex(p.longitude(),p.latitude());
+                assert(losses[j]>0. && losses[j]<.03*sun.flux);
+            }
+        }
+        const Sky now(Sun(0.));
+        Orbit orbit;
+        orbit.zoom=Orbit::overview;
+        orbit.latitude=.8;
+        auto g=GlobeView(orbit,0.,1280,720);
+        Projection onScreen(g,now.centre[id]);
+        assert(pickMoon(g,now,onScreen.x,onScreen.y)==id+1);
+        orbit.center(unit(now.centre[id])*(-1.),0.);
+        g=GlobeView(orbit,0.,1280,720);
+        assert(Projection(g,now.centre[id]).hidden(g) && pickMoon(g,now,g.cx,g.cy)!=id+1);
+        orbit.target=id+1; orbit.zoom=1.;
+        Surface s;
+        assert(s.resize(480,320));
+        drawGlobe(s,orbit,0.,ScaleMode::hidden);
+        assert(s.pixels[160*480+240]!=0x030507 && s.pixels[0]==0x030507);
+    }
+    assert(blocked({1.,0.,0.},1.,{1.,0.,0.},.1)==1.);
+    assert(fabs(overlap(2.,1.,0.)-.25)<1.e-12 && overlap(2.,1.,3.)==0.);
+    assert(windFactor(Sun(5.*solSeconds))>4.*windFactor(Sun(3.*solSeconds)));
+    const Impact hit(0);
+    World w;
+    const auto initial=w.climate.budget();
+    w.integrate(hit.tick-1,true);
+    atlas.select(hit.site.longitude());
+    const double x=wrap(hit.site.latitude()*radius);
+    fields.update(w.climate,Chart::natural);
+    const double before=Relief().height(x);
+    assert(craters.empty());
+    w.integrate(1);
+    fields.update(w.climate,Chart::natural);
+    assert(craters.size()==1 && before-Relief().height(x)>.13*hit.diameter);
+    const auto after=w.climate.budget();
+    assert(after.escaped>1000. && after.gas[O2]<initial.gas[O2]);
+    assert(fabs(initial.gas[O2]-after.gas[O2]-after.escaped)<300.);
+    atlas.select(-1.);
+    fields.updateTrack();
+    assert(craters.empty());
+    atlas.select(hit.site.longitude());
+    fields.updateTrack();
+    assert(craters.size()==1);
+    atlas.select(-1.);
+    fields.updateTrack();
+}
+
 void checkSave() {
     auto path=std::filesystem::temp_directory_path()/("mars6-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".mars");
@@ -94,8 +167,17 @@ void checkSave() {
     assert(storage::write(path,src) && storage::read(path,dst));
     assert(dst.orbit.enabled && dst.orbit.zoom==1.75 && dst.orbit.longitude==2. && dst.orbit.latitude==-.8);
     assert(dst.world.meridian==1.7 && dst.world.speed==2);
-    for(uint32_t version:{1u,2u,3u,4u}) {
-        // Recreate the packed v0.5 through v0.8.0 layouts, including the checksum.
+    src.orbit.target=2;
+    src.world.integrate(Impact::when(0),true);
+    assert(storage::write(path,src) && storage::read(path,dst));
+    assert(dst.orbit.target==2 && dst.world.climate.history.impacts==1);
+    dst.world.integrate(600); src.world.integrate(600);
+    assert(dst.world.climate.history.escaped==src.world.climate.history.escaped);
+    assert(dst.world.climate.cells[47].gas==src.world.climate.cells[47].gas);
+    dst.world.climate.history.escaped=-1.;
+    assert(!storage::write(path,dst));
+    for(uint32_t version:{1u,2u,3u,4u,5u}) {
+        // Recreate the packed v0.5 through v0.8.1 layouts, including the checksum.
         std::vector<char> old;
         auto put=[&](auto v){
             const auto p=reinterpret_cast<const char*>(&v);
@@ -113,7 +195,7 @@ void checkSave() {
             put(uint32_t(gridW)); put(uint32_t(gridH)); put(uint32_t(gasCount));
             for(int i=0;i<cellCount;++i) {
                 Column c=src.world.climate.cells[i];
-                if(version==4) { storage::visit(c,put); continue; }
+                if(version>=4) { storage::visit(c,put); continue; }
                 const auto& s=grid()[i];
                 const double lat=s.normal.latitude()/deg;
                 const double oldCap=smooth((fabs(lat)-77.)/5.)*
@@ -122,10 +204,11 @@ void checkSave() {
                 storage::visit(c,put);
             }
         }
-        if(version==4) {
+        if(version>=4) {
             for(const auto& c:src.world.climate.cells) { put(c.loss); put(c.core); }
             for(double height:src.world.climate.sheet.h) put(height);
         }
+        if(version==5) for(const auto& c:src.world.climate.cells) storage::thermal(c,put);
         put(uint32_t(0));
         const auto hash=storage::checksum(old);
         memcpy(old.data()+old.size()-4,&hash,4);
@@ -134,6 +217,7 @@ void checkSave() {
         out.close();
         assert(storage::read(path,dst) && dst.orbit.enabled==(version>=2));
         assert(dst.world.ticks==src.world.ticks);
+        assert(dst.world.climate.history.start==1 && dst.world.climate.history.escaped==0.);
         if(version<3) assert(dst.world.temperature(0)==201.);
         else {
             const auto& c=dst.world.climate;
@@ -143,12 +227,13 @@ void checkSave() {
             else {
                 assert(c.cells[0].ice==src.world.climate.cells[0].ice);
                 assert(c.sheet.h==src.world.climate.sheet.h);
-                assert(c.cells[0].minGround==c.cells[0].ground);
+                if(version==4) assert(c.cells[0].minGround==c.cells[0].ground);
+                else assert(c.cells[0].minGround==src.world.climate.cells[0].minGround);
             }
             assert(c.sheet.h[0]==atlas.polar[0]);
         }
         assert(storage::write(path,dst));
-        auto backup=path; backup+=(version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
+        auto backup=path; backup+=(version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
         assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
     }
     assert(std::filesystem::remove(path));
@@ -157,6 +242,7 @@ int main() {
     assert(atlas.load());
     checkOrbit();
     checkGeography();
+    checkSpace();
     checkSave();
-    std::puts("MOLA, globe picking, solar day, orbit, seasons, polar light, v0.5 to v0.8.0 saves passed.");
+    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.8.1 saves passed.");
 }

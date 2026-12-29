@@ -11,8 +11,10 @@ static double drift(double a,double b) { return fabs(a-b)/fmax(1.,fabs(b)); }
 static void compare(const Budget& b,const Budget& initial) {
     assert(drift(b.water(),initial.water())<1.e-10);
     assert(drift(b.carbon(),initial.carbon())<1.e-10);
-    for(int j=0;j<gasCount;++j) if(j!=Vapour && j!=CO2)
-        assert(drift(b.gas[j],initial.gas[j])<1.e-10);
+    for(int j=0;j<gasCount;++j) if(j!=Vapour && j!=CO2) {
+        const double lost=j==O2 ? b.escaped-initial.escaped : 0.;
+        assert(drift(b.gas[j]+lost,initial.gas[j])<1.e-10);
+    }
 }
 static void checkLayer(const Column& c) {
     Inventory recovered{};
@@ -194,6 +196,7 @@ int main() {
         continuous.integrate(w.ticks-continuous.ticks);
         const auto hourly=continuous.climate.budget();
         compare(hourly,initial);
+        assert(balance.escaped>0 && drift(hourly.escaped,balance.escaped)<.01);
         assert(fabs(balance.meanPressure()-hourly.meanPressure())<12.);
         if(season==0 || season==2) {
             const int cold=season==0?1:0;

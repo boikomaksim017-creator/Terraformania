@@ -35,8 +35,10 @@ struct ClimateMap {
     std::vector<Deposit> depth=std::vector<Deposit>(cellCount);
     std::vector<Deposit> thick=std::vector<Deposit>(cellCount);
     std::vector<float> glacier=std::vector<float>(iceSize);
+    SpaceHistory history;
     unsigned trackId=~0u;
     void updateTrack() {
+        selectImpacts(history);
         if(trackId==surveyId) return;
         const Track track(surveyLon);
         bool changed=false;
@@ -53,6 +55,7 @@ struct ClimateMap {
     }
     void update(const Climate& state,Chart mode) {
         chart=mode;
+        history=state.history;
         for(int i=0;i<iceSize;++i) {
             const float h=float(state.sheet.depth(i,state.cells));
             if(h!=glacier[i]) trackId=~0u;

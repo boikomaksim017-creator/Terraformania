@@ -8,7 +8,7 @@ constexpr int panelWidth=760,panelHeight=744;
 inline const wchar_t* heightsText[]={L"0–10 м",L"10–100 м",L"100 м – 1 км",L"1–5 км",
     L"5–15 км",L"15–50 км",L"50–100 км",L"выше 100 км"};
 
-inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart) {
+inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,double time=0.) {
     const auto& c=climate.at(p);
     const auto a=layerAt(c,layer);
     const auto b=climate.budget();
@@ -128,7 +128,19 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart)
             GetTextExtentPoint32W(dc,label,int(wcslen(label)),&size);
             text(x-size.cx/2,582,3,ink,false,L"%ls",label);
         }
-    } else text(24,572,0,grey,false,L"F4   воздух     F6   давление     F7   влажность     F8   грунт     F10   лёд H₂O     F11   лёд CO₂");
+    } else {
+        const Sun sun(time);
+        const Sky sky(sun);
+        double angle[2]{};
+        for(int i=0;i<2;++i)
+            angle[i]=asin(clamp(p.dot(unit(sky.centre[i]+p*(-radius))),-1.,1.))/deg;
+        text(24,561,3,cold,false,L"Над горизонтом    Фобос %+.1f°    Деймос %+.1f°",angle[0],angle[1]);
+        text(736,561,3,ink,true,L"Солнце закрыто на %.1f %%",100.*(1.-sky.transmission(p)));
+        text(24,583,3,grey,false,L"Ветер ×%.2f    Утечка %.3f кг/с    Потеряно %.1f кг",
+             windFactor(sun),escapeRate(sun),climate.history.escaped);
+        text(736,583,3,warm,true,L"Падения  %llu    ·    J   к кратеру",
+             (unsigned long long)(climate.history.impacts-climate.history.start));
+    }
     rect(24,609,712,1,line);
     if(glacier>.01 || initial>0.) {
         const auto m=climate.sheet.motion(p,climate.cells);

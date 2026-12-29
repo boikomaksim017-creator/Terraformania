@@ -11,6 +11,7 @@ cbuffer Scene : register(b0) {
     float reach;
     float2 padding;
     float4 front, rightAxis, upAxis, solar;
+    float4 moonsData[2];
 };
 struct Rock { float4 shape, profile, surface; };
 struct Rect { float4 bounds, colour; };
@@ -22,11 +23,14 @@ StructuredBuffer<Lighting> sunlight : register(t3);
 Texture2D<float4> atlas : register(t4);
 Texture2D<float4> climate : register(t5);
 Texture2D<float> polar : register(t6);
+struct BodyVertex { float4 position, normal; };
+StructuredBuffer<BodyVertex> body : register(t7);
 SamplerState linearMap : register(s0);
 struct Vertex {
     float4 pos : SV_POSITION;
     nointerpolation uint id : TEXCOORD0;
     nointerpolation float bedShift : TEXCOORD1;
+    float brightness : TEXCOORD2;
 };
 
 Vertex vsMain(uint corner : SV_VertexID, uint id : SV_InstanceID) {
@@ -45,7 +49,20 @@ Vertex vsMain(uint corner : SV_VertexID, uint id : SV_InstanceID) {
         xy=lerp(box.xy,box.zw,uv);
     }
     Vertex v;
-    v.pos=float4(xy/screen*float2(2,-2)+float2(-1,1),0,1);
+    v.brightness=0.;
+    float depth=0.;
+    if(layer==4) {
+        uint cols=uint(rightAxis.w);
+        uint index=id+id/cols+(corner&1)*(cols+1)+(corner>>1);
+        BodyVertex pt=body[index];
+        float3 p=pt.position.xyz;
+        xy=screen*.5+front.w*float2(dot(p,rightAxis.xyz),-dot(p,upAxis.xyz));
+        depth=.5-dot(p,front.xyz)/40000.;
+        float mu=max(0.,dot(pt.normal.xyz,solar.xyz));
+        float view=max(0.,dot(pt.normal.xyz,front.xyz));
+        v.brightness=pt.position.w*(.046+.82*sqrt(solar.w*mu/(.32+.58*(mu+view))));
+    }
+    v.pos=float4(xy/screen*float2(2,-2)+float2(-1,1),depth,1);
     v.id=id;
     v.bedShift=bedShift;
     return v;
@@ -103,6 +120,19 @@ float4 stone(float2 p,Rock rock) {
     float coverage=saturate(min(p.y+.5,bottom)-max(p.y-.5,roof));
     return float4(rgb(0x684338),coverage*opacity);
 }
+float transmission(float3 p,float4 moon) {
+    float3 ray=moon.xyz-p;
+    float z=dot(ray,solar.xyz);
+    float r=z*padding.x,b=moon.w;
+    float3 lateral=ray-z*solar.xyz;
+    float d2=dot(lateral,lateral);
+    if(z<=0. || d2>=(b+r)*(b+r)) return 1.;
+    float d=sqrt(d2);
+    if(d<=abs(r-b)) return saturate(1.-b*b/(r*r));
+    float x=(d2+r*r-b*b)/(2.*d),y=d-x;
+    float h=sqrt(max(0.,r*r-x*x));
+    return saturate(1.-(r*r*atan2(h,x)+b*b*atan2(h,y)-d*h)/(3.14159265*r*r));
+}
 float3 globe(float2 p) {
     float2 xy=(p-screen*.5)*float2(1,-1)/front.w;
     float zz=1.-dot(xy,xy);
@@ -120,7 +150,8 @@ float3 globe(float2 p) {
     float local=(light-mat.x*dot(east,solar.xyz)-mat.y*dot(north,solar.xyz))/sqrt(1.+dot(mat.xy,mat.xy));
     float direct=max(0.,local)*curve((light+.014)/.07);
     float dust=curve((light+.11)/.34);
-    float power=sqrt((.63*direct+.37*direct/(mu+direct+.04)+.034*dust)*solar.w);
+    float visible=light>0. ? transmission(n,moonsData[0])*transmission(n,moonsData[1]) : 1.;
+    float power=sqrt(((.63*direct+.37*direct/(mu+direct+.04))*visible+.034*dust)*solar.w);
     float air=(1.-mu)*(1.-mu)*(1.-mu)*dust;
     float4 cell=climate.SampleLevel(linearMap,float2(lon,-2.*lat)/6.28318530718+float2(0,.5),0);
     float row=(1.57079632679-abs(lat))*229.183118052;
@@ -193,6 +224,7 @@ float3 bedding(float4 s,float d) {
     return lerp(rgb(0xc1ccce),rgb(0x684431),saturate(dirt+.32*basal*basal));
 }
 float4 psMain(Vertex v) : SV_TARGET {
+    if(layer==4) return float4(rgb(0xffe9d6)*v.brightness,1.);
     if(layer==3) return float4(globe(v.pos.xy),1.);
     if(layer==2) return marks[v.id].colour;
     int x=int(v.pos.x);

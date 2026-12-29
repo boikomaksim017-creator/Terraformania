@@ -54,8 +54,8 @@ inline double seasonTime(double ls) {
 inline double spin(double seconds) { return fmod(seconds,sidereal)*tau/sidereal; }
 struct Sun {
     Vec dir;
-    double ls,flux,declination;
-    explicit Sun(double seconds=0) {
+    double ls,flux,declination,time;
+    explicit Sun(double seconds=0):time(seconds) {
         const double m=meanAnomaly(0.)+tau*fmod(seconds,year)/year;
         double e=m;
         for(int i=0;i<5;++i) e-=(e-eccentricity*sin(e)-m)/(1.-eccentricity*cos(e));
@@ -74,6 +74,9 @@ struct Sun {
 struct Orbit {
     bool enabled=false;
     double longitude=276.*deg, latitude=12.*deg, zoom=1.;
+    int target=0; // 0 Mars, 1 Phobos, 2 Deimos
+    static constexpr double minZoom=.105,overview=.13,maxZoom=8.;
+    void magnify(double factor) { zoom=clamp(zoom*factor,target?.25:minZoom,target?2.5:maxZoom); }
     double facing(double seconds) const { return positive(longitude-spin(seconds)); }
     void center(Vec point,double seconds) {
         longitude=positive(point.longitude()+spin(seconds));

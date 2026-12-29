@@ -1,8 +1,10 @@
 #pragma once
 #include "glacier.hpp"
+#include "space.hpp"
 
 namespace mars {
 struct Budget {
+    double escaped=0.;
     Inventory gas{};
     double dry=0,ice=0,soil=0,cloud=0,dryArea=0,iceArea=0;
     double cap[2]{},waterCap[2]{},area[2]{};
@@ -20,7 +22,26 @@ inline double dayMean(Vec n,const Sun& sun) {
     return 2.*(s*halfDay+c*sin(halfDay))/tau;
 }
 
+// Integral of the penumbra over a plane normal to sunlight is the
+// projected moon area. Bin that power along the moving track, not a
+// full-cell eclipse at the midpoint. Neglect grazing partial footprints.
+inline void eclipseLoss(double mid,double dt,double* loss) {
+    const int samples=int(ceil(dt/45.));
+    for(int k=0;k<samples;++k) {
+        const Sun sun(mid+dt*((k+.5)/samples-.5));
+        const Sky sky(sun);
+        for(int i=0;i<2;++i) {
+            Vec p{};
+            if(!sky.footprint(i,p)) continue;
+            const int j=cellIndex(p.longitude(),p.latitude());
+            const double r=moons[i].meanRadius;
+            loss[j]+=sun.flux*(.5*tau*r*r)/(samples*grid()[j].area);
+        }
+    }
+}
+
 struct Climate {
+    SpaceHistory history;
     std::vector<Column> cells;
     Glacier sheet;
     Climate():cells(cellCount) {
@@ -58,6 +79,7 @@ struct Climate {
     const Column& at(Vec p) const { return cells[cellIndex(p.longitude(),p.latitude())]; }
     Budget budget() const {
         Budget b;
+        b.escaped=history.escaped;
         const auto& sites=grid();
         for(int i=0;i<cellCount;++i) {
             const auto& c=cells[i];
@@ -166,6 +188,9 @@ struct Climate {
     void advance(double mid,double dt,bool average=false) {
         const auto& sites=grid();
         const Sun sun(mid);
+        double loss[cellCount]{};
+        if(!average) eclipseLoss(mid,dt,loss);
+        history.impacts=Impact::countAt(uint64_t(round((mid+dt*.5)/6.)));
         // Reset each longitude's measured extrema when its local sol starts.
         bool midnight[gridW]{};
         const double before=Sun(mid-dt*.5).dir.longitude();
@@ -189,7 +214,7 @@ struct Climate {
             const auto& s=sites[i];
             auto& c=cells[i];
             const double cosine=average ? daily[i/gridW] : fmax(0.,s.normal.dot(sun.dir));
-            exchange(c,sun.flux*cosine,dt);
+            exchange(c,fmax(0.,sun.flux*cosine-loss[i]),dt);
             const double shipped=s.area*exported(c.gas);
             capacity+=shipped;
             energy+=shipped*c.air;
@@ -198,6 +223,10 @@ struct Climate {
         // Unresolved horizontal circulation. Relax each gas toward its own
         // area-normalised barometric distribution without creating gas.
         const double meanTemp=energy/capacity;
+        // O2-equivalent sink, drawn proportionally from the mixed column.
+        // Debit only the representable change, including at the 6 s step.
+        const double escape=total[O2]>0. ? fmin(1.,escapeRate(sun)*dt/total[O2]) : 0.;
+        double removed=0.;
         for(double& v:total) v/=planetArea;
         for(int i=0;i<cellCount;++i) {
             auto& c=cells[i];
@@ -207,6 +236,9 @@ struct Climate {
             const double retained=localCapacity-exported(gas);
             for(int j=0;j<gasCount;++j)
                 gas[j]+=(total[j]*sites[i].weight-gas[j])*(j==Vapour ? wetRate : dryRate);
+            const double previous=gas[O2];
+            gas[O2]-=previous*escape;
+            removed+=(previous-gas[O2])*sites[i].area;
             Mixture mix(gas);
             c.air=(retained*c.air+(mix.capacity-retained)*meanTemp)/mix.capacity;
             // The transported mix can be supersaturated in polar night.
@@ -225,6 +257,7 @@ struct Climate {
             }
             c.observe(surfaceAir(c,excess>0 ? Mixture(c.gas) : mix),midnight[i%gridW]);
         }
+        history.escaped+=removed;
     }
 };
 } // namespace mars

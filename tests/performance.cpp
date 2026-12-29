@@ -1,4 +1,5 @@
 #include "../src/ground.hpp"
+#include "../src/globe.hpp"
 #include "../src/world.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -26,7 +27,7 @@ bool measure(std::ofstream& report,const char* scene,double limit,Work work) {
 int main() {
     std::ofstream report("build/performance.md");
     if(!report) return 1;
-    report<<"### Mars v0.8.1 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
+    report<<"### Mars v0.9.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
           <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
     if(!atlas.load()) return 1;
     World world;
@@ -49,6 +50,20 @@ int main() {
             return s.pixels[i*3813];
         });
     }
+    Orbit system;
+    system.zoom=Orbit::overview;
+    system.latitude=48.*deg;
+    ok &= measure(report,"Mars system",65.,[&](int i){
+        drawGlobe(s,system,60.*i);
+        return s.pixels[i*3813];
+    });
+    system.target=1;
+    system.zoom=1.;
+    ok &= measure(report,"Phobos",100.,[&](int i){
+        system.longitude=i*.04;
+        drawGlobe(s,system,60.*i);
+        return s.pixels[i*3813];
+    });
     atlas.select(357.82*deg);
     camera.x=81.01*deg*radius;
     camera.span=2650.; camera.shift=-.295;

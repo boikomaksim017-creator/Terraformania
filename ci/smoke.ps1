@@ -47,14 +47,27 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.8.1'
+            Wait-MarsTitle 'v0.9.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
             Wait-MarsTitle 'FPS'
             if ($mode -eq '--warp') { Wait-MarsTitle 'D3D11 WARP' }
             if ($mode -eq '--cpu')  { Wait-MarsTitle 'CPU' }
+            Send-MarsKey 0x4F # O
+            Wait-MarsTitle 'Орбиты'
+            Send-MarsKey 0x50 # P
+            Wait-MarsTitle 'Фобос'
+            Send-MarsKey 0x50
+            Wait-MarsTitle 'Деймос'
+            if ($mode -ne 'default') {
+                Send-MarsKey 0x78
+                Wait-MarsTitle 'Разрез'
+            }
             if ($mode -eq 'default') {
+                Send-MarsKey 0x71 # F2
+                Wait-MarsTitle 'Глобус'
+
                 Send-MarsKey 0x20 # Space
                 Wait-MarsTitle 'Пауза'
                 Wait-MarsTitle 'Глобус'
@@ -77,6 +90,15 @@ try {
                 Wait-MarsTitle 'Лёд H₂O'
                 Send-MarsKey 0x7A
                 Wait-MarsTitle 'Лёд CO₂'
+                Send-MarsKey 0x71
+                Wait-MarsTitle 'Глобус'
+                Send-MarsKey 0x45 # E
+                Wait-MarsTitle 'Пауза'
+                Send-MarsKey 0xBE # single six-second step
+                Send-MarsKey 0x42 # B
+                Wait-MarsTitle 'Ударный кратер'
+                Send-MarsKey 0x4A # J
+                Wait-MarsTitle 'Разрез'
                 Send-MarsKey 0x71
                 Wait-MarsTitle 'Глобус'
                 Send-MarsKey 0x59 # Y, first northern summer

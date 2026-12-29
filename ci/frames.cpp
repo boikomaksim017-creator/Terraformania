@@ -34,14 +34,20 @@ int main() {
         std::puts("Could not start Direct3D 11 WARP");
         return 4;
     }
-    struct Scene { const wchar_t* name; int width,height; double span; ScaleMode mode; double time; double lat; Chart chart=Chart::natural; };
+    struct Scene { const wchar_t* name; int width,height; double span; ScaleMode mode; double time; double lat; Chart chart=Chart::natural; int target=0; };
     double slopeTime=seasonTime(31.6*deg);
     slopeTime+=(11.35-Sun(slopeTime).hour(32.99*deg))*solSeconds/24.;
     double siteTime=seasonTime(33.1*deg);
     siteTime+=(10.+37./60.-Sun(siteTime).hour(267.13*deg))*solSeconds/24.;
     World site;
     site.integrate(uint64_t(round(siteTime/6.)),true);
+    const double transit=6.*nextTransit(0,0);
+    const Impact first(0);
     const Scene scenes[]={
+        {L"orbits.png",1440,900,0,ScaleMode::ruler,0,48,Chart::natural,-1},
+        {L"phobos.png",1280,800,0,ScaleMode::ruler,0,17,Chart::natural,1},
+        {L"deimos.png",1280,800,0,ScaleMode::ruler,0,17,Chart::natural,2},
+        {L"transit.png",1280,800,0,ScaleMode::ruler,transit,0,Chart::natural,-2},
         {L"planet.png",1440,960,0,ScaleMode::hidden,0,12},
         {L"rotation.png",1440,960,0,ScaleMode::hidden,sidereal*.25,12},
         {L"north.png",1200,820,0,ScaleMode::hidden,seasonTime(90*deg),74},
@@ -61,7 +67,8 @@ int main() {
         {L"sharad.png",1440,810,2650.,ScaleMode::ruler,seasonTime(90*deg),81.01},
         {L"marsis.png",1440,810,6400.,ScaleMode::ruler,seasonTime(270*deg),-85.90},
         {L"shadows.png",1450,760,1.,ScaleMode::ruler,slopeTime,-68.21},
-        {L"ice-margin.png",1712,896,2.49,ScaleMode::ruler,.16*solSeconds,69}
+        {L"ice-margin.png",1712,896,2.49,ScaleMode::ruler,.16*solSeconds,69},
+        {L"impact.png",1280,800,first.diameter*1.22,ScaleMode::ruler,first.tick*6.,0,Chart::natural,-3}
     };
     int result=0;
     for(const auto& scene:scenes) {
@@ -79,8 +86,19 @@ int main() {
             Orbit orbit;
             orbit.latitude=scene.lat*deg;
             if(fabs(scene.lat)>60.) orbit.longitude=sun.dir.longitude()+spin(scene.time)+45*deg;
-            drawGlobe(reference,orbit,scene.time);
-            if(!gpu.globe(scene.width,scene.height,orbit,scene.time)) return 11;
+            if(scene.target==-1) orbit.zoom=Orbit::overview;
+            if(scene.target>0) {
+                orbit.target=scene.target;
+                orbit.longitude=positive(MoonView(orbit,sun,1,1).light.longitude()+53*deg);
+            }
+            if(scene.target==-2) {
+                Vec siteNormal{};
+                if(!Sky(sun).footprint(0,siteNormal)) return 14;
+                orbit.center(siteNormal,scene.time);
+                orbit.zoom=Orbit::maxZoom;
+            }
+            drawGlobe(reference,orbit,scene.time,scene.mode);
+            if(!gpu.globe(scene.width,scene.height,orbit,scene.time,scene.mode)) return 11;
         } else {
             if(scene.lat==90.) { atlas.select(0.); camera.x=length*.25; }
             if(scene.lat==81.01 || scene.lat==-85.90) {
@@ -102,7 +120,13 @@ int main() {
                 for(int i=0;i<cellCount;++i)
                     fields.depth[i]=i/gridW<7 ? Deposit{.01f,.045f} : Deposit{};
             }
+            if(scene.target==-3) {
+                atlas.select(first.site.longitude());
+                camera.x=wrap(first.site.latitude()*radius);
+                camera.shift=-.07;
+            }
             fields.updateTrack();
+            if(scene.target==-3 && craters.empty()) return 15;
             camera.span=scene.span;
             drawLandscape(reference,camera,nullptr,1.1,&sun);
             drawScale(reference,camera,scene.mode);
@@ -136,23 +160,23 @@ int main() {
         if(frame.Save(scene.name,&png,nullptr)!=Gdiplus::Ok) { result=3; break; }
         std::printf("%ls %dx%d\n",scene.name,view.w,view.h);
     }
-    if(!result && (!gpu.cache.misses || gpu.builds!=8)) result=8;
-    for(int shot=0;shot<3;++shot) {
+    if(!result && (!gpu.cache.misses || gpu.builds!=9)) result=8;
+    for(int shot=0;shot<4;++shot) {
         const bool glacier=shot==1,cycle=shot==2;
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return 12;
-            const auto chart=cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
+            const auto chart=shot==3 ? Chart::natural : cycle ? Chart::temperature : glacier ? Chart::water : Chart::humidity;
             const auto& climate=cycle ? site.climate : glacier ? summer : daily.climate;
             fields.update(climate,chart);
             const Vec p=cycle ? radial(267.13*deg,1.6*deg) :
                         glacier ? radial(357.82*deg,81.01*deg) : radial(270.*deg,12.*deg);
-            drawPanel(dc,climate,p,cycle ? 1 : 0,chart);
+            drawPanel(dc,climate,p,cycle ? 1 : 0,chart,cycle ? siteTime : glacier ? seasonTime(90*deg) : daily.seconds());
             graphics.ReleaseHDC(dc);
         }
-        if(panel.Save(cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
+        if(panel.Save(shot==3 ? L"space.png" : cycle ? L"cycle.png" : glacier ? L"glacier.png" : L"atmosphere.png",&png,nullptr)!=Gdiplus::Ok) return 13;
     }
     Gdiplus::GdiplusShutdown(token);
     return result;

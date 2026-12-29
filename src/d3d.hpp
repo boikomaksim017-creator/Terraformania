@@ -17,6 +17,7 @@ class DirectRenderer {
     ComPtr<IDXGISwapChain> swap;
     ComPtr<ID3D11Texture2D> target;
     ComPtr<ID3D11RenderTargetView> view;
+    ComPtr<ID3D11DepthStencilView> moonDepth;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11BlendState> blendState;
@@ -32,9 +33,9 @@ class DirectRenderer {
         float w,h,scale,span,cy,orbital,reference,base;
         UINT layer;
         float reach,padding[2];
-        float front[4],right[4],up[4],solar[4];
+        float front[4],right[4],up[4],solar[4],moonsData[2][4];
     } data{};
-    static_assert(sizeof(Data)==112);
+    static_assert(sizeof(Data)==144);
     struct Pair { float top,bottom; };
     struct Instance { float values[12]; };
     struct Mark { float values[8]; };
@@ -76,7 +77,8 @@ class DirectRenderer {
             renderer.ctx->UpdateSubresource(buffer.Get(),0,&range,items.data(),0,0);
             return true;
         }
-    } edgeBuffer,stoneBuffer,markBuffer,lightBuffer;
+    } edgeBuffer,stoneBuffer,markBuffer,lightBuffer,bodyBuffer[2],orbitBuffer;
+    std::vector<Mark> orbitInk;
 
     bool resize(int width,int height) {
         if(width==mesh.w && height==mesh.h && view) return true;
@@ -84,6 +86,7 @@ class DirectRenderer {
         oldThreshold=0;
         gridDpi=0;
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        moonDepth.Reset();
         view.Reset();
         target.Reset();
         if(swap) {
@@ -194,7 +197,7 @@ public:
         return SUCCEEDED(device->CreateBlendState(&blend,&blendState));
     }
 
-    bool globe(int w,int h,const Orbit& orbit,double seconds) {
+    bool globe(int w,int h,const Orbit& orbit,double seconds,ScaleMode mode=ScaleMode::ruler) {
         if(!ctx || !resize(w,h) || !globeResources()) return false;
         const GlobeView g(orbit,seconds,w,h);
         const Sun sun(seconds);
@@ -206,18 +209,62 @@ public:
         set(data.right,g.right,fields.chart==Chart::natural ? 0. : 1.);
         set(data.up,g.up,fields.chart==Chart::water ? 1. : 0.);
         set(data.solar,sun.dir,sun.flux/590.);
+        const Sky sky(sun);
+        for(int i=0;i<2;++i) set(data.moonsData[i],sky.centre[i]*(1./radius),moons[i].meanRadius/radius);
+        data.padding[0]=float(sky.slope);
         bind(w,h);
-        if(uploaded!=fields.revision) {
-            ctx->UpdateSubresource(weather.Get(),0,nullptr,fields.pixels.data(),UINT(gridW*sizeof(Reading)),0);
-            ctx->UpdateSubresource(sheetTexture.Get(),0,nullptr,fields.glacier.data(),UINT(iceW*sizeof(float)),0);
-            uploaded=fields.revision;
-        }
-        ctx->PSSetShaderResources(4,1,map.GetAddressOf());
-        ctx->PSSetShaderResources(5,1,weatherMap.GetAddressOf());
-        ctx->PSSetShaderResources(6,1,sheetMap.GetAddressOf());
-        ctx->PSSetSamplers(0,1,sampler.GetAddressOf());
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffff);
-        draw(3,1);
+        if(orbit.target) {
+            const int id=orbit.target-1;
+            const MoonView camera(orbit,sun,w,h);
+            const auto& terrain=meshFor(id);
+            auto& body=bodyBuffer[id];
+            if(!body.resource && !body.upload(*this,terrain.vertices)) return false;
+            if(!moonDepth) {
+                D3D11_TEXTURE2D_DESC desc{};
+                desc.Width=UINT(w); desc.Height=UINT(h);
+                desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+                desc.Format=DXGI_FORMAT_D32_FLOAT;
+                desc.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+                ComPtr<ID3D11Texture2D> texture;
+                if(FAILED(device->CreateTexture2D(&desc,nullptr,&texture)) ||
+                   FAILED(device->CreateDepthStencilView(texture.Get(),nullptr,&moonDepth))) return false;
+            }
+            set(data.front,camera.front,camera.scale);
+            set(data.right,camera.right,MoonMesh::cols);
+            set(data.up,camera.up,0.);
+            set(data.solar,camera.light,camera.gain);
+            const float black[]={3.f/255.f,5.f/255.f,7.f/255.f,1.f};
+            ctx->ClearRenderTargetView(view.Get(),black);
+            ctx->ClearDepthStencilView(moonDepth.Get(),D3D11_CLEAR_DEPTH,1.f,0);
+            ctx->OMSetRenderTargets(1,view.GetAddressOf(),moonDepth.Get());
+            ctx->VSSetShaderResources(7,1,body.resource.GetAddressOf());
+            draw(4,MoonMesh::rows*MoonMesh::cols);
+            ctx->OMSetRenderTargets(1,view.GetAddressOf(),nullptr);
+        } else {
+            if(uploaded!=fields.revision) {
+                ctx->UpdateSubresource(weather.Get(),0,nullptr,fields.pixels.data(),UINT(gridW*sizeof(Reading)),0);
+                ctx->UpdateSubresource(sheetTexture.Get(),0,nullptr,fields.glacier.data(),UINT(iceW*sizeof(float)),0);
+                uploaded=fields.revision;
+            }
+            ctx->PSSetShaderResources(4,1,map.GetAddressOf());
+            ctx->PSSetShaderResources(5,1,weatherMap.GetAddressOf());
+            ctx->PSSetShaderResources(6,1,sheetMap.GetAddressOf());
+            ctx->PSSetSamplers(0,1,sampler.GetAddressOf());
+            draw(3,1);
+        }
+        orbitInk.clear();
+        orbitMarks(mesh,orbit,sun,mode,[&](int x,int y,int width,int height,Pixel col,unsigned a){
+            orbitInk.push_back({{float(x),float(y),float(x+width),float(y+height),
+                float(col>>16)/255.f,float((col>>8)&255)/255.f,float(col&255)/255.f,float(a)/256.f}});
+        });
+        if(!orbitInk.empty()) {
+            if(!orbitBuffer.upload(*this,orbitInk)) return false;
+            ctx->VSSetShaderResources(2,1,orbitBuffer.resource.GetAddressOf());
+            ctx->PSSetShaderResources(2,1,orbitBuffer.resource.GetAddressOf());
+            ctx->OMSetBlendState(blendState.Get(),nullptr,0xffffffff);
+            draw(2,UINT(orbitInk.size()));
+        }
         return !swap || SUCCEEDED(swap->Present(1,0));
     }
     bool render(int w,int h,const Camera& cam,ScaleMode mode,int dpi,const Sun& sun,double threshold=1.1) {

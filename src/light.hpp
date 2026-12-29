@@ -66,7 +66,8 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
     const int reach=int(fmax(1.,round(.012*scale)));
     const int dir=along>0 ? -1 : 1;
     const double rise=fmax(0.,up)/fmax(.0001,fabs(along));
-    const double power=sqrt(sun.flux/590.);
+    const Sky moonsky(sun);
+    const double incident=sqrt(sun.flux/590.);
     double horizon=1.e12;
     Relief relief(1./scale);
     out.resize(view.w);
@@ -85,13 +86,14 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
         const double top=view.edge[x].top;
         const double visible=cam.span>1.e6 ? 1. : smooth((horizon-top+1.)/1.5);
         horizon=fmin(horizon,top)+rise;
+        const double site=cam.x+a*radius;
+        const auto pos=track.at(site);
+        const double power=incident*sqrt(moonsky.transmission(pos));
         double ambient=.078+.26*sky;
         double lit=ambient+.76*power*visible*sqrt(fmax(0.,incidence))*smooth(altitude/.035);
         double soil=.085+.33*sky+.56*power*sqrt(fmax(0.,altitude));
         double air=.045+power*(.52*sky+.55*sqrt(fmax(0.,altitude)));
         const double toward=saturate(.45+along*(x/double(view.w)-.5)*1.1);
-        const double site=cam.x+a*radius;
-        const auto pos=track.at(site);
         const auto depth=fields.section(pos);
         // Trace a regional bedding surface through the section. Small
         // erosional relief cuts into it. Deeper packets bend towards the bed.
