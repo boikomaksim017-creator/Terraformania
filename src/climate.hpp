@@ -315,9 +315,12 @@ struct Climate {
         return hypot(east,(atHeight(a)-atHeight(b))/(spacing*((b-a)/gridW)));
     }
 
+    // Optional substep measurements for a column experiment. No state in saves.
+    struct PhaseTrace { double seconds=0.,peak=0.,gone=-1.; };
+
     // Conservative IR sweeps and implicit surface / lower air conduction.
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
-                         Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.) {
+                         Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.,PhaseTrace* trace=nullptr) {
         double elapsed=0.;
         while(elapsed<dt) {
             const double left=dt-elapsed;
@@ -326,7 +329,7 @@ struct Climate {
             // Estimate proximity to an event from available surface power.
             // Shorten the actual coupled step, retaining elapsed time,
             // incident energy and the same horizontal world clock.
-            if(left>120. && (ice>0. || c.liquid>0.)) {
+            if(left>6. && (ice>0. || c.liquid>0.)) {
                 const double power=.93*solarFlux*(1.-c.albedo())-ir::emissivity*ir::flux(t);
                 const double stored=ice*water::fusion+c.liquid*(latentH2O-water::fusion);
                 const double depth=sqrt(2.4*left/(densityIce*soil::waterCp));
@@ -336,12 +339,17 @@ struct Climate {
                 if(c.liquid>0. || (power>0. && power*left>=headroom && stored>accuracy)) {
                     const double crossing=power>0. ? headroom/power : left;
                     const double spent=power!=0. ? stored/fabs(power) : left;
-                    const double limit=c.liquid>0. ? 300. : 900.;
-                    step=std::min(left,std::max(120.,std::min(limit,crossing>0.?std::min(crossing,spent):spent)));
+                    const double limit=c.liquid>0. ? (c.sheetMass()>0. ? 60. : 6.) : 300.;
+                    step=std::min(left,std::max(6.,std::min(limit,crossing>0.?std::min(crossing,spent):spent)));
                 }
             }
             stepColumn(c,solarFlux,step,inertia,planet,column,time+elapsed+.5*(step-dt),gradientPa);
             elapsed+=step;
+            if(trace) {
+                trace->seconds+=step;
+                trace->peak=std::max(trace->peak,c.liquid);
+                if(ice>0. && c.waterDepth()==0. && trace->gone<0.) trace->gone=trace->seconds;
+            }
         }
     }
     static void stepColumn(Column& c,double solarFlux,double dt,double inertia,

@@ -120,26 +120,26 @@ inline void checkWater(const World& world) {
     assert(edge.valid() && edge.sheetMass()==0. && fabs(mass(edge)-.05)<1.e-9 && fabs(gap)<.05);
 
     // Reproduce the original overheating regression with time refinement.
-    for(int factor:{1,2,3,5}) for(int dt:{3600,900,300,60}) {
+    for(int factor:{1,2,3,5}) for(int dt:{3600,900,300,60,5}) {
         auto c=uniform(907.,268.);
         c.ice=2.; c.frost.water.t.fill(268.);
         const double startEnergy=stats::energy(c);
-        int gone=-1;
-        double peak=0.;
+        Climate::PhaseTrace trace;
         for(int s=0;s<21600;s+=dt) {
-            Climate::exchange(c,s<10800 ? 450.*factor : 0.,dt);
+            Climate::exchange(c,s<10800 ? 450.*factor : 0.,dt,207.,nullptr,0,0.,0.,&trace);
             assert(c.valid() && !c.sheetMass() && fabs(mass(c)-2.)<1.e-9);
             if(c.ice>0. && c.frost.water.t[0]>273.161) printf("Warm ice x%d dt %d s %d ice %.16g water %.16g K %.10g pool %.10g P %.12g\n",factor,dt,s,c.ice,c.liquid,c.frost.water.t[0],c.poolT,Mixture(c.gas).pressure());
             if(c.ice>0.) assert(c.frost.water.t[0]<=water::triple+.001);
-            if(c.ice==0. && gone<0) gone=s+dt;
-            peak=std::max(peak,c.liquid);
         }
         const auto& acc=c.meter;
         const double residual=stats::energy(c)-startEnergy-acc.solar+acc.outgoing+acc.reflected-acc.seconds*soil::geothermal;
-        std::printf("Water x%d dt %d s: ice %.9g liquid %.9g peak %.9g vapor %.9g cloud %.9g T %.6g/%.6g/%.6g K gone %d s dE %.8g J/m2\n",
-            factor,dt,c.ice,c.liquid,peak,c.gas[Vapour],c.haze,c.ground,c.nearAir,c.node(7),gone,residual);
+        std::printf("Water x%d dt %d s: ice %.9g liquid %.9g peak %.9g vapor %.9g cloud %.9g T %.6g/%.6g/%.6g K gone %.3f s dE %.8g J/m2\n",
+            factor,dt,c.ice,c.liquid,trace.peak,c.gas[Vapour],c.haze,c.ground,c.nearAir,c.node(7),trace.gone,residual);
         assert(fabs(residual)<.1);
-        if(factor==5) assert(gone>0);
+        assert(fabs(trace.seconds-21600.)<1.e-6);
+        if(factor==1) assert(trace.gone<0. && trace.peak==0.);
+        if(factor>=3) assert(trace.gone>0. && trace.peak>1.9 && trace.peak<=2.);
+        if(factor==3) assert(fabs(c.gas[Vapour]-1.843)<.03);
     }
 }
 } // namespace mars
