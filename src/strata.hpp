@@ -23,16 +23,16 @@ constexpr Mineral mineral[]={
 constexpr double rhoIce=917.,waterCp=1860.; // same sensible reference as atmospheric vapour
 struct Bed {
     std::array<double,grains> kg{}; // kg / m², including all solid matrix constituents
-    double pore=0.,lens=0.,vapour=0.;
+    double pore=0.,lens=0.,vapour=0.,liquid=0.;
     double ice() const { return pore+lens; }
-    double water() const { return ice()+vapour; }
+    double water() const { return ice()+vapour+liquid; }
     double mass() const {
         double m=water();
         for(double v:kg) m+=v;
         return m;
     }
     double capacity() const {
-        double c=water()*waterCp;
+        double c=water()*waterCp+liquid*(4180.-waterCp);
         for(int j=0;j<grains;++j) c+=kg[j]*mineral[j].cp;
         return c;
     }
@@ -46,10 +46,10 @@ struct Bed {
         for(int j=0;j<grains;++j) k+=kg[j]*mineral[j].k/(mineral[j].density*mineral[j].packing);
         return k/dz;
     }
-    double empty(double dz) const { return std::max(0.,dz-solid()-ice()/rhoIce); }
+    double empty(double dz) const { return std::max(0.,dz-solid()-ice()/rhoIce-liquid/1000.); }
     bool valid(double dz) const {
         for(double v:kg) if(!(v>=0.)) return false;
-        return pore>=0. && lens>=0. && vapour>=0. && std::isfinite(water()) &&
+        return pore>=0. && liquid>=0. && lens>=0. && vapour>=0. && std::isfinite(water()) &&
                solid()>0. && solid()+water()/rhoIce<=dz*(1.+1.e-9);
     }
 };

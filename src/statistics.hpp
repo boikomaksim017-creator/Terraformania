@@ -8,7 +8,8 @@ enum Field {
     Distance,Flux,Sunlight,Shadow,Reflected,InAir,OnLand,Infrared,Net,Geo,
     Latent,Stored,Residual,Greenhouse,Escape,Cloud,Steam,Bound,Frozen,Buried,Caves,
     NorthIce,SouthIce,NorthDry,SouthDry,NorthArea,SouthArea,Ocean,Condense,Sublime,
-    DryIn,DryOut,LostHeat,BodyHeat,Absorbed,LatentSol,EscapeRate,GasStart,Fields=GasStart+3*gasCount
+    DryIn,DryOut,LostHeat,BodyHeat,Absorbed,LatentSol,EscapeRate,GasStart,LegacyFields=GasStart+3*gasCount,
+    Liquid=LegacyFields,SurfaceLiquid,BedLiquid,CaveLiquid,CloudLiquid,GroundIce,GroundVapour,Fields
 };
 using Point=std::array<double,Fields>;
 
@@ -80,12 +81,12 @@ struct Archive {
 inline double energy(const Column& c,double* bodies=nullptr) {
     const double blocks=c.stones.energy(c.strata.exposure,c.composition);
     if(bodies) *bodies=blocks;
-    double u=thermal::iceEnergy(c)+blocks;
-    for(const auto& l:c.layers) u+=l.heat();
+    double u=thermal::iceEnergy(c)+blocks+c.liquid*(water::cp*c.poolT+water::offset(0.));
+    for(const auto& l:c.layers) u+=l.heat()+water::offset(0.)*l.drops;
     u+=latentCO2*c.gas[CO2]+latentH2O*c.gas[Vapour]+c.bound*soil::waterCp*c.boundT;
     for(int j=0;j<soil::beds;++j) {
         const auto& b=c.strata.bed[j];
-        u+=b.capacity()*c.meanBed(j)+latentH2O*b.vapour;
+        u+=b.capacity()*c.meanBed(j)+latentH2O*b.vapour+water::offset(0.)*b.liquid;
         u-=gravity*b.mass()*(soil::face(soil::first[j])+.5*soil::width(j));
     }
     return u;

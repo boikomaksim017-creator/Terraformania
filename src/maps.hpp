@@ -5,7 +5,7 @@ namespace mars {
 enum class Chart { natural,temperature,pressure,humidity,soil,water,dry,buried };
 constexpr const wchar_t* legends[]={
     L"Рельеф",L"Воздух   −140 … +20 °C", L"Давление   0 … 1 200 Па",
-    L"Влажность   0 … 100 %", L"Вода в грунте   0 … 0,4 кг/м²",
+    L"Влажность   0 … 100 %", L"Связанная вода   0 … 0,4 кг/м²",
     L"Лёд H₂O   0 … 4 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог.",
     L"Подземный лёд   0 … 500 м · лог."
 };

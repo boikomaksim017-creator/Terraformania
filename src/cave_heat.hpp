@@ -69,30 +69,19 @@ inline void frost(Zone& z,const Chamber& g,int face,double speed,double dt) {
     auto& s=z.surface(face);
     auto& gas=z.air;
     const auto p=z.part(g,face);
-    const double volume=z.space(g),cap=capacity(s,p);
-    const double k=speed*p.area*dt,exchange=k/(volume+k);
-    auto temperature=[&](double q) {
-        const double added=std::max(0.,q)*soil::waterCp;
-        return s.t+(q*latentH2O+added*(gas.t-s.t))/(cap+added);
-    };
-    auto target=[&](double q) {
-        const double t=temperature(q);
-        const double sat=saturationPa(t)*gases[Vapour].molar/(gasConstant*t);
-        return exchange*(gas.gas[Vapour]-sat*volume);
-    };
-    double mass=clamp(target(0.),-s.ice,std::min(gas.gas[Vapour],volume*densityIce));
-    if(mass==0.) return;
-    if((mass>0. && target(mass)<mass) || (mass<0. && target(mass)>mass)) {
-        double a=std::min(0.,mass),b=std::max(0.,mass);
-        for(int it=0;it<20;++it) {
-            const double trial=.5*(a+b);
-            if(target(trial)>trial) a=trial; else b=trial;
-        }
-        mass=.5*(a+b);
-    }
-    s.t=temperature(mass);
+    const double volume=z.space(g),cap=capacity(s,p)-water::extra*s.liquid;
+    const double coefficient=gasConstant*gas.t/(gases[Vapour].molar*volume);
+    const double dry=gas.pressure(volume)-coefficient*gas.gas[Vapour];
+    const auto change=water::contact(cap,s.t,s.ice,s.liquid,gas.t,gas.gas[Vapour],
+        volume*densityIce,speed*p.area*dt/(volume*coefficient),[&](double q) {
+            const double pv=(gas.gas[Vapour]-q)*coefficient;
+            return water::Pressure{dry+pv,pv};
+        });
+    const double mass=change.added;
+    s.t=change.t;
+    s.ice=(s.ice+s.liquid+mass)-change.liquid;
+    s.liquid=change.liquid;
     gas.gas[Vapour]-=mass;
-    s.ice+=mass;
     if(mass<0.) gas.t+=(s.t-gas.t)*(-mass*soil::waterCp)/Mixture(gas.gas).capacity;
 }
 } // namespace cave
@@ -105,6 +94,7 @@ struct CaveState {
     cave::Fractions light{};
     double wind=0.,outside=0.,outsideT=0.;
     double ice() const { return zone[0].ice()+zone[1].ice()+zone[2].ice(); }
+    double liquid() const { return zone[0].liquid()+zone[1].liquid()+zone[2].liquid(); }
     double meanWall(const cave::Plan& plan) const {
         double q=0.;
         for(int j=0;j<cave::rooms;++j) for(int f=0;f<cave::faces;++f)

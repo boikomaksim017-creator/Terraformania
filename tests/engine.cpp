@@ -2,6 +2,7 @@
 #include "../src/save.hpp"
 #include "caves.hpp"
 #include "memory.hpp"
+#include "water.hpp"
 #include "thermal.hpp"
 #include "../src/ground.hpp"
 #include <cassert>
@@ -19,10 +20,15 @@ int main() {
     checkCaveExchange(original.world);
     checkBodies(original.world);
     checkMemory(original.world);
+    checkWater(original.world);
     auto& climate=original.world.climate;
     // Begin with a physical plate and a supply expiring during continuation.
     const auto& gallery=cave::plans()[0].room[0];
     assert(climate.caves[0].zone[0].install(gallery,400.,400.*1223.));
+    climate.cells[111].liquid=.15;
+    climate.cells[111].poolT=274.;
+    climate.cells[111].strata.bed[0].liquid=.002;
+    climate.caves[0].zone[1].skin[cave::Wall].liquid=.003;
     climate.log(0.,true);
     const auto initial=original.world.climate.caves[0].zone[1].skin[cave::Wall].t;
     original.world.climate.cells[cellIndex(originLon,0.)].strata.drive=5;
@@ -36,6 +42,27 @@ int main() {
     assert(original.world.index(original.camera.x)==0);
     const auto path=fs::temp_directory_path()/("mars-test-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".mars");
+    // A restart in the middle of a phase change must retain actual
+    // liquid inventories, even when the resumed world loses them soon.
+    {
+        Save wet=original,copy;
+        auto& cell=wet.world.climate.cells[2];
+        cell.liquid=.7; cell.poolT=273.16;
+        cell.strata.bed[0].liquid=.001;
+        cell.layers[0].drops=cell.layers[0].cloud=.002;
+        cell.collectAir();
+        wet.world.climate.caves[0].zone[1].skin[cave::Wall].liquid=.1;
+        assert(storage::write(path,wet) && storage::read(path,copy));
+        const auto& restored=copy.world.climate.cells[2];
+        assert(restored.liquid==.7 && restored.poolT==273.16);
+        assert(restored.strata.bed[0].liquid==.001 && restored.layers[0].drops==.002);
+        assert(copy.world.climate.caves[0].zone[1].skin[cave::Wall].liquid==.1);
+        copy.world.changeTrack(1.7);
+        wet.world.integrate(600); copy.world.integrate(600);
+        assert(copy.world.climate.budget().water()==wet.world.climate.budget().water());
+        assert(restored.liquid==cell.liquid && restored.poolT==cell.poolT && restored.gas==cell.gas);
+        assert(copy.world.climate.caves[0].liquid()==wet.world.climate.caves[0].liquid());
+    }
     assert(storage::write(path,original));
     original.world.advance();
     original.world.paused=true;
@@ -68,6 +95,10 @@ int main() {
     storage::material(b.world.climate,[&](double v){loaded.push_back(v);});
     storage::walls(original.world.climate,[&](double v){memory.push_back(v);});
     storage::walls(b.world.climate,[&](double v){loaded.push_back(v);});
+    assert(memory==loaded);
+    memory.clear(); loaded.clear();
+    storage::phases(original.world.climate,[&](double v){memory.push_back(v);});
+    storage::phases(b.world.climate,[&](double v){loaded.push_back(v);});
     assert(memory==loaded);
     assert(b.world.climate.cells[cellIndex(originLon,0.)].strata.work>0.);
     assert(initial!=b.world.climate.caves[0].zone[1].skin[cave::Wall].t);
@@ -103,6 +134,9 @@ int main() {
     zone.skin[0].inner=inner;
     auto& last=b.world.climate.cells.back();
     const auto good=last;
+    last.liquid=-1.;
+    assert(!storage::write(path,b));
+    last=good;
     last.frost.water.t[11]=-1.;
     assert(!storage::write(path,b));
     last=good;

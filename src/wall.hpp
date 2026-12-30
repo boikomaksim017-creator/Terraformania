@@ -8,18 +8,18 @@ constexpr double skinDepth=.25;
 constexpr double skinCapacity=540000.; // J/(m² K), total over all three cells
 struct Skin {
     double t=210.,ice=0.; // exposed rock (K), frost (kg)
-    double middle=210.,inner=210.;
+    double middle=210.,inner=210.,liquid=0.;
     void uniform(double temperature) { t=middle=inner=temperature; }
     bool valid() const {
         return t>0. && t<2000. && middle>0. && middle<2000. && inner>0. && inner<2000. &&
-               ice>=0. && std::isfinite(ice);
+               ice>=0. && liquid>=0. && std::isfinite(ice+liquid);
     }
 };
 inline double capacity(const Skin& s,const SurfacePart& p) {
-    return p.area*(.2*skinCapacity)+s.ice*soil::waterCp;
+    return p.area*(.2*skinCapacity)+s.ice*soil::waterCp+s.liquid*water::cp;
 }
 inline double energy(const Skin& s,const SurfacePart& p) {
-    return capacity(s,p)*s.t+p.area*(.4*skinCapacity)*(s.middle+s.inner);
+    return capacity(s,p)*s.t+s.liquid*water::offset(0.)+p.area*(.4*skinCapacity)*(s.middle+s.inner);
 }
 
 // Backward Euler. Eliminate the two deeper cells and the finite regional
@@ -67,7 +67,7 @@ struct Experiment {
     bool valid(const SurfacePart& wall) const {
         return installed<=1 && patch.valid() && body.valid() && watts>=0. && remaining>=0. &&
                spent>=0. && std::isfinite(watts+remaining+spent+plate.energy(body)) &&
-               (installed ? wall.area>area : patch.ice==0. && watts==0. && remaining==0. && spent==0.);
+               (installed ? wall.area>area : patch.ice==0. && patch.liquid==0. && watts==0. && remaining==0. && spent==0.);
     }
     double interval(double dt) const {
         if(!installed) return dt;

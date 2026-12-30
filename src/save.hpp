@@ -21,7 +21,7 @@ struct Save {
 
 namespace storage {
 namespace fs=std::filesystem;
-constexpr uint32_t version=14;
+constexpr uint32_t version=15;
 constexpr uint32_t magic=0x5352414d; // MARS, little endian
 constexpr size_t legacyBytes=6*sizeof(uint32_t)+sizeof(uint64_t)+(count+3)*sizeof(double);
 constexpr size_t v2Bytes=legacyBytes+2*sizeof(uint32_t)+4*sizeof(double);
@@ -39,9 +39,24 @@ constexpr size_t v12Bytes=v11Bytes+(caveValues-2)*caveCount*sizeof(double);
 constexpr size_t bankCount=2*thermal::types*thermal::sizes;
 constexpr size_t v13Bytes=v12Bytes+sizeof(double)*
     ((bankCount+18+1+11)*cellCount+bankCount*caveCount*cave::rooms+3+
-     (1024+680+512)*stats::Fields)+6*sizeof(uint32_t);
-constexpr size_t bytes=v13Bytes+caveCount*cave::rooms*
+     (1024+680+512)*stats::LegacyFields)+6*sizeof(uint32_t);
+constexpr size_t v14Bytes=v13Bytes+caveCount*cave::rooms*
     (sizeof(uint32_t)+(2*cave::faces+9)*sizeof(double));
+constexpr size_t bytes=v14Bytes+sizeof(double)*(1+
+    cellCount*(3+soil::beds+layerCount)+caveCount*cave::rooms*(cave::faces+1)
+    +(1024+680+512)*(stats::Fields-stats::LegacyFields));
+template<class C,class IO> inline void phases(C& climate,IO io) {
+    io(climate.illumination);
+    for(auto& c:climate.cells) {
+        io(c.liquid); io(c.poolT); io(c.glacierT);
+        for(auto& b:c.strata.bed) io(b.liquid);
+        for(auto& l:c.layers) io(l.drops);
+    }
+    for(auto& state:climate.caves) for(auto& z:state.zone) {
+        for(auto& s:z.skin) io(s.liquid);
+        io(z.test.patch.liquid);
+    }
+}
 template<class C,class IO> inline void walls(C& climate,IO io) {
     for(auto& state:climate.caves) for(auto& z:state.zone) {
         for(auto& s:z.skin) { io(s.middle); io(s.inner); }
@@ -66,18 +81,18 @@ template<class C,class IO> inline void material(C& climate,IO io) {
     for(auto& state:climate.caves) for(auto& z:state.zone) bank(z.stones);
     io(climate.archive.spacing); io(climate.archive.origin); io(climate.archive.integral);
 }
-template<int N,class IO> inline void putSeries(const stats::Series<N>& s,IO put) {
+template<int N,class IO> inline void putSeries(const stats::Series<N>& s,IO put,int fields=stats::Fields) {
     put(s.first); put(uint32_t(s.values.size()));
-    for(auto& p:s.values) for(double v:p) put(v);
-    for(size_t i=s.values.size();i<N;++i) for(int j=0;j<stats::Fields;++j) put(0.);
+    for(auto& p:s.values) for(int j=0;j<fields;++j) put(p[j]);
+    for(size_t i=s.values.size();i<N;++i) for(int j=0;j<fields;++j) put(0.);
 }
-template<int N,class IO> inline bool getSeries(stats::Series<N>& s,IO get) {
+template<int N,class IO> inline bool getSeries(stats::Series<N>& s,IO get,int fields=stats::Fields) {
     uint32_t size;
     get(s.first); get(size);
     if(!size || size>N) return false;
     s.values.resize(size);
-    for(auto& p:s.values) for(double& v:p) get(v);
-    for(size_t i=size;i<N;++i) for(int j=0;j<stats::Fields;++j) {
+    for(auto& p:s.values) for(int j=0;j<fields;++j) get(p[j]);
+    for(size_t i=size;i<N;++i) for(int j=0;j<fields;++j) {
         double zero;
         get(zero);
         if(zero!=0.) return false;
@@ -141,6 +156,7 @@ inline bool valid(const Save& s) {
          fabs(s.orbit.latitude)<=tau*.25 && s.orbit.zoom>=Orbit::minZoom && s.orbit.zoom<=Orbit::maxZoom)) return false;
     if(s.orbit.target<0 || s.orbit.target>2 ||
        (s.orbit.target && (!s.orbit.enabled || s.orbit.zoom<.25 || s.orbit.zoom>2.5))) return false;
+    if(!(s.world.climate.illumination>0. && std::isfinite(s.world.climate.illumination))) return false;
     const auto& history=s.world.climate.history;
     if(!(history.escaped>=0 && history.escaped<=s.world.seconds() &&
          history.start<=history.impacts && history.impacts==Impact::countAt(s.world.ticks))) return false;
@@ -189,16 +205,17 @@ inline bool write(const fs::path& path,const Save& s) {
     const auto& a=s.world.climate.archive;
     putSeries(a.recent,put); putSeries(a.annual,put); putSeries(a.longTerm,put);
     walls(s.world.climate,put);
+    phases(s.world.climate,put);
     if(data.size()!=bytes-4) return false;
     put(uint32_t(0));
     const auto hash=checksum(data);
     memcpy(data.data()+bytes-4,&hash,4);
-    // Retain a v0.5–v0.17 file once, before the first format upgrade.
+    // Retain a v0.5–v0.18 file once, before the first format upgrade.
     std::error_code err;
     const auto old=fs::file_size(path,err);
-    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes || old==v4Bytes || old==v5Bytes || old==v6Bytes || old==v7Bytes || old==v8Bytes || old==v9Bytes || old==v10Bytes || old==v11Bytes || old==v12Bytes || old==v13Bytes)) {
+    if(!err && (old==legacyBytes || old==v2Bytes || old==v3Bytes || old==v4Bytes || old==v5Bytes || old==v6Bytes || old==v7Bytes || old==v8Bytes || old==v9Bytes || old==v10Bytes || old==v11Bytes || old==v12Bytes || old==v13Bytes || old==v14Bytes)) {
         auto backup=path;
-        backup+=(old==v13Bytes ? ".pre-0.18" : old==v12Bytes ? ".pre-0.17" : old==v11Bytes ? ".pre-0.15" : old==v10Bytes ? ".pre-0.14" : old==v9Bytes ? ".pre-0.13" : old==v8Bytes ? ".pre-0.12" : old==v7Bytes ? ".pre-0.11" : old==v6Bytes ? ".pre-0.10" : old==v5Bytes ? ".pre-0.9" : old==v4Bytes ? ".pre-0.8.1" : old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
+        backup+=(old==v14Bytes ? ".pre-0.19" : old==v13Bytes ? ".pre-0.18" : old==v12Bytes ? ".pre-0.17" : old==v11Bytes ? ".pre-0.15" : old==v10Bytes ? ".pre-0.14" : old==v9Bytes ? ".pre-0.13" : old==v8Bytes ? ".pre-0.12" : old==v7Bytes ? ".pre-0.11" : old==v6Bytes ? ".pre-0.10" : old==v5Bytes ? ".pre-0.9" : old==v4Bytes ? ".pre-0.8.1" : old==v3Bytes ? ".pre-0.8" : ".pre-0.7");
         fs::copy_file(path,backup,fs::copy_options::skip_existing,err);
         if(err) return false;
     }
@@ -228,7 +245,7 @@ inline bool write(const fs::path& path,const Save& s) {
 inline bool read(const fs::path& path,Save& dest) {
     std::ifstream in(path,std::ios::binary|std::ios::ate);
     const auto size=std::streamoff(in.tellg());
-    if(size!=std::streamoff(bytes) && size!=std::streamoff(v13Bytes) && size!=std::streamoff(v12Bytes) && size!=std::streamoff(v11Bytes) && size!=std::streamoff(v10Bytes) && size!=std::streamoff(v9Bytes) && size!=std::streamoff(v8Bytes) && size!=std::streamoff(v7Bytes) && size!=std::streamoff(v6Bytes) && size!=std::streamoff(v5Bytes) && size!=std::streamoff(v4Bytes) && size!=std::streamoff(v3Bytes) &&
+    if(size!=std::streamoff(bytes) && size!=std::streamoff(v14Bytes) && size!=std::streamoff(v13Bytes) && size!=std::streamoff(v12Bytes) && size!=std::streamoff(v11Bytes) && size!=std::streamoff(v10Bytes) && size!=std::streamoff(v9Bytes) && size!=std::streamoff(v8Bytes) && size!=std::streamoff(v7Bytes) && size!=std::streamoff(v6Bytes) && size!=std::streamoff(v5Bytes) && size!=std::streamoff(v4Bytes) && size!=std::streamoff(v3Bytes) &&
         size!=std::streamoff(legacyBytes) && size!=std::streamoff(v2Bytes)) return false;
     std::vector<char> data(static_cast<size_t>(size));
     in.seekg(0);
@@ -243,7 +260,7 @@ inline bool read(const fs::path& path,Save& dest) {
     };
     uint32_t tag,format,n,mode,paused;
     get(tag); get(format); get(n); get(mode); get(paused);
-    if(tag!=magic || !((format==version && data.size()==bytes) || (format==13 && data.size()==v13Bytes) || (format==12 && data.size()==v12Bytes) || (format==11 && data.size()==v11Bytes) || (format==10 && data.size()==v10Bytes) || (format==9 && data.size()==v9Bytes) || (format==8 && data.size()==v8Bytes) || (format==7 && data.size()==v7Bytes) || (format==6 && data.size()==v6Bytes) || (format==5 && data.size()==v5Bytes) || (format==4 && data.size()==v4Bytes) ||
+    if(tag!=magic || !((format==version && data.size()==bytes) || (format==14 && data.size()==v14Bytes) || (format==13 && data.size()==v13Bytes) || (format==12 && data.size()==v12Bytes) || (format==11 && data.size()==v11Bytes) || (format==10 && data.size()==v10Bytes) || (format==9 && data.size()==v9Bytes) || (format==8 && data.size()==v8Bytes) || (format==7 && data.size()==v7Bytes) || (format==6 && data.size()==v6Bytes) || (format==5 && data.size()==v5Bytes) || (format==4 && data.size()==v4Bytes) ||
         (format==3 && data.size()==v3Bytes) ||
         (format==1 && data.size()==legacyBytes) || (format==2 && data.size()==v2Bytes)) || n!=count || mode>2 || paused>1) return false;
     Save s;
@@ -403,7 +420,8 @@ inline bool read(const fs::path& path,Save& dest) {
     if(format>=13) {
         material(climate,get);
         auto& a=climate.archive;
-        if(!getSeries(a.recent,get) || !getSeries(a.annual,get) || !getSeries(a.longTerm,get)) return false;
+        const int fields=format<15 ? stats::LegacyFields : stats::Fields;
+        if(!getSeries(a.recent,get,fields) || !getSeries(a.annual,get,fields) || !getSeries(a.longTerm,get,fields)) return false;
     } else {
         for(auto& c:climate.cells) {
             if(!c.valid()) return false;
@@ -415,6 +433,11 @@ inline bool read(const fs::path& path,Save& dest) {
         climate.log(s.world.seconds(),true);
     }
     if(format>=14) walls(climate,get);
+    if(format>=15) phases(climate,get);
+    else for(auto& c:climate.cells) {
+        c.glacierT=c.frost.water.t[0];
+        c.poolT=c.ground;
+    }
     if(off!=data.size()-4 || !valid(s)) return false;
     dest=s;
     return true;

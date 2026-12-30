@@ -80,9 +80,9 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         text(438,93,0,ink,false,L"Пласт %d из %d",bed+1,soil::beds);
         text(736,93,0,cold,true,L"Доли по массе");
         constexpr COLORREF colour[]={RGB(223,140,99),RGB(238,193,126),RGB(163,110,86),
-            RGB(101,107,116),RGB(193,163,137),RGB(110,194,216),RGB(204,236,255),RGB(143,183,165)};
+            RGB(101,107,116),RGB(193,163,137),RGB(110,194,216),RGB(204,236,255),RGB(143,183,165),RGB(63,155,250)};
         constexpr const wchar_t* name[]={L"Пыль",L"Песок",L"Реголит",L"Базальт",L"Осадочная порода",
-                                         L"Поровый лёд",L"Пластовый лёд",L"Пар в порах"};
+                                         L"Поровый лёд",L"Пластовый лёд",L"Пар в порах",L"Жидкая вода"};
         // Each strip is a real neighbouring cell. Area of each colour
         // inside a strip shows the mass fractions, on expanded depth rows.
         for(int j=0;j<soil::beds;++j) {
@@ -96,8 +96,8 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
                 const int x=104+(col+7)*20;
                 double amount=0.;
                 int top=0;
-                for(int k=0;k<8;++k) {
-                    amount+=k<soil::grains ? sample.kg[k] : k==5 ? sample.pore : k==6 ? sample.lens : sample.vapour;
+                for(int k=0;k<9;++k) {
+                    amount+=k<soil::grains ? sample.kg[k] : k==5 ? sample.pore : k==6 ? sample.lens : k==7 ? sample.vapour : sample.liquid;
                     const int end=int(round(28.*amount/sample.mass()));
                     if(end>top) rect(x,y+top,20,end-top,colour[k]);
                     top=end;
@@ -109,10 +109,10 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         rect(241,132+30*bed,26,2,ink); rect(241,162+30*bed,26,2,ink);
         text(91,495,1,grey,true,L"500");
         text(104,495,3,grey,false,L"Границы пластов · шкала неравномерная");
-        for(int k=0;k<8;++k) {
-            const int y=133+k*44;
+        for(int k=0;k<9;++k) {
+            const int y=133+k*39;
             const double mass=k<soil::grains ? selected.kg[k] : k==5 ? selected.pore :
-                               k==6 ? selected.lens : selected.vapour;
+                               k==6 ? selected.lens : k==7 ? selected.vapour : selected.liquid;
             const double share=mass/selected.mass();
             rect(439,y+5,10,10,colour[k]);
             text(459,y,0,ink,false,L"%ls",name[k]);
@@ -134,7 +134,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         metric(600,536,L"Свободные поры",L"%.3g %%",100.*selected.empty(w)/w);
         metric(24,588,L"Лёд в пласте",L"%.5g кг/м²",selected.ice());
         metric(202,588,L"Пар в пласте",L"%.4g г/м²",selected.vapour*1000.);
-        metric(397,588,L"Камни на поверхности",L"%+.2f °C",g.stone-273.15);
+        metric(397,588,L"Жидкая вода",L"%.4g кг/м²",selected.liquid);
         const int top=soil::first[bed];
         const double q=top ? m.k[top]*(c.node(top-1)-c.node(top)) : m.k[1]*(c.ground-c.node(1));
         metric(600,588,L"Поток (+ вниз)",L"%+.3g Вт/м²",q);
@@ -300,7 +300,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
     readout(L"Водяной пар",L"%.4g мг/м³",a.absolute,cold);
     readout(L"Точка инея",L"%.1f °C",a.condensation-273.15);
     readout(L"Температура грунта",L"%.1f °C",c.ground-273.15);
-    readout(L"Вода в грунте",L"%.4g кг/м²",c.bound);
+    readout(L"Связанная вода",L"%.4g кг/м²",c.bound);
     readout(L"Водяной лёд",L"%.4g м",local.water,cold);
     readout(L"Сухой лёд",L"%.4g м",local.dry,warm);
     readout(L"Альбедо",L"%.1f %%",100*c.albedo());

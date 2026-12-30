@@ -157,6 +157,7 @@ static void checkGlaciers() {
     auto& c=air.cells[0];
     c.ice=c.dry=0.;
     c.ground=249.;
+    c.frost.water.t.fill(249.); c.glacierT=249.; // heat the ice itself, not just the rock
     c.subsurface.t.fill(c.ground);
     for(auto& l:c.layers) l.temperature=235.;
     c.collectAir();
@@ -464,6 +465,10 @@ int main() {
                 maxSheet=fmax(maxSheet,fabs(cold.frost.water.t.back()-warm.frost.water.t.back()));
         }
         std::printf("Thermal max Y-hourly differences: stones %.5g K, sheet base %.5g K\n",maxStone,maxSheet);
+        std::printf("H2O liquid Y/hourly kg surface %.8g/%.8g pore %.8g/%.8g cave %.8g/%.8g drops %.8g/%.8g vapour %.8g/%.8g\n",
+            balance.surfaceLiquid,hourly.surfaceLiquid,balance.bedLiquid,hourly.bedLiquid,
+            balance.caveLiquid,hourly.caveLiquid,balance.cloudLiquid,hourly.cloudLiquid,
+            balance.gas[Vapour],hourly.gas[Vapour]);
         double extreme=0.,maxPressure=0.,maxIce=0.,wall10=0.,wall20=0.;
         for(int id=0;id<caveCount;++id) {
             const auto& a=w.climate.caves[id]; const auto& other=continuous.climate.caves[id];

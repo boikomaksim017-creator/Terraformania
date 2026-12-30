@@ -78,7 +78,7 @@ inline void excavate(Column& c,int j,double joules) {
         x+=delta; y-=delta;
     };
     for(int m=0;m<grains;++m) move(a.kg[m],b.kg[m]);
-    move(a.pore,b.pore); move(a.lens,b.lens); move(a.vapour,b.vapour);
+    move(a.liquid,b.liquid); move(a.pore,b.pore); move(a.lens,b.lens); move(a.vapour,b.vapour);
     const double heat=.5*(joules-swapped*(rb-ra)*rise);
     const double afterA=a.capacity(),afterB=b.capacity();
     for(int i=first[j];i<first[j+1];++i) c.node(i)+=(fb*cb*(tb-c.node(i))+heat)/afterA;

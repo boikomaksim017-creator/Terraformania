@@ -1,12 +1,13 @@
 #pragma once
 #include "astro.hpp"
 #include "matter.hpp"
+#include "water.hpp"
 #include <array>
 #include <cstddef>
 
 namespace mars {
 constexpr double gravity=3.71, gasConstant=8.314462618;
-constexpr double latentCO2=590000.,latentH2O=2834000., densityCO2=1500.,densityIce=917.;
+constexpr double latentCO2=590000.,latentH2O=water::sublimation, densityCO2=1500.,densityIce=917.;
 enum Gas { CO2,N2,Argon,O2,CO,Vapour,H2,CH4,NH3,O3,SO2,gasCount };
 enum class PhaseLaw { gas, carbonFrost, waterFrost };
 struct Species {
@@ -47,16 +48,10 @@ struct Mixture {
     double partial(double kg,Gas id) const { return pressure()*fraction(kg,id); }
 };
 
-// Murphy & Koop (2005), pressure over ice in Pa. Continue above freezing
-// with an approximation over liquid water for warm daytime air.
-inline double saturationPa(double t) {
-    t=clamp(t,110.,374.);
-    if(t>273.15) return 611.21*exp(17.502*(t-273.15)/(t-32.18));
-    return exp(9.550426-5723.265/t+3.53068*log(t)-.00728332*t);
-}
+inline double saturationPa(double t) { return water::sat(t); }
 inline double frostPoint(double p) {
     if(p<=0.) return 0.;
-    double lo=110.,hi=374.;
+    double lo=0.,hi=water::critical;
     for(int i=0;i<23;++i) {
         double mid=.5*(lo+hi);
         if(saturationPa(mid)<p) lo=mid; else hi=mid;
@@ -86,8 +81,8 @@ inline const Sigma sigmaGrid;
 struct Stratum {
     Inventory gas{};             // kg/m² for this finite volume
     double temperature=205.;     // K, enthalpy per m² = sum(cp*m)*T
-    double cloud=0.;            // kg/m² suspended H2O ice
-    double capacity() const { return Mixture(gas).capacity+cloud*soil::waterCp; }
+    double cloud=0.,drops=0.;   // suspended H2O, liquid subset in kg/m²
+    double capacity() const { return Mixture(gas).capacity+cloud*soil::waterCp+drops*water::extra; }
     double heat() const { return capacity()*temperature; }
 };
 using Profile=std::array<Stratum,layerCount>;
@@ -114,6 +109,12 @@ struct Column {
     thermal::Frost frost;
     thermal::Ledger meter;
     double boundT=210.;
+    double liquid=0.,poolT=water::triple; // surface film, kg/m² and K
+    double glacierT=200.; // exposed H2O temperature over the sheet
+    double meltArea() const { return sheetMass()>0. ? fraction-(1.-fraction)*expm1(-(ice+liquid)/.032) : 0.; }
+    double skinT() const {
+        return dry>0. ? ground : ground+meltArea()*(glacierT-ground);
+    }
     double& node(int i) { return i ? subsurface.at(i) : ground; }
     double node(int i) const { return i ? subsurface.at(i) : ground; }
     double meanBed(int j) const {
@@ -133,7 +134,8 @@ struct Column {
     double coverDepth() const { return dry/densityCO2+waterDepth(); }
     thermal::Outgoing footprint() const { return {composition,strata.exposure,coverDepth()}; }
     double albedo(thermal::Outgoing rocks) const {
-        const double soil=.22+.29*iceCover();
+        const double f=iceCover();
+        const double soil=.22+.29*f-.15*(1.-f)*(-expm1(-liquid));
         const double plain=clamp(soil+(.63-soil)*dryCover()-.12*(1.-exp(-dust/.05)),.12,.8);
         return (1.-rocks.area)*plain+(rocks.area-rocks.absorptance);
     }
@@ -141,12 +143,13 @@ struct Column {
     void collectAir() {
         gas={};
         haze=air=0.;
+        double drops=0.;
         for(const auto& l:layers) {
             for(int j=0;j<gasCount;++j) gas[j]+=l.gas[j];
-            haze+=l.cloud;
+            haze+=l.cloud; drops+=l.drops;
             air+=l.heat();
         }
-        air/=Mixture(gas).capacity+haze*soil::waterCp;
+        air/=Mixture(gas).capacity+haze*soil::waterCp+drops*water::extra;
         nearAir=layers.front().temperature;
     }
     // Only during initialisation and migration. v0.8.1–0.10 used
@@ -157,36 +160,37 @@ struct Column {
             auto& l=layers[j];
             for(int k=0;k<gasCount;++k) l.gas[k]=gas[k]*sigmaGrid.part[j];
             l.temperature=j ? upper : nearAir;
-            l.cloud=haze*sigmaGrid.part[j];
+            l.cloud=haze*sigmaGrid.part[j]; l.drops=0.;
         }
         air+=.0045*(nearAir-air);
     }
     bool validBase() const {
         for(double v:gas) if(!(v>=0 && v<1.e5)) return false;
         return
-            minGround>=70 && minGround<=maxGround && maxGround<500 &&
-            minAir>=70 && minAir<=maxAir && maxAir<500 && Mixture(gas).mass>0 && ground>=70 && ground<500 && subsurface.valid() &&
-            nearAir>=70 && nearAir<500 && air>=70 && air<500 &&
+            minGround>=70 && minGround<=maxGround && maxGround<2000 &&
+            minAir>=70 && minAir<=maxAir && maxAir<2000 && Mixture(gas).mass>0 && ground>=70 && ground<2000 && subsurface.valid() &&
+            nearAir>=70 && nearAir<2000 && air>=70 && air<2000 &&
+            liquid>=0. && std::isfinite(liquid) && poolT>0. && poolT<2000. && glacierT>0. && glacierT<2000. &&
             dry>=0 && dry<1.e7 && ice>=0 && ice<1.e7 && bound>=0 && bound<1000 &&
             haze>=0 && haze<1000 && loss>=0 && loss<=bulk && core>=70 && core<500 &&
             dust>=0 && dust<1000;
     }
     bool valid() const {
-        if(!validBase() || !strata.valid() || !(pending>=0. && pending<120. && sunlight>=0. && sunlight<=pending*1000.)) return false;
+        if(!validBase() || !strata.valid() || !(pending>=0. && pending<120. && sunlight>=0. && std::isfinite(sunlight) && (pending>0. || sunlight==0.))) return false;
         Inventory sum{};
-        double energy=0.,cloud=0.;
+        double energy=0.,cloud=0.,drops=0.;
         for(const auto& l:layers) {
-            if(!(l.temperature>0. && l.temperature<2000. && l.cloud>=0. && l.cloud<1000.)) return false;
+            if(!(l.temperature>0. && l.temperature<2000. && l.drops>=0. && l.drops<=l.cloud && l.cloud<1000.)) return false;
             for(int k=0;k<gasCount;++k) {
                 if(!(l.gas[k]>=0. && l.gas[k]<1.e5)) return false;
                 sum[k]+=l.gas[k];
             }
             if(!(Mixture(l.gas).mass>0.)) return false;
-            energy+=l.heat(); cloud+=l.cloud;
+            energy+=l.heat(); cloud+=l.cloud; drops+=l.drops;
         }
         for(int k=0;k<gasCount;++k)
             if(fabs(sum[k]-gas[k])>1.e-10*(1.+gas[k])) return false;
-        return fabs(energy/(Mixture(sum).capacity+cloud*soil::waterCp)-air)<1.e-8 &&
+        return fabs(energy/(Mixture(sum).capacity+cloud*soil::waterCp+drops*water::extra)-air)<1.e-8 &&
             nearAir==layers[0].temperature && fabs(cloud-haze)<1.e-10;
     }
     // A future reaction supplies stoichiometric changes in mol/m². All

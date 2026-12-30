@@ -19,7 +19,7 @@ struct Profile {
     double& at(int i) { return t[i-1]; } // 1..n
     double at(int i) const { return t[i-1]; }
     bool valid() const {
-        for(double v:t) if(!(v>0. && v<500.)) return false;
+        for(double v:t) if(!(v>0. && v<2000.)) return false;
         return true;
     }
 };
@@ -40,7 +40,7 @@ constexpr int layer(double depth) {
 }
 inline bool Strata::valid() const {
     for(int j=0;j<beds;++j) if(!bed[j].valid(width(j))) return false;
-    return stone>0. && stone<500. && exposure>0. && exposure<1. &&
+    return stone>0. && stone<2000. && exposure>0. && exposure<1. &&
            calibration>0. && std::isfinite(calibration) && drive<(1u<<(beds-1)) &&
            work>=0. && std::isfinite(work);
 }
@@ -69,7 +69,7 @@ struct Medium {
                 const double cv=b.capacity()/width(j);
                 for(int i=first[j];i<first[j+1];++i) heat[i]=cv*dz(i);
                 const double contact=j<5 ? inertia*inertia*strata->calibration : 1.;
-                conductivity[j]=contact*b.matrixK(width(j))+2.4*b.ice()/(rhoIce*width(j));
+                conductivity[j]=contact*b.matrixK(width(j))+(2.4*b.ice()/rhoIce+.6*b.liquid/1000.)/width(j);
             }
         } else heat=capacity;
         const double loose=inertia*inertia/1.e6;

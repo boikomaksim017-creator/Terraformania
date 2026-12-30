@@ -24,8 +24,8 @@ struct IceStep {
             bottom=top;
         }
     }
-    IceStep(const Column& c,const soil::Step& ground,double dt):source(ground.source),load(ground.load) {
-        add(c.frost.water,c.waterDepth(),densityIce*soil::waterCp,2.4,dt);
+    IceStep(const Column& c,const soil::Step& ground,double dt,bool separate=false):source(ground.source),load(ground.load) {
+        if(!separate) add(c.frost.water,c.waterDepth(),densityIce*soil::waterCp,2.4,dt);
         add(c.frost.co2,c.dry/densityCO2,densityCO2*gases[CO2].cp,.56,dt);
     }
     double finish(Column& c,double surface) const {
@@ -37,7 +37,7 @@ struct IceStep {
             }
         };
         if(c.dry>0.) fill(c.frost.co2);
-        if(c.waterDepth()>0.) fill(c.frost.water);
+        if(n && c.waterDepth()>0.) fill(c.frost.water);
         return surface;
     }
 };
@@ -51,6 +51,7 @@ template<int N> inline void seed(Layer<N>& layer,double h,double top,double k) {
 inline void initIce(Column& c) {
     seed(c.frost.co2,c.dry/densityCO2,c.ground,.56);
     seed(c.frost.water,c.waterDepth(),c.core,2.4);
+    c.glacierT=c.frost.water.t[0];
 }
 template<int N> inline double sample(const Layer<N>& layer,double top,double h,double d,bool flow,double k) {
     if(!(h>0.)) return NAN;
@@ -65,7 +66,7 @@ template<int N> inline double sample(const Layer<N>& layer,double top,double h,d
 }
 inline double iceAt(const Column& c,double d,double dry,double water,bool flow=false) {
     if(d<dry) return sample(c.frost.co2,c.ground,dry,d,flow,.56);
-    return sample(c.frost.water,dry>0.?c.frost.co2.t.back():c.ground,water,d-dry,flow,2.4);
+    return sample(c.frost.water,dry>0.?c.frost.co2.t.back():(c.sheetMass()>0.?c.glacierT:c.ground),water,d-dry,flow,2.4);
 }
 inline double iceEnergy(const Column& c) {
     return c.dry*gases[CO2].cp*c.frost.co2.mean(c.dry/densityCO2)+

@@ -13,11 +13,12 @@ inline void move(Stratum& src,Stratum& dst,double mass) {
         src.gas[k]-=sent;
         dst.gas[k]+=sent;
     }
-    const double ice=part*src.cloud;
+    const double ice=part*src.cloud,drops=part*src.drops;
+    src.drops-=drops; dst.drops+=drops;
     src.cloud-=ice;
     dst.cloud+=ice;
-    const double added=part*a.capacity+ice*soil::waterCp;
-    dst.temperature+=(src.temperature-dst.temperature)*added/(b.capacity+dst.cloud*soil::waterCp+part*a.capacity);
+    const double added=part*a.capacity+ice*soil::waterCp+drops*water::extra;
+    dst.temperature+=(src.temperature-dst.temperature)*added/(b.capacity+dst.cloud*soil::waterCp+dst.drops*water::extra+part*a.capacity);
 }
 inline void remap(Profile& layers) {
     double mass[layerCount],sum=0.;
@@ -54,7 +55,7 @@ struct Transport {
         for(int j=0;j<layerCount;++j) {
             const Mixture a(p[j].gas);
             mass[j]=a.mass;
-            cp[j]=(a.capacity+p[j].cloud*soil::waterCp)/a.mass;
+            cp[j]=(a.capacity+p[j].cloud*soil::waterCp+p[j].drops*water::extra)/a.mass;
             molar[j]=a.molar();
             t[j]=p[j].temperature;
             heat[j]=t[j]*cp[j]*mass[j];
@@ -94,12 +95,15 @@ struct Transport {
             }
             if(j+1<layerCount) l.cloud+=flow[j+1]*p[j+1].cloud;
             l.cloud/=d;
+            if(j+1<layerCount) l.drops+=flow[j+1]*p[j+1].drops;
+            l.drops/=d;
             above=flow[j]*(mass[j]+above)/d;
         }
         for(int j=0;j<layerCount;++j) {
             if(j) {
                 for(int k=0;k<gasCount;++k) p[j].gas[k]+=link[j]*p[j-1].gas[k];
                 p[j].cloud+=link[j]*p[j-1].cloud;
+                p[j].drops+=link[j]*p[j-1].drops;
             }
         }
         // Flux through interface j: G_j (ratio_j T_{j-1} - T_j).
@@ -109,7 +113,7 @@ struct Transport {
         for(int j=layerCount-1;j>=0;--j) {
             auto& l=p[j];
             for(double& v:l.gas) v*=mass[j];
-            l.cloud*=mass[j];
+            l.cloud*=mass[j]; l.drops*=mass[j];
             const double cap=l.capacity();
             const double coupling=j ? flow[j]*.5*(cp[j-1]+cp[j]) : dt*contact;
             const double d=cap+load+coupling;
@@ -138,6 +142,7 @@ inline double adsorb(double bound,double vapour,double saturated,double cover,do
     if(!contact) return 0.;
     const double rate=contact/(8.*solSeconds+contact);
     const double plateau=rate*(capacity-bound);
+    if(!std::isfinite(saturated)) return -rate*bound;
     const double linear=rate*(capacity*vapour-bound*saturated)/(saturated+rate*capacity);
     return fmin(plateau,linear);
 }
@@ -191,7 +196,28 @@ inline double condense(Stratum& l,double pressure) {
     const double dry=(m.moles-vapour/moleMass)*moleMass;
     const double sat=saturationPa(l.temperature);
     if(!l.cloud && vapour*pressure<=sat*(dry+vapour)) return 0.;
-    const double heat=latentH2O/(m.capacity+l.cloud*soil::waterCp);
+    const double C=m.capacity+l.cloud*soil::waterCp;
+    const double heat=latentH2O/C;
+    if(l.drops>0. || l.temperature+vapour*heat>=water::melt(pressure)) {
+        const double E=C*(l.temperature-water::triple)+l.drops*water::offset(l.temperature);
+        auto state=[&](double q) {
+            return water::partition(C,E+q*latentH2O,l.cloud+q,pressure);
+        };
+        double lo=-l.cloud,hi=vapour;
+        const double exhausted=pressure*(vapour-lo)/(dry+vapour-lo);
+        if(exhausted<=saturationPa(state(lo).t)) hi=lo;
+        for(int i=0;i<48 && lo<hi;++i) {
+            const double q=.5*(lo+hi);
+            const double pv=pressure*(vapour-q)/(dry+vapour-q);
+            if(pv>saturationPa(state(q).t)) lo=q; else hi=q;
+        }
+        const auto final=state(hi);
+        l.cloud+=hi;
+        l.drops=final.liquid;
+        l.temperature=final.t;
+        l.gas[Vapour]-=hi;
+        return hi;
+    }
     auto excess=[&](double amount) {
         return (vapour-amount)*pressure-
                saturationPa(l.temperature+amount*heat)*(dry+vapour-amount);
@@ -228,24 +254,29 @@ inline double condense(Stratum& l,double pressure) {
 }
 inline void clouds(Column& c,double dt) {
     const double surface=Mixture(c.gas).pressure();
-    double fall=0.,sourceT=0.;
+    double fall=0.,rain=0.,sourceT=0.;
     // Settling is a downward flux, not instantaneous deposition from space.
     for(int j=layerCount-1;j>=0;--j) {
         auto& l=c.layers[j];
-        l.cloud+=fall;
-        if(fall>0.) l.temperature+=fall*soil::waterCp*(sourceT-l.temperature)/l.capacity();
+        l.cloud+=fall; l.drops+=rain;
+        if(fall>0.) l.temperature+=(fall*soil::waterCp+rain*water::extra)*(sourceT-l.temperature)/l.capacity();
         condense(l,surface*sigmaGrid.mid[j]);
         const Mixture mix(l.gas);
         const double dz=gasConstant*l.temperature/(gravity*mix.molar())*
             (j+1==layerCount ? 1. : log(sigmaGrid.edge[j]/sigmaGrid.edge[j+1]));
         constexpr double settling=.05; // m/s, effective suspended ice speed
         fall=l.cloud*(dt*settling)/(dz+dt*settling);
+        rain=l.cloud>0.?fall*(l.drops/l.cloud):0.;
         sourceT=l.temperature;
-        l.cloud-=fall;
+        l.cloud-=fall; l.drops-=rain;
     }
     if(fall>0.) {
         const double prior=c.waterDepth();
-        c.ice+=fall;
+        if(rain>0.) {
+            c.poolT+=(sourceT-c.poolT)*rain/(c.liquid+rain);
+            c.liquid+=rain;
+        }
+        c.ice+=fall-rain;
         c.frost.water.resize(prior,c.waterDepth(),sourceT);
     }
 }

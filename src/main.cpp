@@ -10,7 +10,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.18.0";
+constexpr wchar_t title[]=L"Марс · v0.19.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
@@ -739,10 +739,10 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"U    Температура грунта до 500 м    PgUp / PgDn    Глубина\n"
                         L"I    Профиль атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
                         L"F2    Рельеф     F4    Температура     F6    Давление\n"
-                        L"F7    Влажность     F8    Вода в грунте     F10 / F11    Лёд H₂O / CO₂\n\n"
+                        L"F7    Влажность     F8    Связанная вода     F10 / F11    Лёд H₂O / CO₂\n\n"
                         L"Наведение    Измерить     Shift    Подробности     ПКМ    Закрепить / снять\n"
                         L"F12    Скрыть / вернуть курсор     Tab    Глобус / разрез с картой\n"
-                        L"В разрезе    N / Shift+N    Другие поля     X    Вещество\n"
+                        L"В разрезе    N / Shift+N    Поля, включая жидкую воду     X    Вещество\n"
                         L"Q    Автошкала     Z    Прозрачность     H    Изолинии     F    Поток тепла\n\n"
                         L"F5    Сохранить     ·     F9    Загрузить",title,MB_OK);
                 } else if(key==VK_TAB || key==VK_HOME) switchView(w,key==VK_HOME);

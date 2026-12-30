@@ -4,7 +4,7 @@
 namespace mars::stats {
 struct Page {
     int tab=0,row=0,window=0;
-    int rows() const { return tab==3?3*gasCount+3:tab==0?11:tab==1?10:tab==2?10:18; }
+    int rows() const { return tab==3?3*gasCount+3:tab==0?11:tab==1?10:tab==2?10:25; }
     void turn(int sign) { tab=(tab+sign+5)%5; row=0; }
     void select(int sign) { row=(row+sign+rows())%rows(); }
     void span() { window=(window+1)%5; }
@@ -53,14 +53,21 @@ inline Choice field(Page menu,int row) {
     constexpr Choice frost[]={
         {Water,L"Вся вода планеты",L"кг"},
         {Ocean,L"Эквивалент глобального океана",L"м"},
+        {Liquid,L"Жидкая вода · всего",L"кг"},
+        {SurfaceLiquid,L"Жидкость на поверхности",L"кг"},
+        {BedLiquid,L"Жидкость в пластах",L"кг"},
+        {CaveLiquid,L"Жидкость в пещерах",L"кг"},
+        {CloudLiquid,L"Капли в облаках",L"кг"},
+        {GroundIce,L"Поровый и пластовый лёд",L"кг"},
+        {GroundVapour,L"Пар в порах",L"кг"},
         {Frozen,L"Ледники и поверхностный иней H₂O",L"кг"},
         {Buried,L"Вода в пластах, включая пар",L"кг"},
         {Bound,L"Связанная вода",L"кг"},
         {Caves,L"Иней в пещерах",L"кг"},
         {Steam,L"Пар в атмосфере и полостях",L"кг"},
         {Cloud,L"Взвешенный лёд в облаках",L"кг"},
-        {Condense,L"Осаждение H₂O на поверхности",L"кг/с"},
-        {Sublime,L"Сублимация H₂O на поверхности",L"кг/с"},
+        {Condense,L"Конденсация и осаждение H₂O",L"кг/с"},
+        {Sublime,L"Испарение и сублимация H₂O",L"кг/с"},
         {DryIn,L"Осаждение CO₂",L"кг/с"},
         {DryOut,L"Сублимация CO₂",L"кг/с"},
         {NorthIce,L"Северная шапка H₂O",L"кг"},
