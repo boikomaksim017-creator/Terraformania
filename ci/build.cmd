@@ -15,9 +15,12 @@ cd ..
 cd build || exit /b 1
 set "FLAGS=/nologo /std:c++17 /utf-8 /O2 /MT /EHsc /W4"
 set "GRAPHICS=d3d11.lib dxgi.lib d3dcompiler.lib"
-cl %FLAGS% ..\src\main.cpp atlas.res user32.lib gdi32.lib %GRAPHICS% /link /SUBSYSTEM:WINDOWS /MACHINE:X64 /OUT:Mars.exe || exit /b 1
+cl %FLAGS% /c ..\src\planet_data.cpp ..\src\resources.cpp || exit /b 1
+set "CORE=planet_data.obj resources.obj"
+cl %FLAGS% ..\src\headless.cpp %CORE% atlas.res /Fe:headless.exe || exit /b 1
+cl %FLAGS% ..\src\main.cpp %CORE% atlas.res user32.lib gdi32.lib %GRAPHICS% /link /SUBSYSTEM:WINDOWS /MACHINE:X64 /OUT:Mars.exe || exit /b 1
 rem The tests use assert, including in optimized builds.
 for %%t in (relief scale ground engine performance planet climate) do (
-    cl %FLAGS% /UNDEBUG ..\tests\%%t.cpp atlas.res gdi32.lib %GRAPHICS% /Fe:%%t.exe || exit /b 1
+    cl %FLAGS% /UNDEBUG ..\tests\%%t.cpp %CORE% atlas.res gdi32.lib %GRAPHICS% /Fe:%%t.exe || exit /b 1
 )
-cl %FLAGS% ..\ci\frames.cpp atlas.res gdiplus.lib gdi32.lib user32.lib %GRAPHICS% /Fe:frames.exe || exit /b 1
+cl %FLAGS% ..\ci\frames.cpp %CORE% atlas.res gdiplus.lib gdi32.lib user32.lib %GRAPHICS% /Fe:frames.exe || exit /b 1

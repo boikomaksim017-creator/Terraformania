@@ -1,3 +1,4 @@
+#include "../src/resources.hpp"
 #include "instruments.hpp"
 #include "../src/session.hpp"
 #include "../src/save.hpp"
@@ -15,7 +16,7 @@ using namespace mars;
 namespace fs=std::filesystem;
 int main() {
     // Match separate runs, pauses and continuation from a saved simulation.
-    assert(atlas.load());
+    assert(loadPlanet());
     Save original;
     checkInstruments(original.world);
     checkCaveExchange(original.world);

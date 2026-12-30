@@ -1,5 +1,6 @@
 // Render with the game's camera, terrain and scale code, without desktop capture.
 #define NOMINMAX
+#include "../src/resources.hpp"
 #include <windows.h>
 #include <algorithm>
 using std::min;
@@ -21,7 +22,7 @@ int main() {
     using namespace mars;
     Camera camera;
     Surface view,reference;
-    if(!atlas.load()) return 10;
+    if(!loadPlanet()) return 10;
     World initial,daily,calendar;
     daily.integrate(uint64_t(solSeconds/6.));
     calendar.nextSeason();
@@ -103,20 +104,20 @@ int main() {
             drawGlobe(reference,orbit,scene.time,scene.mode);
             if(!gpu.globe(scene.width,scene.height,orbit,scene.time,scene.mode)) return 11;
         } else {
-            if(scene.lat==90.) { atlas.select(0.); camera.x=length*.25; }
+            if(scene.lat==90.) { selectSection(0.); camera.x=length*.25; }
             if(scene.lat==81.01 || scene.lat==-85.90) {
-                atlas.select((scene.lat>0 ? 357.82 : 1.)*deg);
+                selectSection((scene.lat>0 ? 357.82 : 1.)*deg);
                 camera.x=wrap(scene.lat*deg*radius);
                 camera.shift=-.295;
             }
             if(scene.lat==-68.21) {
-                atlas.select(32.99*deg);
+                selectSection(32.99*deg);
                 camera.x=wrap(scene.lat*deg*radius);
                 camera.shift=-.09;
             }
             if(scene.lat==69.) {
                 // Reproduce the reported margin independently of season drift.
-                atlas.select(168.18*deg);
+                selectSection(168.18*deg);
                 camera.x=69.*deg*radius+.28;
                 camera.shift=-.10;
                 std::fill(fields.thick.begin(),fields.thick.end(),Deposit{});
@@ -125,13 +126,13 @@ int main() {
             }
             if(scene.target==-4 || scene.target==-5) {
                 const auto& cave=caverns()[0];
-                atlas.select(cave.site.longitude());
+                selectSection(cave.site.longitude());
                 camera.x=wrap(cave.site.latitude()*radius);
                 camera.shift=scene.target==-4 ? -.30 : 0.;
                 if(!cavityAt(camera.x).open()) return 18;
             }
             if(scene.target==-3) {
-                atlas.select(first.site.longitude());
+                selectSection(first.site.longitude());
                 camera.x=wrap(first.site.latitude()*radius);
                 camera.shift=-.07;
             }
@@ -261,7 +262,7 @@ int main() {
         const double t=(shot==2 || shot==5)?calendar.seconds():daily.seconds();
         const Vec p=shot==0?caverns()[0].site:(shot==2 || shot==5)?radial(357.82*deg,81.01*deg):
                     shot==4?radial(105.*deg,46.*deg):radial(85.5*deg,43.5*deg);
-        atlas.select(p.longitude());
+        selectSection(p.longitude());
         fields.update(c,shot==0 || shot>=4?Chart::temperature:shot==2?Chart::dry:Chart::buried);
         camera.x=wrap(p.latitude()*radius);
         camera.span=shot==4?1.5:shot==5?2550.:shot==0?caverns()[0].span():shot==2?185.:510.;

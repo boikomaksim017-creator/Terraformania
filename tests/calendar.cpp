@@ -1,12 +1,13 @@
 // Independent endpoints are different numerical plans. Polling a fixed
 // endpoint must never turn it into two independent calendar requests.
+#include "../src/resources.hpp"
 #include "../src/world.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
 using namespace mars;
 int main() {
-    assert(atlas.load());
+    assert(loadPlanet());
     World full,polled,split;
     const auto end=uint64_t(round(4.*solSeconds/6.));
     const auto half=uint64_t(round(2.*solSeconds/6.));

@@ -1,3 +1,4 @@
+#include "../src/resources.hpp"
 #include "../src/session.hpp"
 #include "../src/save.hpp"
 #include <cassert>
@@ -14,7 +15,7 @@ int main() {
     static_assert(!StepPlan::choose(cutoff,true).meanLight);
     static_assert(StepPlan::choose(cutoff+1,true).meanLight);
     static_assert(!StepPlan::choose(cutoff+1,false).meanLight);
-    assert(atlas.load());
+    assert(loadPlanet());
     World initial,copy;
     initial.paused=true;
     initial.integrate(7);
@@ -43,7 +44,7 @@ int main() {
                copy.climate.cells[i].ground==initial.climate.cells[i].ground);
     sim.togglePause();
     for(int i=0;i<20;++i) {
-        atlas.select(.1*i);
+        selectSection(.1*i);
         sim.speed(0);
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }

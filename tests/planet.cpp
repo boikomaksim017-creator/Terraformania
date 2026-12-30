@@ -1,3 +1,4 @@
+#include "../src/resources.hpp"
 #include "../src/save.hpp"
 #include "../src/globe.hpp"
 #include "../src/ground.hpp"
@@ -40,9 +41,9 @@ void checkOrbit() {
 }
 
 void checkGeography() {
-    assert(atlas.elevation(226.2*deg,18.65*deg)>19000.);
-    assert(atlas.elevation(70.*deg,-42.*deg)<-5000.);
-    assert(atlas.elevation(0.,0.)==atlas.elevation(tau,0.));
+    assert(atlas().elevation(226.2*deg,18.65*deg)>19000.);
+    assert(atlas().elevation(70.*deg,-42.*deg)<-5000.);
+    assert(atlas().elevation(0.,0.)==atlas().elevation(tau,0.));
     const auto anchor=Track().at(0.);
     assert(fabs(anchor.latitude()/deg-17.328125)<1.e-9);
     assert(fabs(anchor.longitude()-originLon)<1.e-10);
@@ -55,11 +56,11 @@ void checkGeography() {
         const GlobeView g(view,seconds,900,600);
         assert(g.pick(450,300,site) && goal.dot(site)>.99999999);
         assert(!g.pick(1,1,site));
-        atlas.select(1.);
+        selectSection(1.);
         const auto place=Track(1.).at(wrap(lat*deg*radius));
         assert(place.dot(goal)>.99999999);
         assert(fabs(measuredHeight(0.)-measuredHeight(length))<1.e-8);
-        if(fabs(lat)<90.) assert(fabs(measuredHeight(wrap(lat*deg*radius))-atlas.elevation(1.,lat*deg))<1.);
+        if(fabs(lat)<90.) assert(fabs(measuredHeight(wrap(lat*deg*radius))-atlas().elevation(1.,lat*deg))<1.);
     }
     Surface s;
     assert(s.resize(480,270));
@@ -67,7 +68,7 @@ void checkGeography() {
     c.span=1.;
     StoneCache cache;
     drawLandscape(s,c,&cache);
-    atlas.select(-1.);
+    selectSection(-1.);
     drawLandscape(s,c,&cache);
     assert(!cache.hits && measuredHeight(0)==heights[0]);
     Orbit globe;
@@ -135,7 +136,7 @@ void checkSpace() {
     World w;
     const auto initial=w.climate.budget();
     w.integrate(hit.tick-1,true);
-    atlas.select(hit.site.longitude());
+    selectSection(hit.site.longitude());
     const double x=wrap(hit.site.latitude()*radius);
     fields.update(w.climate,Chart::natural);
     const double before=Relief().height(x);
@@ -146,13 +147,13 @@ void checkSpace() {
     const auto after=w.climate.budget();
     assert(after.escaped>1000. && after.stock(O2)<initial.stock(O2));
     assert(fabs(initial.stock(O2)-after.stock(O2)-after.escaped)<300.);
-    atlas.select(-1.);
+    selectSection(-1.);
     fields.updateTrack();
     assert(craters.empty());
-    atlas.select(hit.site.longitude());
+    selectSection(hit.site.longitude());
     fields.updateTrack();
     assert(craters.size()==1);
-    atlas.select(-1.);
+    selectSection(-1.);
     fields.updateTrack();
 }
 
@@ -254,7 +255,7 @@ void checkSave() {
                 if(version==4) assert(c.cells[0].minGround==c.cells[0].ground);
                 else assert(c.cells[0].minGround==src.world.climate.cells[0].minGround);
             }
-            assert(c.sheet.h[0]==atlas.polar[0]);
+            assert(c.sheet.h[0]==atlas().polar[0]);
         }
         assert(storage::write(path,dst));
         if(version>=13) {
@@ -297,7 +298,7 @@ void checkSave() {
     assert(std::filesystem::remove(path));
 }
 int main() {
-    assert(atlas.load());
+    assert(loadPlanet());
     checkOrbit();
     checkGeography();
     checkSpace();

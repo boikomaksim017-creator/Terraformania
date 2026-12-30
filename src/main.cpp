@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "resources.hpp"
 #include <windows.h>
 #include <windowsx.h>
 #include <memory>
@@ -250,7 +251,7 @@ bool saveTo(const fs::path& path) {
 bool restore(const fs::path& path,int width,int h) {
     mars::Save state;
     if(path.empty() || !mars::storage::read(path,state)) return false;
-    mars::atlas.select(state.meridian);
+    mars::selectSection(state.meridian);
     sim->restore(state.world);
     chart=mars::Chart::natural;
     cursor={};
@@ -285,7 +286,7 @@ void switchView(HWND w,bool original=false) {
     if(original) {
         orbit.enabled=false;
         camera=mars::Camera{};
-        mars::atlas.select(-1.);
+        mars::selectSection(-1.);
     } else {
         orbit.enabled=!orbit.enabled;
         if(orbit.enabled) {
@@ -303,7 +304,7 @@ void switchView(HWND w,bool original=false) {
 }
 void openSection(HWND w,mars::Vec point,double span=180000.,double shift=0.) {
     const double lon=point.longitude();
-    mars::atlas.select(lon);
+    mars::selectSection(lon);
     camera=mars::Camera{};
     camera.x=mars::wrap(point.latitude()*mars::radius);
     camera.span=span;
@@ -815,7 +816,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
 }
 int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
     SetProcessDPIAware();
-    if(!mars::atlas.load()) return 3;
+    if(!mars::loadPlanet()) return 3;
     observed=std::make_unique<mars::Climate>();
     orbit.enabled=true;
     bool cpuRender=false,co2Gpu=false,benchmark=false;

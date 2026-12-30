@@ -1,5 +1,7 @@
 #pragma once
 #include "caverns.hpp"
+#include "projection.hpp"
+#include "atlas.hpp"
 #include <vector>
 #include <stdint.h>
 #include <stdlib.h>
@@ -7,7 +9,7 @@
 
 namespace mars {
 using Pixel = uint32_t;
-constexpr short heights[] = {
+inline constexpr short heights[] = {
 #include "profile.inc"
 };
 constexpr int count = sizeof(heights) / sizeof(heights[0]);
@@ -26,6 +28,49 @@ inline uint32_t mixBits(uint32_t v) {
     v=(v^(v>>16))*0x7feb352du;
     v=(v^(v>>15))*0x846ca68bu;
     return v^(v>>16);
+}
+
+struct CaveCut { int id; double x,offset,north,east; };
+inline std::vector<CaveCut> caveCuts;
+inline void selectCaves(double lon) {
+    caveCuts.clear();
+    const Track track(lon);
+    const Vec normal=cross(track.a,track.b);
+    for(int id=0;id<caveCount;++id) {
+        const auto& c=caverns()[id];
+        const double off=radius*c.site.dot(normal);
+        if(fabs(off)>=c.major) continue;
+        const double x=positive(atan2(c.site.dot(track.b),c.site.dot(track.a)))*radius;
+        const auto t=track.tangentAt(x);
+        caveCuts.push_back({id,x,off,t.dot(c.north),t.dot(c.east)});
+    }
+}
+inline VoidSpan cavityAt(double x) {
+    for(const auto& cut:caveCuts) {
+        const auto& c=caverns()[cut.id];
+        const double dx=remainder(x-cut.x,length);
+        if(fabs(dx)>c.major) continue;
+        // The track normal points west for a northbound cut.
+        const auto v=c.section(cut.id,dx*cut.north-cut.offset*cut.east,
+                                      dx*cut.east+cut.offset*cut.north);
+        if(v.id>=0) return v;
+    }
+    return {};
+}
+
+inline void selectSection(double longitude) {
+    static short section[count]{};
+    if(surveyLon==longitude) return;
+    surveyLon=longitude;
+    selectCaves(longitude);
+    ++surveyId;
+    if(longitude<0) { survey=heights; return; }
+    const Track track(longitude);
+    for(int i=0;i<count;++i) {
+        const Vec p=track.at(i*step);
+        section[i]=short(round(atlas().elevation(p.longitude(),p.latitude())));
+    }
+    survey=section;
 }
 
 // Monotone cubic interpolation, including the seam at longitude parameter zero.

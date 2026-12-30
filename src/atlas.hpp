@@ -1,12 +1,6 @@
 #pragma once
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-#include "terrain.hpp"
-#include "radiation.hpp"
+#include "astro.hpp"
+#include <cstdint>
 #include <vector>
 #include <cstdio>
 
@@ -18,7 +12,6 @@ struct Atlas {
     std::vector<int16_t> samples;
     std::vector<uint16_t> polar,inertia;
     std::vector<Material> material;
-    short section[count]{};
 
     int idx(int x,int y) const {
         return (y<0?0:y>=h?h-1:y)*w+(x<0?x+w:x>=w?x-w:x);
@@ -35,44 +28,7 @@ struct Atlas {
         }
         return area>0. ? sum/area : 0.;
     }
-    bool load() {
-        if(!ir::tables.load()) return false;
-        samples.resize(w*h);
-        polar.resize(iceSize);
-        inertia.resize(w*h);
-#ifdef _WIN32
-        auto data=FindResourceW(nullptr,MAKEINTRESOURCEW(101),MAKEINTRESOURCEW(10));
-        if(!data || SizeofResource(nullptr,data)!=w*h*2) return false;
-        const void* p=LockResource(LoadResource(nullptr,data));
-        if(!p) return false;
-        memcpy(samples.data(),p,w*h*2);
-        data=FindResourceW(nullptr,MAKEINTRESOURCEW(102),MAKEINTRESOURCEW(10));
-        if(!data || SizeofResource(nullptr,data)!=iceSize*2) return false;
-        p=LockResource(LoadResource(nullptr,data));
-        if(!p) return false;
-        memcpy(polar.data(),p,iceSize*2);
-        data=FindResourceW(nullptr,MAKEINTRESOURCEW(103),MAKEINTRESOURCEW(10));
-        if(!data || SizeofResource(nullptr,data)!=w*h*2) return false;
-        p=LockResource(LoadResource(nullptr,data));
-        if(!p) return false;
-        memcpy(inertia.data(),p,w*h*2);
-#else
-        auto f=std::fopen("src/mola.bin","rb");
-        if(!f) return false;
-        const auto n=std::fread(samples.data(),2,w*h,f);
-        std::fclose(f);
-        if(n!=w*h) return false;
-        f=std::fopen("src/polar.bin","rb");
-        if(!f) return false;
-        const auto m=std::fread(polar.data(),2,iceSize,f);
-        std::fclose(f);
-        if(m!=iceSize) return false;
-        f=std::fopen("src/inertia.bin","rb");
-        if(!f) return false;
-        const auto ni=std::fread(inertia.data(),2,w*h,f);
-        std::fclose(f);
-        if(ni!=w*h) return false;
-#endif
+    void derive() {
         // Derive slopes and a restrained reflectance proxy from measured
         // elevation. No satellite colour image is implied. The slopes are
         // enhanced for relief legibility at orbital scale.
@@ -90,7 +46,6 @@ struct Atlas {
                                     float(tone),float(z*.001)};
             }
         }
-        return true;
     }
     struct Cell { int i,j; double u,v; };
     static Cell cell(double lon,double lat) {
@@ -111,20 +66,6 @@ struct Atlas {
         return lerp(lerp(material[idx(i,j)],material[idx(i+1,j)],float(u)),
                     lerp(material[idx(i,j+1)],material[idx(i+1,j+1)],float(u)),float(v));
     }
-    void select(double longitude) {
-        if(surveyLon==longitude) return;
-        surveyLon=longitude;
-        selectCaves(longitude);
-        ++surveyId;
-        if(longitude<0) { survey=heights; return; }
-        const Track track(longitude);
-        for(int i=0;i<count;++i) {
-            const Vec p=track.at(i*step);
-            section[i]=short(round(elevation(p.longitude(),p.latitude())));
-        }
-        survey=section;
-    }
 };
-inline Atlas atlas;
-
+const Atlas& atlas();
 } // namespace mars

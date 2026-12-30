@@ -1,5 +1,6 @@
+#include "../src/resources.hpp"
 #include "co2.hpp"
 int main() {
-    assert(mars::atlas.load());
+    assert(mars::loadPlanet());
     mars::testco2::check();
 }

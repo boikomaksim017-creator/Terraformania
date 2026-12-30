@@ -72,7 +72,7 @@ struct Card {
         }
         if(q.globe || q.part==Part::surface || more || pinned) row(L"Место",place(q.p),muted);
         if(q.part==Part::surface) {
-            const double elevation=atlas.elevation(q.p.longitude(),q.p.latitude());
+            const double elevation=atlas().elevation(q.p.longitude(),q.p.latitude());
             if(f!=Field::liquid) metric(L"Жидкая вода",c.liquid,L"кг/м²",teal);
             if(f!=Field::height) metric(L"Высота MOLA",elevation,L"м");
             if(f==Field::none || more) metric(L"Грунт",c.ground-273.15,L"°C",orange);
@@ -80,9 +80,9 @@ struct Card {
             if(more) {
                 const auto p=q.p;
                 const double lon=p.longitude(),lat=p.latitude(),d=tau/Atlas::w;
-                const double east=(atlas.elevation(lon+d,lat)-atlas.elevation(lon-d,lat))/
+                const double east=(atlas().elevation(lon+d,lat)-atlas().elevation(lon-d,lat))/
                                   (2.*radius*d*fmax(1.e-8,cos(lat)));
-                const double north=(atlas.elevation(lon,lat+d)-atlas.elevation(lon,lat-d))/(2.*radius*d);
+                const double north=(atlas().elevation(lon,lat+d)-atlas().elevation(lon,lat-d))/(2.*radius*d);
                 const double pressure=Mixture(c.gas).pressure();
                 const auto& layer=c.layers[0];
                 metric(L"Давление пара",pressure*Mixture(layer.gas).fraction(layer.gas[Vapour],Vapour),L"Па");

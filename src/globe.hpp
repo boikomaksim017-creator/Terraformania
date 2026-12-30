@@ -5,7 +5,7 @@ inline Pixel pack(double r,double g,double b) {
     return (Pixel(saturate(r)*255+.5)<<16)|(Pixel(saturate(g)*255+.5)<<8)|Pixel(saturate(b)*255+.5);
 }
 inline Pixel globeColour(Vec p,double mu,const Sun& sun,const Sky& sky) {
-    const auto m=atlas.sample(p);
+    const auto m=atlas().sample(p);
     const double axial=fmax(.00001,sqrt(p.x*p.x+p.y*p.y));
     const Vec east{-p.y/axial,p.x/axial,0.},north{-p.z*p.x/axial,-p.z*p.y/axial,axial};
     const double light=p.dot(sun.dir);

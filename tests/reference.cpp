@@ -1,12 +1,13 @@
 // Build once with the unmodified v0.19.0 headers and once with the current
 // implementation. Compare the complete format-15 files on the same host.
+#include "../src/resources.hpp"
 #include "../src/save.hpp"
 #include <cassert>
 #include <cstdio>
 #include <string>
 using namespace mars;
 int main(int argc,char** argv) {
-    assert(argc==2 && atlas.load());
+    assert(argc==2 && loadPlanet());
     const std::string prefix=argv[1];
     Save s;
     auto& w=s.world;

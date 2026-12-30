@@ -127,12 +127,12 @@ struct Climate {
         const Site& cell=grid()[index];
         Column c=cells[index];
         const Mixture mix(c.gas);
-        const double dz=atlas.elevation(lon,lat)-cell.elevation;
+        const double dz=atlas().elevation(lon,lat)-cell.elevation;
         const double ratio=exp(-gravity*dz*mix.molar()/(gasConstant*c.air));
         for(auto& l:c.layers) for(double& gas:l.gas) gas*=ratio;
         c.collectAir();
         c.pending=c.sunlight=0.;
-        const double ti=atlas.thermalInertia(lon,lat);
+        const double ti=atlas().thermalInertia(lon,lat);
         const double mantle=polarSample(sheet.h,point)*(c.bulk>0. ? c.sheetMass()/c.bulk : 0.);
         c.bulk=mantle*densityIce;
         c.loss=0.;

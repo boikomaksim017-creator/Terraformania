@@ -10,7 +10,7 @@ inline void checkInstruments(const mars::World& world) {
     const auto& state=world.climate;
     const auto before=state.budget();
     const auto& hall=caverns()[0];
-    atlas.select(hall.site.longitude());
+    selectSection(hall.site.longitude());
     fields.update(state,Chart::temperature);
     Camera camera;
     camera.x=wrap(hall.site.latitude()*radius);
@@ -78,7 +78,7 @@ inline void checkInstruments(const mars::World& world) {
     ui.togglePin(ui.x,ui.y);
     assert(!ui.pin.valid());
     orbit.enabled=false;
-    atlas.select(-1.);
+    selectSection(-1.);
     fields.update(state,Chart::buried);
     camera=Camera{}; camera.span=120.; camera.shift=-.25;
     ui.y=330; ui.expanded=true;

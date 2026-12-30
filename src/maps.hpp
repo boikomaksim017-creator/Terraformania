@@ -1,5 +1,6 @@
 #pragma once
 #include "climate.hpp"
+#include "terrain.hpp"
 
 namespace mars {
 enum class Chart { natural,temperature,pressure,humidity,soil,water,dry,buried };
@@ -48,7 +49,7 @@ struct ClimateMap {
         bool changed=false;
         for(int i=0;i<count;++i) {
             const auto p=track.at(i*step);
-            const double shift=polarSample(glacier,p)-polarSample(atlas.polar,p);
+            const double shift=polarSample(glacier,p)-polarSample(atlas().polar,p);
             if(fabs(shift-sheetLift[i])>.0001) {
                 sheetLift[i]=shift;
                 changed=true;

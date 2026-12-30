@@ -60,8 +60,8 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
     const auto b=climate.budget();
     const auto local=fields.section(p);
     const double glacier=polarSample(fields.glacier,p);
-    const double initial=polarSample(atlas.polar,p);
-    const double elevation=atlas.elevation(p.longitude(),p.latitude());
+    const double initial=polarSample(atlas().polar,p);
+    const double elevation=atlas().elevation(p.longitude(),p.latitude());
     const Mixture air(a.amount),total(b.gas);
     if(bed>=0) {
         const auto& g=c.strata;
@@ -231,7 +231,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
             text(728,y,1,color,true,L"%+.2f °C",temp(i));
         }
         rect(24,652,712,1,line);
-        const double inertia=atlas.thermalInertia(p.longitude(),p.latitude());
+        const double inertia=atlas().thermalInertia(p.longitude(),p.latitude());
         const auto medium=c.medium(inertia>0. ? inertia : grid()[cellIndex(p.longitude(),p.latitude())].inertia);
         const int edge=depth ? depth : 1;
         const double mid=.5*(soil::z[edge-1]+soil::z[edge]);
@@ -389,7 +389,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         else text(24,646,0,ink,false,L"В этой ячейке расчётная скорость течения равна нулю.");
         text(24,672,3,grey,false,L"В основе толщины лежит оцифрованная карта отложений. Пылевые прослойки смоделированы.");
     } else {
-        const double ti=atlas.thermalInertia(p.longitude(),p.latitude());
+        const double ti=atlas().thermalInertia(p.longitude(),p.latitude());
         const auto& cell=grid()[cellIndex(p.longitude(),p.latitude())];
         const double inertia=ti>0. ? ti : cell.inertia;
         const auto radiation=ir::transfer(c,Mixture(c.gas));

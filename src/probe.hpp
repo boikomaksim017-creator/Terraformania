@@ -184,7 +184,7 @@ struct Sample {
         const bool exterior=a==Part::air || surface;
         switch(f) {
         case Field::temp: return where.globe ? c.nearAir-273.15 : temperature()-273.15;
-        case Field::height: return atlas.elevation(where.p.longitude(),where.p.latitude())-where.depth;
+        case Field::height: return atlas().elevation(where.p.longitude(),where.p.latitude())-where.depth;
         case Field::pressure:
             if(a==Part::gas) return zone().pressure(chamber());
             if(surface) return Mixture(c.gas).pressure();

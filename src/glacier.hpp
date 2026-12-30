@@ -20,9 +20,9 @@ inline const std::vector<IceSite>& iceGrid() {
             const double lon=(i%iceW+.5)*deg;
             const double lat=(tau*.25-a)*(i<iceSize/2 ? 1 : -1);
             const double area=radius*radius*deg*2.*sin(a)*sin(.5*iceStep);
-            const double surface=atlas.elevation(lon,lat);
+            const double surface=atlas().elevation(lon,lat);
             result[i]={cellIndex(lon,lat),area,radius*deg*sin(a),radius*deg*sin(a+.5*iceStep),
-                       surface-atlas.polar[i]};
+                       surface-atlas().polar[i]};
         }
         return result;
     }();
@@ -46,7 +46,7 @@ inline double polarSample(const Array& value,Vec p) {
 struct Glacier {
     // Metres of ice equivalent. Bed = original MOLA surface - radar thickness.
     std::vector<double> h;
-    Glacier():h(atlas.polar.begin(),atlas.polar.end()) {}
+    Glacier():h(atlas().polar.begin(),atlas().polar.end()) {}
     void collect(std::vector<Column>& cells) const {
         const auto& sites=iceGrid();
         for(auto& c:cells) c.bulk=c.fraction=0.;

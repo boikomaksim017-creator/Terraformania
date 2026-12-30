@@ -1,3 +1,4 @@
+#include "../src/resources.hpp"
 #include "../src/ground.hpp"
 #include <algorithm>
 #include <cassert>
@@ -88,7 +89,6 @@ void checkShadows() {
 }
 
 void checkGeology() {
-    assert(atlas.load());
     const Outcrop lake=Outcrop::at(radial(77.6*deg,18.4*deg));
     const Outcrop lava=Outcrop::at(radial(244.*deg,9.*deg));
     assert(lava.volcanic>.95 && lake.sedimentary>.95);
@@ -101,8 +101,8 @@ void checkGeology() {
     assert(frequency(lava,RockType::basalt)>frequency(lake,RockType::basalt));
     craters={{0.,0.,12.}};
     auto rim=lava,bowl=lava;
-    rim.ejecta(length-6.);
-    bowl.ejecta(0.);
+    Geology::ejecta(rim,length-6.);
+    Geology::ejecta(bowl,0.);
     assert(rim.exposure>lava.exposure && bowl.exposure==0.);
     assert(frequency(rim,RockType::breccia)>frequency(lava,RockType::breccia));
     craters.clear();
@@ -121,7 +121,7 @@ void checkGeology() {
     }
     assert(tharsis>caveCount/2);
     const auto& c=caverns()[0];
-    atlas.select(c.site.longitude());
+    selectSection(c.site.longitude());
     Camera camera;
     camera.x=wrap(c.site.latitude()*radius);
     camera.span=1.;
@@ -138,13 +138,14 @@ void checkGeology() {
     const auto day=caveLight(v,0.,1.,Sun(),1.,1.);
     const auto night=caveLight(v,0.,1.,Sun(.5*solSeconds),1.,0.);
     assert(day.floorLight>night.floorLight);
-    atlas.select(positive(c.site.longitude()+tau*.5));
+    selectSection(positive(c.site.longitude()+tau*.5));
     assert(fabs(cavityAt(wrap(length*.5-camera.x)).floor-v.floor)<1.e-6);
-    atlas.select(-1.);
+    selectSection(-1.);
     std::printf("%d model caves, %d in Tharsis longitudes, %d floor fragments.\n",caveCount,tharsis,stones);
 }
 
 int main() {
+    assert(loadPlanet());
     checkShadows();
     checkIceMargin();
     Surface a,b;

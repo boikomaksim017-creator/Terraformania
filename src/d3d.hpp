@@ -146,14 +146,14 @@ class DirectRenderer {
     }
     bool globeResources() {
         if(map && sampler) return true;
-        if(atlas.material.empty()) return false;
+        if(atlas().material.empty()) return false;
         D3D11_TEXTURE2D_DESC t{};
         t.Width=Atlas::w; t.Height=Atlas::h;
         t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
         t.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
         t.Usage=D3D11_USAGE_IMMUTABLE;
         t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA initMap{atlas.material.data(),UINT(Atlas::w*sizeof(Material)),0};
+        D3D11_SUBRESOURCE_DATA initMap{atlas().material.data(),UINT(Atlas::w*sizeof(Material)),0};
         ComPtr<ID3D11Texture2D> texture;
         if(FAILED(device->CreateTexture2D(&t,&initMap,&texture)) ||
            FAILED(device->CreateShaderResourceView(texture.Get(),nullptr,&map))) return false;

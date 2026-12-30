@@ -1,4 +1,10 @@
 #pragma once
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "grid.hpp"
 #include "co2.hpp"
 #include <d3d11.h>
@@ -80,7 +86,7 @@ public:
         s.Buffer.NumElements=entries;
         if(FAILED(device->CreateShaderResourceView(planck.Get(),&s,weights.GetAddressOf()))) return Status::memory;
         float table[entries];
-        for(unsigned j=0;j<entries;++j) table[j]=float(ir::tables.planck[j/ir::bands][j%ir::bands]);
+        for(unsigned j=0;j<entries;++j) table[j]=float(ir::tables().planck[j/ir::bands][j%ir::bands]);
         ctx->UpdateSubresource(planck.Get(),0,nullptr,table,0,0);
         ctx->CSSetShaderResources(1,1,weights.GetAddressOf());
         ctx->CSSetShader(shader.Get(),nullptr,0);

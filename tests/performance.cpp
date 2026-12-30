@@ -1,8 +1,10 @@
+#include "../src/resources.hpp"
 #include "../src/ground.hpp"
 #include "../src/instruments.hpp"
 #include "../src/globe.hpp"
 #include "../src/world.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -34,7 +36,7 @@ int main() {
     if(!report) return 1;
     report<<"### Mars v0.19.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
           <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
-    if(!atlas.load()) return 1;
+    if(!loadPlanet()) return 1;
     World world;
     fields.update(world.climate,Chart::natural);
     Surface s;
@@ -70,7 +72,7 @@ int main() {
         return s.pixels[i*3813];
     });
     const auto& cave=caverns()[0];
-    atlas.select(cave.site.longitude());
+    selectSection(cave.site.longitude());
     fields.updateTrack();
     camera.x=wrap(cave.site.latitude()*radius);
     camera.span=cave.span(); camera.shift=-.30;
@@ -95,7 +97,7 @@ int main() {
         return s.pixels[i*3813];
     });
     fields.update(world.climate,Chart::natural);
-    atlas.select(357.82*deg);
+    selectSection(357.82*deg);
     fields.updateTrack();
     camera.x=81.01*deg*radius;
     camera.span=2650.; camera.shift=-.295;

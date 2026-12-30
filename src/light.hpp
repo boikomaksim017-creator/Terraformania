@@ -1,6 +1,6 @@
 #pragma once
 #include "maps.hpp"
-#include "geology.hpp"
+#include "gravel.hpp"
 #include <vector>
 
 namespace mars {
@@ -165,7 +165,7 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
                               1.1*sin(u/207.+.65*sin(v/320.));
             strain+=.016*sin(u/1450.+v/3100.)+.005*sin(v/290.);
             const double erosion=relief.height(site)-measuredHeight(site);
-            datum=fold-erosion*.76-(h-polarSample(atlas.polar,pos))-depth.water+h;
+            datum=fold-erosion*.76-(h-polarSample(atlas().polar,pos))-depth.water+h;
         }
         out[x]={float(lit),float(soil),float(air),float(low*toward*toward*(1.-smooth(cam.span/100000.))),
                 float(scale*depth.water),float(scale*depth.dry),float(datum),

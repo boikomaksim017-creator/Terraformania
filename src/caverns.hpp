@@ -106,31 +106,4 @@ inline const std::vector<Cavern>& caverns() {
 
 // Only the render thread selects a section. The climate uses the immutable
 // planet-wide catalogue directly, irrespective of the selected meridian.
-struct CaveCut { int id; double x,offset,north,east; };
-inline std::vector<CaveCut> caveCuts;
-inline void selectCaves(double lon) {
-    caveCuts.clear();
-    const Track track(lon);
-    const Vec normal=cross(track.a,track.b);
-    for(int id=0;id<caveCount;++id) {
-        const auto& c=caverns()[id];
-        const double off=radius*c.site.dot(normal);
-        if(fabs(off)>=c.major) continue;
-        const double x=positive(atan2(c.site.dot(track.b),c.site.dot(track.a)))*radius;
-        const auto t=track.tangentAt(x);
-        caveCuts.push_back({id,x,off,t.dot(c.north),t.dot(c.east)});
-    }
-}
-inline VoidSpan cavityAt(double x) {
-    for(const auto& cut:caveCuts) {
-        const auto& c=caverns()[cut.id];
-        const double dx=remainder(x-cut.x,length);
-        if(fabs(dx)>c.major) continue;
-        // The track normal points west for a northbound cut.
-        const auto v=c.section(cut.id,dx*cut.north-cut.offset*cut.east,
-                                      dx*cut.east+cut.offset*cut.north);
-        if(v.id>=0) return v;
-    }
-    return {};
-}
 } // namespace mars

@@ -1,12 +1,13 @@
 // Optional long experiment. Run from repository root with multiplier
 // 1, 2, 3 or 5 and 0 for hourly integration or 1 for the seasonal path.
+#include "../src/resources.hpp"
 #include "../src/world.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
 using namespace mars;
 int main(int argc,char** argv) {
-    if(argc!=3 || !atlas.load()) return 1;
+    if(argc!=3 || !loadPlanet()) return 1;
     const int factor=std::atoi(argv[1]);
     const bool fast=std::atoi(argv[2])!=0;
     if(factor!=1 && factor!=2 && factor!=3 && factor!=5) return 2;

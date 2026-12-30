@@ -1,3 +1,4 @@
+#include "../src/resources.hpp"
 #include "../src/save.hpp"
 #include "../src/maps.hpp"
 #include "geology.hpp"
@@ -151,7 +152,7 @@ static void checkGlaciers() {
     assert(fabs(north-821000.)<.08*821000. && fabs(south-1600000.)<200000.);
     assert(fabs(north-777883.)<5. && fabs(south-1793222.)<5.);
     // The thin ochre outline in panel e is not a second kilometre-high rim.
-    for(int row=45;row<=48;++row) assert(atlas.polar[row*iceW]<180);
+    for(int row=45;row<=48;++row) assert(atlas().polar[row*iceW]<180);
     assert(air.sheet.motion(radial(deg,-85.90*deg),air.cells).mmPerYear>0.);
     assert(Glacier::mobility(1000.,200.)>Glacier::mobility(1000.,165.));
     assert(Glacier::mobility(0.,190.)==0.);
@@ -343,15 +344,15 @@ static void checkSites(const World& scene,Vec point) {
     const auto before=scene.climate.budget();
     const auto a=radial(227.125*deg,17.375*deg),b=radial(227.875*deg,15.125*deg);
     assert(&scene.climate.at(a)==&scene.climate.at(b));
-    assert(fabs(atlas.thermalInertia(a.longitude(),a.latitude())-92.)<.001);
-    assert(fabs(atlas.thermalInertia(b.longitude(),b.latitude())-71.)<.001);
-    assert(atlas.thermalInertia(0.,0.)==atlas.thermalInertia(tau,0.));
+    assert(fabs(atlas().thermalInertia(a.longitude(),a.latitude())-92.)<.001);
+    assert(fabs(atlas().thermalInertia(b.longitude(),b.latitude())-71.)<.001);
+    assert(atlas().thermalInertia(0.,0.)==atlas().thermalInertia(tau,0.));
     const auto sample=[&](Vec p) {
         const auto local=scene.climate.local(p,scene.seconds());
         assert(local.valid());
         const double pressure=Mixture(local.gas).pressure();
         std::printf("MOLA %.0f m, pressure %.2f Pa, ground %.2f C, low air %.2f C\n",
-            atlas.elevation(p.longitude(),p.latitude()),pressure,local.ground-273.15,layerAt(local,0).temperature-273.15);
+            atlas().elevation(p.longitude(),p.latitude()),pressure,local.ground-273.15,layerAt(local,0).temperature-273.15);
         return local;
     };
     auto peak=sample(a),slope=sample(b),basin=sample(radial(70.*deg,-42.*deg));
@@ -432,7 +433,7 @@ static void compareSeason(const World& cpu,const World& hybrid) {
 }
 
 int main() {
-    assert(atlas.load());
+    assert(loadPlanet());
     checkSoil();
     checkGeology();
     checkSpectrum();
@@ -567,7 +568,7 @@ int main() {
     assert(highest-lowest>15 && lowest>350 && highest<820 && maxRH<=1.001);
     // Camera motion and section changes must not reinitialize global physics.
     const auto frozen=w.climate.cells;
-    atlas.select(1.7); atlas.select(-1.);
+    selectSection(1.7); selectSection(-1.);
     for(int i=0;i<cellCount;++i) {
         const auto& c=w.climate.cells[i];
         assert(c.strata.water()==frozen[i].strata.water() && c.strata.stone==frozen[i].strata.stone);
@@ -581,7 +582,7 @@ int main() {
     assert(std::filesystem::remove(path));
     src.world.integrate(15000); dst.world.integrate(15000);
     assert(src.world.climate.sheet.h==dst.world.climate.sheet.h);
-    assert(!std::equal(w.climate.sheet.h.begin(),w.climate.sheet.h.end(),atlas.polar.begin()));
+    assert(!std::equal(w.climate.sheet.h.begin(),w.climate.sheet.h.end(),atlas().polar.begin()));
     Save bad=dst;
     bad.world.climate.cells[2].layers[4].temperature=-5.;
     assert(!storage::write(path,bad));

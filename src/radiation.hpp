@@ -36,23 +36,7 @@ struct Tables {
     std::vector<Row> optical;
     double cia[6][knots][bands]{};
     Spectrum planck[planckSize]{};
-    bool load() {
-        if(!optical.empty()) return true;
-        std::vector<Raw> input(1);
-        Raw& raw=input[0];
-#ifdef _WIN32
-        auto res=FindResourceW(nullptr,MAKEINTRESOURCEW(104),MAKEINTRESOURCEW(10));
-        if(!res || SizeofResource(nullptr,res)!=sizeof(Raw)) return false;
-        const void* src=LockResource(LoadResource(nullptr,res));
-        if(!src) return false;
-        memcpy(&raw,src,sizeof(Raw));
-#else
-        auto f=std::fopen("src/spectra.bin","rb");
-        if(!f) return false;
-        bool ok=std::fread(&raw,sizeof(Raw),1,f)==1 && std::fgetc(f)==EOF;
-        std::fclose(f);
-        if(!ok) return false;
-#endif
+    void derive(const Raw& raw) {
         memcpy(cia,raw.cia,sizeof(cia));
         optical.resize(8*knots*knots*bins);
         for(int i=0;i<8;++i) for(int t=0;t<knots;++t) for(int p=0;p<knots;++p) {
@@ -78,7 +62,6 @@ struct Tables {
             }
             planck[t][b]=sum*(1.438776877/t)*15./pow(.5*tau,4.);
         }
-        return true;
     }
     void addGas(Spectrum& depth,int i,Axis t,Axis p,double mass) const {
         if(mass<=0.) return;
@@ -96,7 +79,7 @@ struct Tables {
         }
     }
 };
-inline Tables tables;
+const Tables& tables();
 
 // Random overlap, with one equivalent path per species. Using the full
 // absorber path once avoids counting the same saturated line eight times.
@@ -115,7 +98,7 @@ inline Slabs absorption(const Column& c,const Mixture& mix) {
             pressure+=weights[j]*grid.mid[j];
         }
         Spectrum line{};
-        tables.addGas(line,i,interval(temps,temperature),interval(pressures,pressure*mix.pressure()),
+        tables().addGas(line,i,interval(temps,temperature),interval(pressures,pressure*mix.pressure()),
                       diffusivity*c.gas[id]);
         for(int j=0;j<layerCount;++j)
             for(int b=0;b<bands;++b) depth[j][b]+=weights[j]*line[b];
@@ -131,7 +114,7 @@ inline Slabs absorption(const Column& c,const Mixture& mix) {
             const Gas x=pairs[i][0],y=pairs[i][1];
             if(!l.gas[x] || !l.gas[y]) continue;
             const double path=factor*(l.gas[x]/gases[x].molar)*(l.gas[y]/gases[y].molar);
-            const auto& k=tables.cia[i];
+            const auto& k=tables().cia[i];
             for(int b=0;b<bands;++b)
                 depth[j][b]+=path*((1.-t.weight)*k[t.index][b]+t.weight*k[t.index+1][b]);
         }
@@ -144,7 +127,7 @@ inline Spectrum fractions(double temp) {
     const double ratio=saturate(temp-index);
     Spectrum f;
     for(int b=0;b<bands;++b)
-        f[b]=(1.-ratio)*tables.planck[index][b]+ratio*tables.planck[index+1][b];
+        f[b]=(1.-ratio)*tables().planck[index][b]+ratio*tables().planck[index+1][b];
     return f;
 }
 

@@ -26,7 +26,7 @@ struct Plan {
     double area=0.,mouth=0.,elevation=0.;
     std::array<std::array<std::array<float,patches>,sectors>,rings> rays{};
     explicit Plan(const Cavern& c):mouth(c.aperture()) {
-        elevation=atlas.elevation(c.site.longitude(),c.site.latitude());
+        elevation=atlas().elevation(c.site.longitude(),c.site.latitude());
         constexpr int nx=72,ny=36;
         constexpr double du=2./nx,dv=2./ny;
         const double dx=c.major*du,dy=c.minor*dv;

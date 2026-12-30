@@ -25,7 +25,7 @@ struct Device final : co2::Backend,co2::Constants {
     static float abs(float a) { return std::abs(a); }
     static float exp(float a) { return std::exp(a); }
     static float log(float a) { return std::log(a); }
-    static float weight(uint j) { return float(ir::tables.planck[j/ir::bands][j%ir::bands]); }
+    static float weight(uint j) { return float(ir::tables().planck[j/ir::bands][j%ir::bands]); }
 #define CYCLE
 #define EACH
 #define ARG const Input&
