@@ -3,8 +3,8 @@
 #ifdef MARS_019
 #include "save.hpp"
 #else
-#include "../src/resources.hpp"
-#include "../src/save.hpp"
+#include "../src/platform/resources.hpp"
+#include "../src/storage/save.hpp"
 #endif
 #include <cassert>
 #include <string>

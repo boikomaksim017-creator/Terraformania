@@ -1,7 +1,7 @@
 // Optional long experiment. Run from repository root with multiplier
 // 1, 2, 3 or 5 and 0 for hourly integration or 1 for the seasonal path.
-#include "../src/resources.hpp"
-#include "../src/world.hpp"
+#include "../src/platform/resources.hpp"
+#include "../src/sim/core/world.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>

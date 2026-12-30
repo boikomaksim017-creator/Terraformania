@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/maps.hpp"
+#include "../src/view/maps.hpp"
 #include <cassert>
 #include <cstdio>
 

@@ -1,12 +1,12 @@
-#include "../src/resources.hpp"
+#include "../src/platform/resources.hpp"
 #include "instruments.hpp"
-#include "../src/session.hpp"
-#include "../src/save.hpp"
+#include "../src/runtime/session.hpp"
+#include "../src/storage/save.hpp"
 #include "caves.hpp"
 #include "memory.hpp"
 #include "water.hpp"
 #include "thermal.hpp"
-#include "../src/ground.hpp"
+#include "../src/render/ground.hpp"
 #include <cassert>
 #include <chrono>
 #include <fstream>

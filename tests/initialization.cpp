@@ -1,5 +1,5 @@
-#include "../src/world.hpp"
-#include "../src/resources.hpp"
+#include "../src/sim/core/world.hpp"
+#include "../src/platform/resources.hpp"
 #include <cassert>
 #include <stdexcept>
 #include <cstdio>

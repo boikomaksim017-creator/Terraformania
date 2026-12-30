@@ -19,12 +19,12 @@
 
 | Задача | Где менять | Где проверять |
 | --- | --- | --- |
-| Вращение, орбита, освещение, координаты | `src/astro.hpp`, `src/atlas.hpp`, `src/light.hpp` | `tests/planet.cpp` |
-| Рельеф, камни, камера и масштаб | `src/terrain.hpp`, `src/ground.hpp`, `src/scale.hpp` | `tests/relief.cpp`, `tests/ground.cpp`, `tests/scale.cpp` |
-| Ход времени, потоки и сохранения | `src/world.hpp`, `src/save.hpp` | `tests/engine.cpp`, `tests/planet.cpp` |
-| Состав атмосферы, вода и полярные шапки | `src/air.hpp`, `src/climate.hpp` | `tests/climate.cpp` |
-| Глобус, карты, Direct3D и шейдеры | `src/globe.hpp`, `src/maps.hpp`, `src/d3d.hpp`, `src/shaders.hpp` | `ci/frames.cpp`, `tests/performance.cpp` |
-| Управление, окно и панель атмосферы | `src/main.cpp`, `src/panel.hpp` | `ci/smoke.ps1`, `ci/frames.cpp` |
+| Вращение, орбита, освещение, координаты | `src/sim/core/astro.hpp`, `src/sim/planet/atlas.hpp`, `src/render/light.hpp` | `tests/planet.cpp` |
+| Рельеф, камни, камера и масштаб | `src/view/terrain.hpp`, `src/render/ground.hpp`, `src/view/scale.hpp` | `tests/relief.cpp`, `tests/ground.cpp`, `tests/scale.cpp` |
+| Ход времени, потоки и сохранения | `src/sim/core/world.hpp`, `src/storage/save.hpp` | `tests/engine.cpp`, `tests/planet.cpp` |
+| Состав атмосферы, вода и полярные шапки | `src/sim/atmosphere/air.hpp`, `src/sim/step/climate.hpp` | `tests/climate.cpp` |
+| Глобус, карты, Direct3D и шейдеры | `src/render/globe.hpp`, `src/view/maps.hpp`, `src/render/d3d.hpp`, `src/render/shaders.hpp` | `ci/frames.cpp`, `tests/performance.cpp` |
+| Управление, окно и панель атмосферы | `src/app/win32/main.cpp`, `src/ui/panel.hpp` | `ci/smoke.ps1`, `ci/frames.cpp` |
 
 ## Физическая модель
 
@@ -54,7 +54,7 @@
 
 Разделяй ручной файл `world.mars` и автосохранение `auto.mars` в `%LOCALAPPDATA%\Terraformania`. Записывай через временный файл. Проверяй версию, размер, контрольную сумму и диапазоны значений до замены мира. Сохраняй повреждённое автосохранение для восстановления.
 
-При изменении формата подними его версию в `src/save.hpp`. Сохрани чтение прежних форматов и создание резервной копии перед первой перезаписью. В тесте продолжи один и тот же расчёт из памяти и после загрузки с диска, затем сравни состояния. Проверь миграцию и отказ при повреждении файла. Для тестов используй временный профиль.
+При изменении формата подними его версию в `src/storage/save.hpp`. Сохрани чтение прежних форматов и создание резервной копии перед первой перезаписью. В тесте продолжи один и тот же расчёт из памяти и после загрузки с диска, затем сравни состояния. Проверь миграцию и отказ при повреждении файла. Для тестов используй временный профиль.
 
 ## Сборка и проверка
 

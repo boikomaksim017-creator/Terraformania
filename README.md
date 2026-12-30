@@ -382,7 +382,7 @@ Direct3D 11 рисует небо, рельеф, грунт, камни, лин�
 
 Исходный профиль (Home) содержит 11 520 измерений высоты из [NASA PDS, MOLA MEGDR](https://pds-geosciences.wustl.edu/missions/mgs/megdr.html) с шагом около 1,85 км. Высота в каждой опорной точке сохранена. Холмы, мелкие впадины, камни и гравий между точками создаются процедурно. Их расположение зависит от координат и сохраняется при перемещении камеры, изменении масштаба и повторном запуске.
 
-Данные находятся в [src/profile.inc](src/profile.inc). Форму и высоту неровностей можно менять в массиве `Relief::bands` в [src/terrain.hpp](src/terrain.hpp), распределение камней — в `Ground::layers` в [src/ground.hpp](src/ground.hpp). В [README.txt](README.txt) приведены координаты разреза и описание исходных данных.
+Данные находятся в [src/profile.inc](src/profile.inc). Форму и высоту неровностей можно менять в массиве `Relief::bands` в [src/view/terrain.hpp](src/view/terrain.hpp), распределение камней — в `Ground::layers` в [src/render/ground.hpp](src/render/ground.hpp). В [README.txt](README.txt) приведены координаты разреза и описание исходных данных.
 
 ## Автоматические сборки Windows x64
 

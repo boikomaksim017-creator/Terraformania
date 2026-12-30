@@ -1,4 +1,4 @@
-#include "../src/scale.hpp"
+#include "../src/view/scale.hpp"
 #include <cassert>
 #include <cstdio>
 

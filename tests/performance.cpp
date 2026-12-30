@@ -1,8 +1,8 @@
-#include "../src/resources.hpp"
-#include "../src/ground.hpp"
-#include "../src/instruments.hpp"
-#include "../src/globe.hpp"
-#include "../src/session.hpp"
+#include "../src/platform/resources.hpp"
+#include "../src/render/ground.hpp"
+#include "../src/view/instruments.hpp"
+#include "../src/render/globe.hpp"
+#include "../src/runtime/session.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -11,7 +11,7 @@
 #include <cassert>
 
 #ifdef _WIN32
-#include "../src/co2_benchmark.hpp"
+#include "../src/tools/co2_benchmark.hpp"
 #endif
 using namespace mars;
 using Clock=std::chrono::steady_clock;

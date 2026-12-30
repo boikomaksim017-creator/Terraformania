@@ -1,4 +1,4 @@
-#include "../src/terrain.hpp"
+#include "../src/view/terrain.hpp"
 #include <cassert>
 #include <cstdio>
 

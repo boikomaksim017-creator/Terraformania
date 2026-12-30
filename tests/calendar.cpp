@@ -1,7 +1,7 @@
 // Independent endpoints are different numerical plans. Polling a fixed
 // endpoint must never turn it into two independent calendar requests.
-#include "../src/resources.hpp"
-#include "../src/world.hpp"
+#include "../src/platform/resources.hpp"
+#include "../src/sim/core/world.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>

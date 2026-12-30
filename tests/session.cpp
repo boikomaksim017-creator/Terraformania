@@ -1,6 +1,6 @@
-#include "../src/resources.hpp"
-#include "../src/session.hpp"
-#include "../src/save.hpp"
+#include "../src/platform/resources.hpp"
+#include "../src/runtime/session.hpp"
+#include "../src/storage/save.hpp"
 #include <cassert>
 #include <cstdio>
 

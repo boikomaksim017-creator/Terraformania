@@ -1,10 +1,10 @@
 #pragma once
-#include "../src/save.hpp"
-#include "../src/session.hpp"
+#include "../src/storage/save.hpp"
+#include "../src/runtime/session.hpp"
 #include <cassert>
 #include <cstdio>
 #ifdef _WIN32
-#include "../src/co2_d3d.hpp"
+#include "../src/compute/d3d11/co2_d3d.hpp"
 #endif
 
 namespace mars::testco2 {
@@ -29,7 +29,7 @@ struct Device final : co2::Backend,co2::Constants {
 #define CYCLE
 #define EACH
 #define ARG const Input&
-#include "../src/column.hlsl"
+#include "../src/compute/d3d11/column.hlsl"
 #undef ARG
 #undef EACH
 #undef CYCLE

@@ -1,5 +1,5 @@
-#include "../src/resources.hpp"
-#include "../src/ground.hpp"
+#include "../src/platform/resources.hpp"
+#include "../src/render/ground.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>

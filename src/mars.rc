@@ -2,4 +2,4 @@
 102 RCDATA "polar.bin"
 103 RCDATA "inertia.bin"
 104 RCDATA "spectra.bin"
-105 RCDATA "column.hlsl"
+105 RCDATA "compute/d3d11/column.hlsl"

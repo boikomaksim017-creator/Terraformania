@@ -1,6 +1,6 @@
 #pragma once
-#include "../src/world.hpp"
-#include "../src/instruments.hpp"
+#include "../src/sim/core/world.hpp"
+#include "../src/view/instruments.hpp"
 #include <cassert>
 
 inline void checkInstruments(const mars::World& world) {

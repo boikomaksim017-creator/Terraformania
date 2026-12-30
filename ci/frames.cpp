@@ -1,6 +1,6 @@
 // Render with the game's camera, terrain and scale code, without desktop capture.
 #define NOMINMAX
-#include "../src/resources.hpp"
+#include "../src/platform/resources.hpp"
 #include <windows.h>
 #include <algorithm>
 using std::min;
@@ -9,9 +9,9 @@ using std::max;
 #undef min
 #undef max
 #include <cstdio>
-#include "../src/d3d.hpp"
-#include "../src/world.hpp"
-#include "../src/panel.hpp"
+#include "../src/render/d3d.hpp"
+#include "../src/sim/core/world.hpp"
+#include "../src/ui/panel.hpp"
 
 int main() {
     Gdiplus::GdiplusStartupInput input;

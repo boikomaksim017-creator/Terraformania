@@ -1,0 +1,275 @@
+#include "climate.hpp"
+
+namespace mars {
+void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
+                     Climate* planet,int column,double time,double gradientPa,PhaseTrace* trace,
+                     Pending* finalStep) {
+    double elapsed=0.;
+    while(elapsed<dt) {
+        const double left=dt-elapsed;
+        double step=left;
+        const double ice=c.ice+c.sheetMass(),t=c.skinT();
+        // Estimate proximity to an event from available surface power.
+        // Shorten the actual coupled step, retaining elapsed time,
+        // incident energy and the same horizontal world clock.
+        if(left>(c.liquid>0. ? 6. : 120.) && (ice>0. || c.liquid>0.)) {
+            const double power=.93*solarFlux*(1.-c.albedo())-ir::emissivity*ir::flux(t);
+            const double stored=ice*water::fusion+c.liquid*(latentH2O-water::fusion);
+            const double depth=sqrt(2.4*left/(densityIce*soil::waterCp));
+            // Frost shares its surface heat capacity with the rock.
+            // Exposed perennial ice has its own thermal boundary.
+            const double rock=c.strata.bed[0].capacity()*soil::dz(0)/soil::width(0);
+            const double shared=c.sheetMass()>0. && c.dry==0. ? 0. : rock;
+            const double active=shared+soil::waterCp*std::min(ice,densityIce*depth)+water::cp*c.liquid;
+            const double headroom=active*(water::melt(Mixture(c.gas).pressure())-t);
+            const double accuracy=.1*rock;
+            if(c.liquid>0. || (power>0. && power*left>=headroom && stored>accuracy)) {
+                const double crossing=power>0. ? headroom/power : left;
+                const double spent=power!=0. ? stored/fabs(power) : left;
+                const double limit=c.liquid>0. ? (c.sheetMass()>0. ? 60. : 6.) : 900.;
+                // Exhaustion follows warming. A short sublimation time
+                // alone does not force tiny steps long before the transition.
+                const double event=crossing>0. ? crossing : spent;
+                const double resolution=c.liquid>0. ? 6. : 120.;
+                step=std::min(left,std::max(resolution,std::min(limit,event)));
+            }
+        }
+        // Only the last independent substep may be deferred. Earlier
+        // phases must be committed before estimating the next duration.
+        const double mid=time+elapsed+.5*(step-dt);
+        if(finalStep && !trace && step==left) {
+            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,gradientPa);
+            return;
+        }
+        Pending one;
+        prepare(one,c,solarFlux,step,inertia,planet,column,mid,gradientPa);
+        finish(c,*one,one->phase.solve());
+        elapsed+=step;
+        if(trace) {
+            trace->seconds+=step;
+            trace->peak=std::max(trace->peak,c.liquid);
+            if(ice>0. && c.waterDepth()==0. && trace->gone<0.) trace->gone=trace->seconds;
+        }
+    }
+}
+
+void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
+                       Climate* planet,int column,double time,double gradientPa) {
+    Mixture mix(c.gas);
+    ir::Radiation lw(c,mix);
+    lw.downward(c,dt);
+    constexpr double absorption=.07;
+    for(int j=0;j<layerCount;++j) {
+        auto& l=c.layers[j];
+        l.temperature+=dt*(lw.heating[j]+absorption*solarFlux*sigmaGrid.part[j])/l.capacity();
+    }
+    const auto rocks=c.footprint();
+    const double shortwave=solarFlux*(1.-absorption);
+    const double reflected=shortwave*c.albedo(rocks);
+    const double solar=shortwave-reflected;
+    const double absorbed=solar-soil::drive(c,solar,dt);
+    const auto medium=c.medium(inertia);
+    double openings=rocks.area,undergroundIR=0.,redirected=0.;
+    if(planet && !caveCells()[column].empty()) {
+        const auto& cell=grid()[column];
+        const Sun sun(time);
+        const Sky sky(sun);
+
+        for(int id:caveCells()[column]) {
+            const auto& geom=caverns()[id];
+            const auto& plan=cave::plans()[id];
+            cave::Outside env(c,cell,plan.elevation,gradientPa,2.*geom.mouth);
+            cave::LightBudget beam(plan,geom,sun,sky,solarFlux>0. ? planet->illumination*absorbed/solarFlux : 0.);
+            // The illuminated portion of this cell cannot supply more
+            // than the absorbed shortwave energy still unallocated.
+            const double available=std::max(0.,(absorbed-shortwave*rocks.absorptance)*cell.area-redirected);
+            if(beam.power>available) {
+                for(auto& q:beam.watts) q*=available/beam.power;
+                beam.power=available;
+            }
+            openings+=plan.mouth/cell.area;
+            redirected+=beam.power;
+            undergroundIR+=planet->caves[id].exchange(plan,c,env,beam,lw.toGround(),dt,medium)/cell.area;
+            env.commit(c);
+        }
+        redirected/=cell.area;
+        mix=Mixture(c.gas);
+    }
+
+    const double lower=.56*sqrt(mix.pressure()/610.);
+    undergroundIR+=soil::stones(c,medium,shortwave,lw.down,lower,dt);
+    // The CO2 mantle is continuous. Once it is gone, expose separate
+    // water-ice and rock boundaries to radiation and gas exchange.
+    const bool separate=c.sheetMass()>0. && c.fraction>0. && c.dry==0.;
+    const double share=separate ? c.meltArea() : 0.;
+    const double patch=share*(1.-openings);
+    const double bare=(1.-openings)-patch;
+    const double light=std::max(0.,absorbed-redirected-shortwave*rocks.absorptance);
+    const double iceLight=light*(.49*share)/(.49*share+.78*(1.-share));
+    if(separate)
+        undergroundIR+=hydro::glacier(c,patch,iceLight+patch*lw.toGround(),lower,medium.heat[0],dt);
+    const double incoming=bare*lw.toGround()+light-iceLight;
+    slot.emplace(c,medium,lw,mix,dt,lower*(1.-share),solarFlux,reflected,
+                 undergroundIR,bare,incoming,separate,share);
+}
+
+double Climate::waterFactor(const Column& c,const co2::Equation& phase) {
+    return Mixture(c.layers.front().gas).moles*gases[Vapour].molar/(phase.mass*gravity);
+}
+
+void Climate::pack(const Column& c,const SurfaceStep& state,co2::Input& v) {
+    state.phase.pack(v);
+    v.surface=float(c.ground);
+    v.vapour=float(c.layers.front().gas[Vapour]);
+    v.kgPerPa=float(waterFactor(c,state.phase));
+    v.cover=float(c.dryCover());
+    v.frost=float(c.ice); v.sheet=float(c.sheetMass());
+    v.fraction=float(c.fraction); v.bound=float(c.bound);
+    v.extraIR=float(state.undergroundIR);
+    v.conduct=float(state.transport.surface);
+    v.reference=float(state.transport.reference);
+    for(int b=0;b<ir::bands;++b) v.beam[b]=float(state.lw.beam[b]);
+    for(int j=0;j<layerCount;++j) {
+        v.offset[j]=float(state.transport.offset[j]);
+        v.link[j]=float(state.transport.slope[j]);
+        v.capacity[j]=float(c.layers[j].capacity());
+        for(int b=0;b<ir::bands;++b)
+            v.absorb[j*ir::bands+b]=float(state.lw.absorptance[j][b]);
+    }
+}
+
+Climate::Solution Climate::surface(const Column& c,const co2::Equation& q,double moved,
+                        bool separate,double share,bool* complex) {
+    const double next=q.temperature(c.ground,moved*latentCO2);
+    const double pressure=q.mass*gravity-gravity*moved;
+    const double factor=waterFactor(c,q);
+    const double vapour=c.layers.front().gas[Vapour];
+    const bool phases=separate || c.liquid>0. ||
+        (c.ice>0. && (next>=water::melt(pressure) || saturationPa(next)>=pressure));
+    if(complex) *complex=phases;
+    const auto waterFlux=phases ? vertical::SurfaceWater{0.,
+        vertical::adsorb(c.bound,vapour,factor*saturationPa(next),1.-(1.-share)*(1.-c.dryCover()),q.dt)}
+        : vertical::surfaceWater(c,vapour,factor,next,q.derivative(next),q.dt);
+    return {q.temperature(next,moved*latentCO2+waterFlux.total()*latentH2O),waterFlux};
+}
+
+bool Climate::accept(const Column& c,const SurfaceStep& state,double moved,
+                   const co2::Result& r,Solution& solved,double& space) {
+    const auto& q=state.phase;
+    constexpr double maxK=.00025,maxFlux=.001,maxWater=1.e-7;
+    if(!r.valid() || state.separate || c.liquid>0. ||
+       r.dryT<water::coldLimit || r.surface<water::coldLimit ||
+       r.dryT>=water::critical || r.surface>=water::critical || r.space<0 ||
+       fabs(q.cost(r.dryT)-moved*latentCO2)>maxK*q.derivative(r.dryT) ||
+       fabs(q.cost(r.surface)-moved*latentCO2-(double(r.frost)+r.bound)*latentH2O)>
+           maxK*q.derivative(r.surface)) return false;
+    bool phases=false;
+    solved=surface(c,q,moved,false,0.,&phases);
+    if(phases) return false;
+    const auto& w=solved.water;
+    const double t=solved.temperature;
+    if(!(fabs(t-r.surface)<=maxK && fabs(w.frost-r.frost)<=maxWater &&
+         fabs(w.bound-r.bound)<=maxWater && w.frost>=-c.ice-c.sheetMass() &&
+         w.bound>=-c.bound && w.total()<=c.layers.front().gas[Vapour])) return false;
+    const double outgoing=state.undergroundIR+q.radiating*ir::flux(t);
+    const double sensible=state.transport.surface*(t-state.transport.reference);
+    if(fabs(r.outgoing-outgoing)>maxFlux || fabs(r.sensible-sensible)>maxFlux) return false;
+
+    // Start at the surface and subtract each layer's actual FP64 heat
+    // gain. The remaining beam, including the transparent tail, escapes.
+    // Compare with the independent spectral sum returned by the shader.
+    space=outgoing+(1.-ir::emissivity)*state.lw.down;
+    double air=t;
+    for(int j=0;j<layerCount;++j) {
+        air=state.transport.offset[j]+state.transport.slope[j]*air;
+        const double net=r.heating[j];
+        if(net < -ir::flux(air)-maxFlux || net>space+maxFlux ||
+           air+net*q.dt/c.layers[j].capacity()<=0.) return false;
+        space-=net;
+    }
+    return space>=0. && fabs(space-r.space)<=maxFlux;
+}
+
+bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result* estimate) {
+    auto& lw=state.lw;
+    auto& base=c.layers.front();
+    const auto& phase=state.phase;
+    const double dt=phase.dt;
+    Solution solved{};
+    double space=0.;
+    const bool used=estimate && accept(c,state,moved,*estimate,solved,space);
+    bool phases=false;
+    const bool separate=state.separate;
+    const double pressure=phase.mass*gravity-gravity*moved;
+    if(!used) solved=surface(c,phase,moved,separate,state.share,&phases);
+    const auto& waterFlux=solved.water;
+    const double next=solved.temperature;
+    const double eroded=fmax(0.,-waterFlux.frost-c.ice);
+    const double oldDry=c.dry/densityCO2,oldWater=c.waterDepth();
+    const double latent=moved*latentCO2+waterFlux.total()*latentH2O;
+    state.substrate.finish(c.subsurface,state.ground.finish(c,next));
+    state.transport.finish(c.layers,next);
+    const auto downHeat=lw.heating;
+    if(used) {
+        for(int j=0;j<layerCount;++j) lw.heating[j]+=estimate->heating[j];
+        lw.space=space;
+    } else lw.upward(c,state.undergroundIR+phase.radiating*ir::flux(next),dt);
+    for(int j=0;j<layerCount;++j) {
+        auto& l=c.layers[j];
+        l.temperature+=dt*(lw.heating[j]-downHeat[j])/l.capacity();
+    }
+    c.ground=next;
+    if(!separate) c.poolT=next;
+    c.core+=(next-c.core)*dt/(dt+50.*year);
+    c.loss=fmin(c.bulk,c.loss+eroded);
+    c.ice=fmax(0.,c.ice+waterFlux.frost);
+    c.bound+=waterFlux.bound;
+    const double oldAir=base.temperature;
+    if(waterFlux.bound>0.) c.boundT+=(oldAir-c.boundT)*waterFlux.bound/c.bound;
+    base.gas[Vapour]-=waterFlux.total();
+    if(waterFlux.bound<0.) base.temperature+=soil::waterCp*waterFlux.bound*(oldAir-c.boundT)/base.capacity();
+    if(c.bound>0.) soil::Reservoir{c.boundT,c.bound*soil::waterCp}.exchange({c.ground,state.heat},1.,dt);
+    const double lost=c.frost.water.resize(oldWater,c.waterDepth(),oldAir);
+    if(waterFlux.frost<0.) base.temperature+=soil::waterCp*
+        (lost*densityIce+waterFlux.frost*oldAir)/base.capacity();
+    c.dry+=moved;
+    double dryT=0.;
+    if(moved>0.) {
+        double rest=moved;
+        for(auto& l:c.layers) {
+            const double amount=fmin(rest,l.gas[CO2]);
+            dryT+=amount*l.temperature;
+            l.gas[CO2]-=amount;
+            rest-=amount;
+            if(rest<=0.) break;
+        }
+        dryT/=moved;
+    }
+    const double removed=c.frost.co2.resize(oldDry,c.dry/densityCO2,moved>0. ? dryT : oldAir);
+    if(moved<0.) {
+        base.gas[CO2]-=moved;
+        base.temperature+=gases[CO2].cp*(removed*densityCO2+moved*base.temperature)/base.capacity();
+    }
+    auto& ledger=c.meter;
+    ledger.seconds+=dt;
+    ledger.solar+=dt*state.solarFlux;
+    ledger.reflected+=dt*state.reflected;
+    ledger.outgoing+=dt*lw.space;
+    ledger.latent+=latent;
+    ledger.deposit+=fmax(0.,waterFlux.frost);
+    ledger.sublime+=fmax(0.,-waterFlux.frost);
+    ledger.dryIn+=fmax(0.,moved);
+    ledger.dryOut+=fmax(0.,-moved);
+    c.gas[CO2]-=moved;
+    c.gas[Vapour]-=waterFlux.total();
+    if(phases || (c.ice>0. && (c.ground>=water::melt(pressure) ||
+        *std::max_element(c.frost.water.t.begin(),c.frost.water.t.end())>=water::melt(pressure))))
+        hydro::surface(c,dt,state.heat,separate);
+    soil::diffuse(c,Mixture(c.gas).pressure(),dt);
+    vertical::remap(c.layers);
+    vertical::clouds(c,dt);
+    vertical::equilibrate(c);
+    return used;
+}
+
+} // namespace mars

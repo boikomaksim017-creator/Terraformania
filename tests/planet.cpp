@@ -1,7 +1,7 @@
-#include "../src/resources.hpp"
-#include "../src/save.hpp"
-#include "../src/globe.hpp"
-#include "../src/ground.hpp"
+#include "../src/platform/resources.hpp"
+#include "../src/storage/save.hpp"
+#include "../src/render/globe.hpp"
+#include "../src/render/ground.hpp"
 #include <cassert>
 #include <chrono>
 #include <fstream>
