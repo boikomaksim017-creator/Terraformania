@@ -17,17 +17,17 @@ using namespace mars;
 using Clock=std::chrono::steady_clock;
 static unsigned sample=0;
 template<class Work>
-bool measure(std::ofstream& report,const char* scene,double limit,Work work) {
+bool measure(std::ofstream& report,const char* scene,double limit,Work work,int repetitions=1) {
     std::vector<double> timings;
     for(int i=-5;i<40;++i) {
         const auto startTime=Clock::now();
-        sample+=work(i+5);
+        for(int j=0;j<repetitions;++j) sample+=work(i+5);
         const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-startTime).count();
-        if(i>=0) timings.push_back(ms);
+        if(i>=0) timings.push_back(ms/repetitions);
     }
     std::sort(timings.begin(),timings.end());
     double median=.5*(timings[19]+timings[20]),p95=timings[37];
-    std::printf("%s median %.3f ms p95 %.3f ms (median limit %.1f ms)\n",scene,median,p95,limit);
+    std::printf("%s median %.6f ms p95 %.6f ms (median limit %.1f ms)\n",scene,median,p95,limit);
     report<<"| "<<scene<<" | "<<median<<" | "<<p95<<" | "<<limit<<" |\n";
     return median>0 && median<=limit;
 }
@@ -129,11 +129,13 @@ int main() {
         sim.restore(world);
         Simulation::Frame frame;
         sim.readFrame(frame);
+        // A single cached read can be shorter than one Windows clock tick.
+        // Measure 4096 calls per sample and keep the original per-call limit.
         ok &= measure(report,"Read unchanged frame",1.,[&](int){
             const bool copied=sim.readFrame(frame);
             assert(!copied);
             return unsigned(frame.version());
-        });
+        },4096);
         // Measure the copy alone. Trigger a generation change outside timing.
         std::vector<double> timings;
         for(int i=-5;i<40;++i) {

@@ -55,6 +55,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
           }
 
+      - name: Measure Full HD frames and simulation step
+        run: |
+          ./build/performance.exe
+          $status = $LASTEXITCODE
+          if (Test-Path build/performance.md) {
+            Get-Content build/performance.md >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($status -ne 0) { throw 'Performance check failed' }
+
       - name: Check subsurface heat diffusion, cave coupling, eight independent layers, convection, heat and gas budgets, HITRAN, MGS TES, local pressure, daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
         run: |
           $failed = @()
@@ -66,15 +75,6 @@ jobs:
             }
           }
           if ($failed.Count) { throw "Failed tests: $($failed -join ', ')" }
-
-      - name: Measure Full HD frames and simulation step
-        run: |
-          ./build/performance.exe
-          $status = $LASTEXITCODE
-          if (Test-Path build/performance.md) {
-            Get-Content build/performance.md >> $env:GITHUB_STEP_SUMMARY
-          }
-          if ($status -ne 0) { throw 'Performance check failed' }
 
       - name: Compare Direct3D 11 WARP with CPU and render previews
         run: |
