@@ -131,7 +131,8 @@ Result columnStep(uint id) {
         tail-=f;
     }
     float air=r.surface;
-    CYCLE for(uint layer=0;layer<8;layer++) {
+    // FXC requires literal indices when writing an array inside Result.
+    EACH for(uint layer=0;layer<8;layer++) {
         air=c.offset[layer]+c.link[layer]*air;
         idx=uint(clamp(air,1.f,599.f));
         ratio=clamp(air-float(idx),0.f,1.f);
