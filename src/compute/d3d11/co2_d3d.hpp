@@ -26,7 +26,7 @@ class DirectCompute final : public Backend {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11ComputeShader> shader;
-    ComPtr<ID3D11Buffer> arguments,input,output,staging,planck;
+    ComPtr<ID3D11Buffer> arguments,input,output,staging,spectrum;
     ComPtr<ID3D11ShaderResourceView> source,weights;
     ComPtr<ID3D11UnorderedAccessView> dest;
     ComPtr<ID3D11Query> disjoint,first,last;
@@ -47,7 +47,7 @@ class DirectCompute final : public Backend {
     }
 public:
     wchar_t adapter[128]{};
-    static constexpr unsigned entries=ir::planckSize*ir::bands;
+    static constexpr unsigned entries=spectralEntries;
     static constexpr unsigned bufferBytes=sizeof(Constants)+entries*sizeof(float)+cellCount*(sizeof(Input)+2*sizeof(Result));
     Status init(bool warp=false) {
         const D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
@@ -74,7 +74,7 @@ public:
         if(FAILED(buffer(sizeof(Constants),0,D3D11_BIND_CONSTANT_BUFFER,arguments)) ||
            FAILED(buffer(cellCount*sizeof(Input),sizeof(Input),D3D11_BIND_SHADER_RESOURCE,input)) ||
            FAILED(buffer(cellCount*sizeof(Result),sizeof(Result),D3D11_BIND_UNORDERED_ACCESS,output)) ||
-           FAILED(buffer(entries*sizeof(float),sizeof(float),D3D11_BIND_SHADER_RESOURCE,planck)) ||
+           FAILED(buffer(entries*sizeof(float),sizeof(float),D3D11_BIND_SHADER_RESOURCE,spectrum)) ||
            FAILED(buffer(cellCount*sizeof(Result),0,0,staging))) return Status::memory;
         D3D11_SHADER_RESOURCE_VIEW_DESC s{};
         s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
@@ -85,10 +85,10 @@ public:
         if(FAILED(device->CreateShaderResourceView(input.Get(),&s,source.GetAddressOf())) ||
            FAILED(device->CreateUnorderedAccessView(output.Get(),&u,dest.GetAddressOf()))) return Status::memory;
         s.Buffer.NumElements=entries;
-        if(FAILED(device->CreateShaderResourceView(planck.Get(),&s,weights.GetAddressOf()))) return Status::memory;
+        if(FAILED(device->CreateShaderResourceView(spectrum.Get(),&s,weights.GetAddressOf()))) return Status::memory;
         float table[entries];
-        for(unsigned j=0;j<entries;++j) table[j]=float(ir::tables().planck[j/ir::bands][j%ir::bands]);
-        ctx->UpdateSubresource(planck.Get(),0,nullptr,table,0,0);
+        for(unsigned j=0;j<entries;++j) table[j]=spectralValue(j);
+        ctx->UpdateSubresource(spectrum.Get(),0,nullptr,table,0,0);
         ctx->CSSetShaderResources(1,1,weights.GetAddressOf());
         ctx->CSSetShader(shader.Get(),nullptr,0);
         ctx->CSSetConstantBuffers(0,1,arguments.GetAddressOf());

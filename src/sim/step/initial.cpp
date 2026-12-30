@@ -82,7 +82,7 @@ Column Climate::local(Vec point,double seconds) const {
         const Sun sun(initialTime+(i+.5)*dt);
         const double cosZenith=fmax(0.,point.dot(sun.dir));
         const double light=illumination*cosZenith*sun.flux*Sky(sun).transmission(point);
-        exchange(c,light,dt,ti>0. ? ti : cell.inertia);
+        exchange(c,light,dt,ti>0. ? ti : cell.inertia,nullptr,0,sun.time,0.,nullptr,nullptr,cosZenith);
         double nextHour=Sun(initialTime+(i+1)*dt).hour(lon);
         c.observe(surfaceAir(c,Mixture(c.gas)),nextHour<hour);
         hour=nextHour;

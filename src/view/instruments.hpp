@@ -44,7 +44,7 @@ struct Card {
     Text heading,source;
     void row(Text key,Text value,Pixel colour=ink) { rows.push_back({key,value,colour}); }
     void metric(Text key,double v,Text unit,Pixel colour=ink) {
-        row(key,number(v)+(std::isfinite(v)?L" "+unit:L""),colour);
+        row(key,number(v)+(std::isfinite(v) && !unit.empty()?L" "+unit:L""),colour);
     }
     void describe(const Sample& s,bool more,bool pinned) {
         const auto& q=s.where;
@@ -57,6 +57,8 @@ struct Card {
         if(f!=Field::none) {
             auto m=s.env.metric();
             if(q.globe && f==Field::buried) m.name=L"Лёд до 500 м";
+            if(f==Field::clouds) m.name=q.part==Part::air?L"τ облаков в слое":L"τ облаков в столбе";
+            if(f==Field::balance) m.name=q.globe?L"Баланс столба":q.part==Part::air?L"Баланс слоя":L"Баланс поверхности";
             double v=s.value(f);
             if(q.globe && f==Field::dry) v=c.dry/densityCO2;
             if(q.globe && f==Field::water) v=c.ice/densityIce+polarSample(fields.glacier,q.p);
@@ -64,7 +66,7 @@ struct Card {
             if(q.globe) {
                 const double t=fields.sample(q.p).value;
                 const double mapped=Scale(f).label(t);
-                if(fabs(v-mapped)>1.e-6)
+                if(fabs(v-mapped)>1.e-6*fmax(1.,fabs(v)))
                     metric(L"Цвет карты ≈",mapped,m.unit,muted);
             }
             if(f==Field::dry && (q.part==Part::surface || q.frozen()))
@@ -72,6 +74,32 @@ struct Card {
             if(f==Field::buried && !q.globe) metric(L"Всего до 500 м",c.strata.ice()/densityIce,L"м");
         }
         if(q.globe || q.part==Part::surface || more || pinned) row(L"Место",place(q.p),muted);
+        if((q.part==Part::air || q.part==Part::surface) && (f==Field::clouds || f==Field::balance)) {
+            const bool layer=q.part==Part::air;
+            if(f!=Field::clouds)
+                metric(layer?L"τ облаков в слое":L"τ облаков в столбе",s.value(Field::clouds),L"");
+            if(f!=Field::balance)
+                metric(q.globe?L"Баланс столба":layer?L"Баланс слоя":L"Баланс поверхности",s.value(Field::balance),L"Вт/м²");
+            if(f==Field::clouds || more) {
+                double drops=0.,ice=0.,moment=0.;
+                for(int j=0;j<layerCount;++j) if(!layer || q.index==j) {
+                    const auto& l=c.layers[j];
+                    ice+=l.cloud-l.drops;
+                    drops+=l.drops;
+                    moment+=l.cloud*s.profile.air[j].centre;
+                }
+                metric(L"Кристаллы",1000.*ice,L"г/м²");
+                metric(L"Капли",1000.*drops,L"г/м²");
+                if(ice+drops>0.) metric(layer?L"Середина слоя":L"Высота по массе",moment/(ice+drops)*.001,L"км");
+            }
+            if(!layer && (f==Field::balance || more)) {
+                const auto& r=s.radiation();
+                metric(L"Отражено в космос",r.reflected,L"Вт/м²");
+                metric(L"ИК в космос",r.outgoing,L"Вт/м²");
+                metric(L"Свет поглощён внизу",r.absorbed,L"Вт/м²");
+                metric(q.globe?L"Баланс поверхности":L"Баланс столба",q.globe?r.surface:r.net,L"Вт/м²");
+            }
+        }
         if(q.part==Part::surface) {
             const double elevation=atlas().elevation(q.p.longitude(),q.p.latitude());
             if(f!=Field::liquid) metric(L"Жидкая вода",c.liquid,L"кг/м²",teal);
@@ -237,9 +265,10 @@ struct HUD {
         auto m=env.metric();
         const int right=w-16;
         label(x+pad,y+23,m.name,ink,right,true,true);
-        label(x+pad,y+44,Text(m.unit)+L"   ·   "+(scale.adaptive?L"авто":scale.logarithmic()?L"лог.":L"фикс."),teal,right);
+        const auto mode=scale.adaptive?L"авто":scale.logarithmic()?L"лог.":scale.field==Field::balance?L"asinh":L"фикс.";
+        label(x+pad,y+44,Text(*m.unit?m.unit:L"безразм.")+L"   ·   "+mode,teal,right);
         int top=y+61;
-        for(int k=0;k<=length;++k) box(x+pad,top+k,15,1,legendColour(1.-double(k)/length));
+        for(int k=0;k<=length;++k) box(x+pad,top+k,15,1,legendColour(1.-double(k)/length,scale.field==Field::balance));
         for(int i=0;i<=4;++i) {
             const int row=top+length-i*length/4;
             box(x+28,row,6,1,muted);

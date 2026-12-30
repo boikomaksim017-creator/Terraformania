@@ -1,5 +1,4 @@
-// Build once with the unmodified v0.19.0 headers and once with the current
-// implementation. Compare the complete format-15 files on the same host.
+// Save format-16 checkpoints at three different step boundaries.
 #include "../src/platform/resources.hpp"
 #include "../src/storage/save.hpp"
 #include <cassert>

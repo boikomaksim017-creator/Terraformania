@@ -55,7 +55,8 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         for(auto font:fonts) DeleteObject(font);
         return;
     }
-    const auto c=bed>=0 ? climate.at(p) : climate.local(p,time);
+    const bool skyChart=depth<0 && bed<0 && (chart==Chart::clouds || chart==Chart::balance);
+    const auto c=bed>=0 || skyChart ? climate.at(p) : climate.local(p,time);
     const auto a=layerAt(c,layer);
     const auto b=climate.budget();
     const auto local=fields.section(p);
@@ -264,7 +265,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         for(auto font:fonts) DeleteObject(font);
         return;
     }
-    text(24,16,2,ink,false,L"Атмосфера и поверхность");
+    text(24,16,2,ink,false,skyChart?L"Атмосфера и поверхность · ячейка 3° × 3°":L"Атмосфера и поверхность");
     text(736,19,1,warm,true,L"%.2f°%ls   %.2f°E",fabs(p.latitude()/deg),p.z<0?L"S":L"N",p.longitude()/deg);
     if(layer==layerCount-1)
         text(24,50,0,cold,false,L"Слой %d / 8     выше %.1f км над грунтом",layer+1,a.base*.001);
@@ -330,11 +331,13 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
             {L"0",L"0,1",L"0,2",L"0,3",L"0,4"},
             {L"0",L"1 мм",L"10 м",L"1 км",L"4 км"},
             {L"0",L"6 мм",L"5 см",L"40 см",L"3 м"},
-            {L"0",L"1 см",L"1 м",L"20 м",L"500 м"}
+            {L"0",L"1 см",L"1 м",L"20 м",L"500 м"},
+            {L"0",L"0,01",L"0,1",L"1",L"10"},
+            {L"−500",L"−25",L"0",L"+25",L"+500"}
         };
-        static_assert(sizeof labels/sizeof *labels==int(Chart::buried)+1);
+        static_assert(sizeof labels/sizeof *labels==int(Chart::balance)+1);
         for(int x=0;x<=420;++x) {
-            Pixel v=legendColour(x/420.);
+            Pixel v=legendColour(x/420.,chart==Chart::balance);
             rect(290+x,568,1,9,RGB(v>>16,(v>>8)&255,v&255));
         }
         for(int i=0;i<5;++i) {
@@ -348,6 +351,12 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
             } else if(chart==Chart::water) {
                 const double metres[]={0.,.001,10.,1000.,4000.};
                 at=iceScale(metres[i]);
+            } else if(chart==Chart::clouds) {
+                const double opacity[]={0.,.01,.1,1.,cloudMax};
+                at=cloudScale(opacity[i]);
+            } else if(chart==Chart::balance) {
+                const double flux[]={-balanceMax,-25.,0.,25.,balanceMax};
+                at=balanceScale(flux[i]);
             }
             int x=290+int(round(420.*at));
             rect(x,577,1,4,grey);
@@ -371,7 +380,28 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
              (unsigned long long)(climate.history.impacts-climate.history.start));
     }
     rect(24,609,712,1,line);
-    if(chart==Chart::buried) {
+    if(skyChart) {
+        const Sun sun(time);
+        const auto d=radiationAt(climate,cellIndex(p.longitude(),p.latitude()),sun,Sky(sun));
+        if(chart==Chart::clouds) {
+            const auto& l=c.layers[layer];
+            text(24,618,0,ink,false,L"Оптическая толщина облаков");
+            text(736,618,1,cold,true,L"Столб %.4g    Слой %d  %.4g",d.cloud,layer+1,d.depth[layer]);
+            text(24,645,0,grey,false,L"Вода в выбранном слое");
+            text(736,645,1,ink,true,L"Лёд %.4g г/м²   Капли %.4g г/м²",1000.*(l.cloud-l.drops),1000.*l.drops);
+            text(24,672,3,grey,false,L"Карта показывает сумму по высоте. Чем больше τ, тем меньше прямого света проходит через облака.");
+        } else {
+            text(24,618,0,ink,false,L"Баланс столба");
+            text(280,618,1,d.net>=0.?warm:cold,true,L"%+.4g Вт/м²",d.net);
+            text(376,618,0,grey,false,L"Баланс слоя %d",layer+1);
+            text(736,618,1,d.layer[layer]>=0.?warm:cold,true,L"%+.4g Вт/м²",d.layer[layer]);
+            text(24,645,0,grey,false,L"Отражено в космос");
+            text(325,645,1,ink,true,L"%.4g Вт/м²",d.reflected);
+            text(376,645,0,grey,false,L"ИК в космос");
+            text(736,645,1,ink,true,L"%.4g Вт/м²",d.outgoing);
+            text(24,672,3,grey,false,L"Плюс означает нагрев излучением, минус — охлаждение. Цветовая шкала нелинейна.");
+        }
+    } else if(chart==Chart::buried) {
         const auto& g=climate.at(p).strata;
         text(24,618,0,ink,false,L"Суммарная толщина чистого льда в породе");
         text(736,618,1,cold,true,L"%.5g м",g.ice()/densityIce);

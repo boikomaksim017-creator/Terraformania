@@ -12,9 +12,9 @@ static void waitFor(Simulation& sim,uint64_t tick) {
 }
 int main() {
     constexpr uint64_t cutoff=3*uint64_t(solSeconds/6.);
-    static_assert(!StepPlan::choose(cutoff,true).meanLight);
-    static_assert(StepPlan::choose(cutoff+1,true).meanLight);
-    static_assert(!StepPlan::choose(cutoff+1,false).meanLight);
+    static_assert(!StepPlan::choose(cutoff,true).grouped);
+    static_assert(StepPlan::choose(cutoff+1,true).grouped);
+    static_assert(!StepPlan::choose(cutoff+1,false).grouped);
     assert(loadPlanet());
     World initial,copy;
     initial.paused=true;

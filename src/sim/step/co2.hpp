@@ -1,4 +1,5 @@
 #pragma once
+#include "../atmosphere/cloud_table.hpp"
 #include "../atmosphere/radiation.hpp"
 #include "../atmosphere/vertical.hpp"
 #include <cstdint>
@@ -10,6 +11,16 @@ namespace mars::co2 {
 constexpr unsigned iterations=22, prefix=14;
 constexpr uint32_t bins=1u<<prefix, none=UINT32_MAX;
 static_assert(layerCount==8 && ir::bands==12 && ir::planckSize==601);
+static_assert(sizeof(ir::iceOpacity)==sizeof(ir::Spectrum) && sizeof(ir::dropOpacity)==sizeof(ir::Spectrum));
+// Immutable device lookup table. The two rows after the Planck weights
+// contain the same effective mass absorption coefficients as the CPU.
+constexpr unsigned spectralEntries=(ir::planckSize+2)*ir::bands;
+inline float spectralValue(unsigned j) {
+    const unsigned row=j/ir::bands,band=j%ir::bands;
+    if(row==ir::planckSize) return float(ir::iceOpacity[band]);
+    if(row==ir::planckSize+1) return float(ir::dropOpacity[band]);
+    return float(ir::tables().planck[row][band]);
+}
 struct Constants {
     float molar,gravity,latent,gasConstant;
     float referenceK,referencePa,sigma,emissivity;
@@ -36,7 +47,8 @@ struct Input {
     uint32_t search;
     float beam[ir::bands]; // downward spectral flux (W/m²)
     float offset[layerCount],link[layerCount],capacity[layerCount];
-    float absorb[layerCount*ir::bands];
+    float absorb[layerCount*ir::bands]; // gas only
+    float cloudIce[layerCount],cloudDrops[layerCount]; // kg/m² before vertical mixing
 };
 struct Result {
     uint32_t interval;
@@ -51,7 +63,7 @@ struct Result {
         return true;
     }
 };
-static_assert(sizeof(Constants)==112 && sizeof(Input)==608 && sizeof(Result)==64);
+static_assert(sizeof(Constants)==112 && sizeof(Input)==672 && sizeof(Result)==64);
 enum class Status { ready, unavailable, memory, shader, device, invalid };
 struct Times {
     double upload=0.,wait=0.,read=0.,compute=-1.; // wall ms, GPU timestamp ms if supported

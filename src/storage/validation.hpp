@@ -8,6 +8,7 @@ inline bool validFields(const Save& s) {
         bool ok=true;
         fluxes(c.meter,[&](double v){ ok=ok && std::isfinite(v); });
         const auto& m=c.meter;
+        if(!(m.solarAir>=0. && m.solarAir<=m.solar-m.reflected+1.e-12*(1.+m.solar))) return false;
         if(!ok || m.seconds<0. || m.solar<0. || m.reflected<0. || m.reflected>m.solar ||
            m.occulted<0. || m.outgoing<0. || m.escape<0. || m.deposit<0. || m.sublime<0. ||
            m.dryIn<0. || m.dryOut<0.) return false;

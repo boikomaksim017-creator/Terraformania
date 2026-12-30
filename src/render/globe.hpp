@@ -18,7 +18,7 @@ inline Pixel globeColour(Vec p,double mu,const Sun& sun,const Sky& sky) {
     const auto climate=fields.sample(p);
     if(fields.chart!=Chart::natural) {
         const double relief=clamp(.97-.19*m.east+.14*m.north,.73,1.08);
-        return mix(0,legendColour(climate.value),relief);
+        return mix(0,legendColour(climate.value,fields.chart==Chart::balance),relief);
     }
     // Both visible deposits come from cell mass. MOLA slope and dust tone
     // modulate reflectance within the ice, never the positions of the caps.

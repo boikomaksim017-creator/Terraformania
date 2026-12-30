@@ -212,6 +212,12 @@ bool decode(const std::vector<char>& data,Save& dest) {
         c.glacierT=c.frost.water.t[0];
         c.poolT=c.ground;
     }
+    // Only unfinished ledger entries from older models used the
+    // old constant coefficient. Never apply it to a new physics step.
+    for(auto& c:climate.cells) {
+        if(format>=16) get(c.meter.solarAir);
+        else c.meter.solarAir=.07*c.meter.solar;
+    }
     if(!complete || off!=data.size()-4 || !valid(s)) return false;
     dest=std::move(s);
     return true;

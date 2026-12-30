@@ -179,8 +179,8 @@ void checkSave() {
     assert(dst.world.climate.cells[47].gas==src.world.climate.cells[47].gas);
     dst.world.climate.history.escaped=-1.;
     assert(!storage::write(path,dst));
-    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u}) {
-        // Recreate the packed v0.5 through v0.18.0 layouts, including the checksum.
+    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u}) {
+        // Recreate the packed v0.5 through v0.19.0 layouts, including the checksum.
         std::vector<char> old;
         auto put=[&](auto v){
             const auto p=reinterpret_cast<const char*>(&v);
@@ -226,11 +226,13 @@ void checkSave() {
         if(version>=13) {
             storage::material(src.world.climate,put);
             const auto& a=src.world.climate.archive;
-            storage::putSeries(a.recent,put,stats::LegacyFields);
-            storage::putSeries(a.annual,put,stats::LegacyFields);
-            storage::putSeries(a.longTerm,put,stats::LegacyFields);
-            assert(old.size()==storage::v13Bytes-4);
-            if(version==14) storage::walls(src.world.climate,put);
+            const int fields=version<15 ? stats::LegacyFields : stats::Fields;
+            storage::putSeries(a.recent,put,fields);
+            storage::putSeries(a.annual,put,fields);
+            storage::putSeries(a.longTerm,put,fields);
+            if(version<15) assert(old.size()==storage::v13Bytes-4);
+            if(version>=14) storage::walls(src.world.climate,put);
+            if(version>=15) storage::phases(src.world.climate,put);
         }
         put(uint32_t(0));
         const auto hash=storage::checksum(old);
@@ -294,7 +296,7 @@ void checkSave() {
             resumed.world.integrate(600); dst.world.integrate(600);
             assert(resumed.world.climate.cells[0].subsurface.t==dst.world.climate.cells[0].subsurface.t);
         }
-        auto backup=path; backup+=(version==14 ? ".pre-0.19" : version==13 ? ".pre-0.18" : version==12 ? ".pre-0.17" : version==11 ? ".pre-0.15" : version==10 ? ".pre-0.14" : version==9 ? ".pre-0.13" : version==8 ? ".pre-0.12" : version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
+        auto backup=path; backup+=(version==15 ? ".pre-0.20" : version==14 ? ".pre-0.19" : version==13 ? ".pre-0.18" : version==12 ? ".pre-0.17" : version==11 ? ".pre-0.15" : version==10 ? ".pre-0.14" : version==9 ? ".pre-0.13" : version==8 ? ".pre-0.12" : version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
         assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
     }
     assert(std::filesystem::remove(path));
@@ -305,5 +307,5 @@ int main() {
     checkGeography();
     checkSpace();
     checkSave();
-    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.18.0 saves passed.");
+    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.19.0 saves passed.");
 }

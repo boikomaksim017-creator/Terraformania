@@ -230,7 +230,7 @@ public:
             out[0]=float(v.x); out[1]=float(v.y); out[2]=float(v.z); out[3]=float(val);
         };
         set(data.front,g.front,g.r);
-        set(data.right,g.right,fields.chart==Chart::natural ? 0. : 1.);
+        set(data.right,g.right,fields.chart==Chart::natural ? 0. : fields.chart==Chart::balance ? 2. : 1.);
         set(data.up,g.up,fields.chart==Chart::water ? 1. : 0.);
         set(data.solar,sun.dir,sun.flux/590.);
         const Sky sky(sun);

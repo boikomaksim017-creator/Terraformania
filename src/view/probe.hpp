@@ -2,6 +2,7 @@
 #include "../render/ground.hpp"
 #include "../render/globe.hpp"
 #include <limits>
+#include <optional>
 #include <string>
 
 namespace mars::probe {
@@ -9,7 +10,7 @@ namespace mars::probe {
 // surface. A bookmark stores coordinates and material, never a screen pixel
 // or a pointer into a simulation buffer.
 enum class Part { outside,air,surface,soil,water,dry,gas,skin,rock };
-enum class Field { none,temp,pressure,humidity,bound,water,dry,buried,
+enum class Field { none,temp,pressure,humidity,bound,water,dry,buried,clouds,balance,
                    height,density,pores,liquid,grain,gas,conductivity,flow,solar,infrared,end };
 constexpr const wchar_t* grains[]={L"Пыль",L"Песок",L"Реголит",L"Базальт",L"Осадочные породы"};
 constexpr const wchar_t* rocks[]={L"Базальт",L"Слоистый камень",L"Брекчия",L"Окатанный камень"};
@@ -20,6 +21,7 @@ constexpr Metric metrics[]={
     {L"Давление",L"Па",0.,1200.}, {L"Влажность",L"%",0.,100.},
     {L"Связанная вода",L"кг/м²",0.,.4}, {L"Лёд H₂O",L"м",0.,4000.},
     {L"Лёд CO₂",L"м",0.,3.}, {L"Лёд в пласте",L"м",0.,500.},
+    {L"Облака · τ",L"",0.,cloudMax}, {L"Рад. баланс",L"Вт/м²",-balanceMax,balanceMax},
     {L"Высота MOLA",L"м",-9000.,23000.}, {L"Плотность",L"кг/м³",0.,3300.},
     {L"Свободные поры",L"%",0.,100.}, {L"Жидкая вода",L"кг/м²",0.,1.}, {L"Доля по массе",L"%",0.,100.},
     {L"Мольная доля",L"%",0.,100.}, {L"Теплопроводность",L"Вт/(м·К)",0.,3.},
@@ -29,8 +31,8 @@ constexpr Metric metrics[]={
 static_assert(std::size(metrics)==int(Field::end));
 inline Field fromMap(Chart c) {
     constexpr Field map[]={Field::none,Field::temp,Field::pressure,Field::humidity,
-                           Field::bound,Field::water,Field::dry,Field::buried};
-    static_assert(std::size(map)==int(Chart::buried)+1);
+                           Field::bound,Field::water,Field::dry,Field::buried,Field::clouds,Field::balance};
+    static_assert(std::size(map)==int(Chart::balance)+1);
     return map[int(c)];
 }
 constexpr double missing=std::numeric_limits<double>::quiet_NaN();
@@ -44,16 +46,19 @@ struct Scale {
         adaptive=true;
         const double pad=minimum==maximum ? fmax(.0001,fabs(minimum)*.001) : 0.;
         lo=minimum-pad; hi=maximum+pad;
+        if(field==Field::balance) { hi=fmax(fabs(lo),fabs(hi)); lo=-hi; }
     }
     bool logarithmic() const {
-        return !adaptive && (field==Field::water || field==Field::dry || field==Field::buried);
+        return !adaptive && (field==Field::water || field==Field::dry || field==Field::buried || field==Field::clouds);
     }
     double position(double v) const {
         if(logarithmic()) {
             if(field==Field::water) return iceScale(v);
             if(field==Field::buried) return buriedScale(v);
+            if(field==Field::clouds) return cloudScale(v);
             return log1p(1000.*v)/log(3001.);
         }
+        if(field==Field::balance && !adaptive) return balanceScale(v);
         return (v-lo)/(hi-lo);
     }
     double label(double t) const {
@@ -61,6 +66,7 @@ struct Scale {
             if(field==Field::water) return iceMetres(t);
             return expm1(t*log1p(1000.*hi))/1000.;
         }
+        if(field==Field::balance && !adaptive) return balanceFlux(t);
         return lo+t*(hi-lo);
     }
 };
@@ -89,12 +95,23 @@ struct Location {
 // climate mesh. The top air volume has no finite upper edge. Its centre is
 // the last resolved height displayed by the section.
 struct Profile {
+    const int cell;
     const Column& c;
     soil::Medium medium;
     std::array<AirLayer,layerCount> air;
+    mutable std::optional<optics::Diagnostics> flux;
+    mutable double instant=0.;
     explicit Profile(const Climate& state,Vec p)
-        :c(state.at(p)),medium(c.medium(grid()[cellIndex(p.longitude(),p.latitude())].inertia)) {
+        :cell(cellIndex(p.longitude(),p.latitude())),c(state.cells[cell]),medium(c.medium(grid()[cell].inertia)) {
         for(int i=0;i<layerCount;++i) air[i]=layerAt(c,i);
+    }
+    // Shared across the layers and screen pixels in a single published cell.
+    const optics::Diagnostics& radiation(const Climate& state,const Sun& sun,const Sky& sky) const {
+        if(!flux || instant!=sun.time) {
+            flux=radiationAt(state,cell,sun,sky);
+            instant=sun.time;
+        }
+        return *flux;
     }
     int layer(double altitude) const {
         int i=0;
@@ -140,6 +157,7 @@ struct Sample {
     Sample(const Context& context,const Profile& data,Location loc,Deposit dep)
         :env(context),profile(data),c(data.c),where(loc),ice(dep) {}
     const cave::Zone& zone() const { return env.state.caves[where.caveId].zone[where.room]; }
+    const optics::Diagnostics& radiation() const { return profile.radiation(env.state,env.sun,env.sky); }
     const cave::Chamber& chamber() const { return cave::plans()[where.caveId].room[where.room]; }
     double rockDepth() const { return fmax(0.,where.depth-ice.dry-ice.water); }
     int bed() const { return soil::layer(rockDepth()); }
@@ -236,13 +254,21 @@ struct Sample {
             if(soilHere || surface) return profile.heat(rockDepth());
             break;
         case Field::solar:
-            if(surface) return .93*(1.-c.albedo())*env.sun.flux*fmax(0.,where.p.dot(env.sun.dir))*env.sky.transmission(where.p);
+            if(surface) return radiation().absorbed;
             if(a==Part::skin)
                 return env.state.caves[where.caveId].light[where.room*cave::faces+where.index]/
                        chamber().part[where.index].area;
             break;
         case Field::infrared:
             if(surface || a==Part::skin) return ir::emissivity*ir::flux(temperature());
+            break;
+        case Field::clouds:
+            if(surface) return optics::depth(c);
+            if(a==Part::air) return optics::depth(c.layers[where.index]);
+            break;
+        case Field::balance:
+            if(surface) return where.globe ? radiation().net : radiation().surface;
+            if(a==Part::air) return radiation().layer[where.index];
             break;
         default: break;
         }

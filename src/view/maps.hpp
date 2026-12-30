@@ -1,15 +1,35 @@
 #pragma once
 #include "../sim/step/climate.hpp"
+#include "../sim/atmosphere/sunlight.hpp"
 #include "terrain.hpp"
+#ifdef _MSC_VER
+#include <execution>
+#endif
 
 namespace mars {
-enum class Chart { natural,temperature,pressure,humidity,soil,water,dry,buried };
+enum class Chart { natural,temperature,pressure,humidity,soil,water,dry,buried,clouds,balance };
 constexpr const wchar_t* legends[]={
     L"Рельеф",L"Воздух   −140 … +20 °C", L"Давление   0 … 1 200 Па",
     L"Влажность   0 … 100 %", L"Связанная вода   0 … 0,4 кг/м²",
     L"Лёд H₂O   0 … 4 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог.",
-    L"Подземный лёд   0 … 500 м · лог."
+    L"Подземный лёд   0 … 500 м · лог.",
+    L"Облака · τ   0 … 10 · лог.", L"Рад. баланс   ±500 Вт/м²"
 };
+static_assert(std::size(legends)==int(Chart::balance)+1);
+
+// Evaluate each published climate column at its centre, at simulation time
+// (the camera can be interpolated ahead of that instant).
+inline optics::Diagnostics radiationAt(const Climate& state,int i,const Sun& sun,const Sky& sky) {
+    const auto p=grid()[i].normal;
+    const double mu=fmax(0.,p.dot(sun.dir));
+    return optics::diagnose(state.cells[i],state.illumination*sun.flux*mu*sky.transmission(p),mu);
+}
+// Display transforms only. Keep the signs and the zero crossing visible
+// when heating in the air is much smaller than the flux at the ground.
+constexpr double cloudMax=10.,balanceMax=500.;
+inline double cloudScale(double depth) { return log1p(1000.*depth)/log1p(1000.*cloudMax); }
+inline double balanceScale(double flux) { return .5+.5*asinh(flux/2.)/asinh(balanceMax/2.); }
+inline double balanceFlux(double t) { return 2.*sinh((2.*t-1.)*asinh(balanceMax/2.)); }
 inline double humidity(const Column& c,const Mixture& air) {
     const auto& l=c.layers.front();
     return air.pressure()*sigmaGrid.mid[0]*Mixture(l.gas).fraction(l.gas[Vapour],Vapour)/saturationPa(l.temperature);
@@ -34,6 +54,7 @@ struct Deposit { float water,dry; };
 // Coordinates are cell-centred and continuous over the longitude seam.
 struct ClimateMap {
     Chart chart=Chart::natural;
+    bool globeReady=false;
     unsigned revision=0;
     std::vector<Reading> pixels=std::vector<Reading>(cellCount);
     std::vector<Deposit> depth=std::vector<Deposit>(cellCount);
@@ -58,8 +79,13 @@ struct ClimateMap {
         if(changed) ++activeSection.revision;
         trackId=activeSection.revision;
     }
-    void update(const Climate& state,Chart mode) {
+    void update(const Climate& state,Chart mode,double seconds=0.,bool globe=true) {
         chart=mode;
+        // A section only needs the diagnostic profiles it intersects.
+        // Complete the globe on return, even if simulation time is paused.
+        globeReady=globe || mode!=Chart::balance;
+        const Sun sun(seconds);
+        const Sky sky(sun);
         history=state.history;
         caves=state.caves;
         for(int i=0;i<iceSize;++i) {
@@ -68,9 +94,11 @@ struct ClimateMap {
             glacier[i]=h;
         }
         updateTrack();
-        for(int i=0;i<cellCount;++i) {
+        auto publish=[&](Reading& pixel) {
+            const int i=int(&pixel-pixels.data());
             const auto& c=state.cells[i];
             const double water=c.ice/densityIce,dry=c.dry/densityCO2;
+            const double cloud=optics::depth(c);
             double v=0;
             switch(chart) {
                 case Chart::temperature: v=(surfaceAir(c,Mixture(c.gas))-133.15)/160.; break;
@@ -80,15 +108,23 @@ struct ClimateMap {
                 case Chart::soil: v=c.bound/.4; break;
                 case Chart::water: v=iceScale(water); break;
                 case Chart::dry: v=log1p(dry*1000.)/log(3001.); break;
+                case Chart::clouds: v=cloudScale(cloud); break;
+                case Chart::balance: if(globe) v=balanceScale(radiationAt(state,i,sun,sky).net); break;
                 default: break;
             }
-            pixels[i]={float(1.-exp(-c.ice/.032)),float(c.dryCover()),float(saturate(v)),
-                       float(1.-exp(-c.haze*80.))};
+            pixel={float(1.-exp(-c.ice/.032)),float(c.dryCover()),float(saturate(v)),
+                   float(-expm1(-cloud))};
             depth[i]={float(water),float(dry)};
             // Keep only the shallow rim local. Broader seasonal deposits
             // must not form metre-high cliffs at the climate boundaries.
             thick[i]={float(fmax(0.,water-.06)),float(fmax(0.,dry-.06))};
-        }
+        };
+#ifdef _MSC_VER
+        if(mode==Chart::balance && globe)
+            std::for_each(std::execution::par,pixels.begin(),pixels.end(),publish);
+        else
+#endif
+            std::for_each(pixels.begin(),pixels.end(),publish);
         // Longitude cells get very narrow at high latitudes. Give the
         // displayed ice field a comparable footprint east-west and north-
         // south. Keep the actual mass, section depths and panel data intact.
@@ -178,8 +214,10 @@ struct ClimateMap {
     }
 };
 inline ClimateMap fields;
-inline Pixel legendColour(double t) {
-    constexpr Pixel stops[]={0x122637,0x236377,0x609786,0xdab275,0xf5ebca};
+inline Pixel legendColour(double t,bool balance=false) {
+    constexpr Pixel sequential[]={0x122637,0x236377,0x609786,0xdab275,0xf5ebca};
+    constexpr Pixel diverging[]={0x97e4ff,0x367db2,0x242631,0xc86442,0xffdfa0};
+    const auto* stops=balance?diverging:sequential;
     t=saturate(t)*4.;
     const int k=t>=4. ? 3 : int(t);
     return mix(stops[k],stops[k+1],t-k);

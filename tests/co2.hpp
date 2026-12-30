@@ -25,7 +25,7 @@ struct Device final : co2::Backend,co2::Constants {
     static float abs(float a) { return std::abs(a); }
     static float exp(float a) { return std::exp(a); }
     static float log(float a) { return std::log(a); }
-    static float weight(uint j) { return float(ir::tables().planck[j/ir::bands][j%ir::bands]); }
+    static float weight(uint j) { return co2::spectralValue(j); }
 #define CYCLE
 #define EACH
 #define ARG const Input&
@@ -65,7 +65,7 @@ inline void same(const World& a,const World& b) {
                x.meter.dryOut==y.meter.dryOut && x.meter.seconds==y.meter.seconds);
         for(int j=0;j<layerCount;++j) {
             const auto& p=x.layers[j]; const auto& q=y.layers[j];
-            assert(p.gas==q.gas && p.temperature==q.temperature && p.cloud==q.cloud);
+            assert(p.gas==q.gas && p.temperature==q.temperature && p.cloud==q.cloud && p.drops==q.drops);
         }
     }
 }
@@ -86,7 +86,8 @@ inline void compareColumns(const World& a,const World& b,bool single=false) {
         for(int j=0;j<gasCount;++j) assert(fabs(x.gas[j]-y.gas[j])<1.e-5);
         for(int j=0;j<layerCount;++j) {
             const auto& u=x.layers[j]; const auto& v=y.layers[j];
-            assert(fabs(u.temperature-v.temperature)<.002 && fabs(u.cloud-v.cloud)<1.e-6);
+            assert(fabs(u.temperature-v.temperature)<.002 && fabs(u.cloud-v.cloud)<1.e-6 &&
+                   fabs(u.drops-v.drops)<1.e-6);
             for(int k=0;k<gasCount;++k) assert(fabs(u.gas[k]-v.gas[k])<1.e-5);
         }
         for(int j=0;j<soil::n;++j) assert(fabs(x.subsurface.t[j]-y.subsurface.t[j])<.001);
@@ -164,6 +165,67 @@ inline void coupledCases(Device& device,const World& world) {
     assert(maxLayer<.001 && maxSpace<.001 && maxSurface<.00025 && maxWater<1.e-7);
 }
 
+// Compare the upward sweep including a frozen cloud profile with the FP64
+// reference. The second dispatch removes only cloud opacity: the same
+// incoming IR, heat capacity, sunlight and surface solution are used.
+inline void cloudCases(Device& device,const World& world) {
+    constexpr int id=cellCount/2;
+    constexpr unsigned n=24;
+    std::vector<Column> cells(n,world.climate.cells[id]);
+    std::vector<Climate::Pending> states(n);
+    std::vector<co2::Input> inputs(n);
+    std::vector<co2::Result> results(n),transparent(n);
+    constexpr double mass[]={1.e-7,.0001,.004,.08}; // kg/m²
+    for(unsigned i=0;i<n;++i) {
+        auto& c=cells[i];
+        const unsigned phase=i%3;
+        const int level=phase==0 ? 5 : 3;
+        const double t=phase==0 ? 209. : phase==1 ? 277. : water::triple;
+        for(auto& layer:c.layers) {
+            if(phase) for(double& kg:layer.gas) kg*=8.;
+            layer.temperature=t;
+        }
+        c.ground=t+16.;
+        auto& cloud=c.layers[level];
+        cloud.cloud=mass[i/6];
+        cloud.drops=cloud.cloud*(phase==0 ? 0. : phase==1 ? 1. : .4);
+        const double ice=cloud.cloud-cloud.drops,drops=cloud.drops;
+        c.collectAir();
+        Climate::prepare(states[i],c,i/3%2 ? 540. : 0.,120.,grid()[id].inertia,nullptr,id,0.,0.);
+        Climate::pack(c,*states[i],inputs[i]);
+        assert(inputs[i].cloudIce[level]==float(ice) && inputs[i].cloudDrops[level]==float(drops));
+    }
+    co2::Times times;
+    assert(device.dispatch(inputs.data(),results.data(),n,times)==Status::ready);
+    for(auto& input:inputs) for(int j=0;j<layerCount;++j)
+        input.cloudIce[j]=input.cloudDrops[j]=0.f;
+    assert(device.dispatch(inputs.data(),transparent.data(),n,times)==Status::ready);
+    double maxLayer=0.,maxSpace=0.,effect[3]{};
+    for(unsigned i=0;i<n;++i) {
+        const auto& c=cells[i];
+        const auto& state=*states[i];
+        const auto& r=results[i];
+        assert(r.valid() && transparent[i].valid());
+        const double moved=state.phase.solve();
+        Climate::Solution solved{};
+        double space=0.;
+        assert(Climate::accept(c,state,moved,r,solved,space));
+        auto target=c;
+        state.transport.finish(target.layers,solved.temperature);
+        auto lw=state.lw;
+        lw.upward(target,state.undergroundIR+state.phase.radiating*ir::flux(solved.temperature),state.phase.dt);
+        maxSpace=fmax(maxSpace,fabs(lw.space-r.space));
+        for(int j=0;j<layerCount;++j)
+            maxLayer=fmax(maxLayer,fabs(lw.heating[j]-state.lw.heating[j]-r.heating[j]));
+        effect[i%3]=fmax(effect[i%3],fabs(r.space-transparent[i].space));
+    }
+    std::printf("Cloud IR: %u day/night cases, max layer %.5g, space %.5g W/m2; "
+                "peak response to ice, drops, mixed %.5g %.5g %.5g W/m2\n",
+                n,maxLayer,maxSpace,effect[0],effect[1],effect[2]);
+    assert(maxLayer<.001 && maxSpace<.001);
+    for(double delta:effect) assert(delta>.01);
+}
+
 inline void boundaryCases(Device& device) {
     // Includes non-multiple-of-64 dispatch, both directions, gas-poor,
     // high-pressure mixtures and a film that sublimes completely.
@@ -221,6 +283,7 @@ inline void check() {
     Climate::Hybrid batch(device);
     Save cpu,hybrid;
     coupledCases(device,cpu.world);
+    cloudCases(device,cpu.world);
     // Keep an incomplete staggered window in both directions across a save.
     const auto file=std::filesystem::temp_directory_path()/("mars-co2-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".mars");

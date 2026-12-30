@@ -27,12 +27,12 @@ jobs:
         run: |
           python3 -I ci/check_structure.py
           make -j3 -f ci/Makefile quick build/portable/compatibility
-      - name: Compare old and new save writers and both continuations
+      - name: Verify v0.19 migration and deterministic continuation
         run: sh ci/compatibility.sh build/reference-019
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

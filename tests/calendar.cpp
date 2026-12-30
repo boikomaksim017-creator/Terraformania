@@ -6,8 +6,50 @@
 #include <cassert>
 #include <cstdio>
 using namespace mars;
+// Resolve a finite ice layer through local noon. Before horizontal
+// exchange the surface must follow the four individual hourly solves.
+// Once melting starts the whole next step uses the detailed clock.
+static void checkMelt() {
+    World w;
+    const auto id=cellIndex(originLon,deg);
+    auto& c=w.climate.cells[id];
+    const auto& g=grid()[id];
+    assert(caveCells()[id].empty() && c.sheetMass()==0.);
+    c.air=c.nearAir=c.ground=c.boundT=c.core=268.;
+    c.subsurface.t.fill(268.);
+    c.stones.seed(268.);
+    c.dry=c.bound=c.haze=0.;
+    c.ice=20.;
+    c.frost.water.t.fill(268.);
+    c.gas={};
+    c.gas[N2]=20000./gravity;
+    c.stratify();
+    w.climate.illumination=2.;
+    auto control=c;
+    for(int j=0;j<4;++j) {
+        const double mid=(j+.5)*3600.;
+        const Sun sun(mid);
+        double loss[cellCount]{};
+        eclipseLoss(mid,3600.,loss);
+        const double flux=w.climate.illumination*fmax(0.,sun.flux*g.normal.dot(sun.dir)-loss[id]);
+        Climate::exchange(control,flux,3600.,g.inertia,&w.climate,id,mid);
+    }
+    const auto end=uint64_t(round(4.*solSeconds/6.));
+    assert(w.integratePart(end,true)==2400);
+    assert(c.liquid>0. && c.ice>0. && c.ground<water::triple);
+    assert(c.ground==control.ground && c.liquid==control.liquid && c.ice==control.ice);
+    std::printf("Four-hour melt: %.9g kg/m2 liquid, %.9g kg/m2 ice, matching hourly light\n",
+                c.liquid,c.ice);
+    World detailed=w;
+    assert(w.integratePart(end-w.ticks,true)==600);
+    detailed.integrate(600);
+    const auto& d=detailed.climate.cells[id];
+    assert(c.liquid==d.liquid && c.ice==d.ice && c.gas==d.gas && c.ground==d.ground);
+}
+
 int main() {
     assert(loadPlanet());
+    checkMelt();
     World full,polled,split;
     const auto end=uint64_t(round(4.*solSeconds/6.));
     const auto half=uint64_t(round(2.*solSeconds/6.));

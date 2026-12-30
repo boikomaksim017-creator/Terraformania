@@ -56,6 +56,8 @@ int main() {
         {L"temperature.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::temperature},
         {L"pressure.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::pressure},
         {L"humidity.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::humidity},
+        {L"clouds.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::clouds},
+        {L"radiation.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::balance},
         {L"soil.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::soil},
         {L"water.png",1200,820,0,ScaleMode::hidden,seasonTime(90*deg),74,Chart::water},
         {L"buried.png",1200,820,0,ScaleMode::hidden,daily.seconds(),47,Chart::buried},
@@ -80,7 +82,7 @@ int main() {
         const Sun sun(scene.time);
         if(scene.time==seasonTime(90*deg)) fields.update(summer,scene.chart);
         else if(scene.time==seasonTime(270*deg)) fields.update(winter,scene.chart);
-        else if(scene.time==daily.seconds()) fields.update(daily.climate,scene.chart);
+        else if(scene.time==daily.seconds()) fields.update(daily.climate,scene.chart,scene.time);
         else {
             auto snapshot=initial;
             snapshot.integrate(uint64_t(scene.time/6.),true);
@@ -254,21 +256,45 @@ int main() {
         }
         if(panel.Save(dashboards[j],&png,nullptr)!=Gdiplus::Ok) return 35;
     }
-    const wchar_t* instrumentsFiles[]={L"probe-cave.png",L"probe-depth.png",L"probe-cap.png",L"probe-globe.png",L"rock-heat.png",L"ice-heat.png",L"liquid.png"};
-    for(int shot=0;shot<7;++shot) {
+    // Locate the greatest layer opacity in the simulated day. No added cloud
+    // mass or prescribed layer heights in the images.
+    int cloudy=0,level=0;
+    double peak=0.;
+    for(int i=0;i<cellCount;++i) for(int j=0;j<layerCount;++j) {
+        const auto depth=optics::depth(daily.climate.cells[i].layers[j]);
+        if(depth>peak) { peak=depth; cloudy=i; level=j; }
+    }
+    if(!(peak>0.)) return 37;
+    const auto cloudSite=grid()[cloudy].normal;
+    for(auto chart:{Chart::clouds,Chart::balance}) {
+        Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
+        {
+            Gdiplus::Graphics graphics(&panel);
+            HDC dc=graphics.GetHDC();
+            if(!dc) return 38;
+            fields.update(daily.climate,chart,daily.seconds());
+            drawPanel(dc,daily.climate,cloudSite,level,chart,daily.seconds());
+            graphics.ReleaseHDC(dc);
+        }
+        if(panel.Save(chart==Chart::clouds?L"cloud-legend.png":L"radiation-legend.png",&png,nullptr)!=Gdiplus::Ok) return 39;
+    }
+    const wchar_t* instrumentsFiles[]={L"probe-cave.png",L"probe-depth.png",L"probe-cap.png",L"probe-globe.png",L"rock-heat.png",L"ice-heat.png",L"liquid.png",
+                                      L"probe-cloud.png",L"probe-radiation.png",L"cloud-section.png",L"radiation-section.png"};
+    for(int shot=0;shot<int(std::size(instrumentsFiles));++shot) {
         const int w=1152,h=720;
         if(!reference.resize(w,h)) return 25;
         const auto& c=(shot==2 || shot==5)?winter:daily.climate;
         const double t=(shot==2 || shot==5)?calendar.seconds():daily.seconds();
-        const Vec p=shot==0?caverns()[0].site:(shot==2 || shot==5)?radial(357.82*deg,81.01*deg):
+        const Vec p=shot>=7?cloudSite:shot==0?caverns()[0].site:(shot==2 || shot==5)?radial(357.82*deg,81.01*deg):
                     shot==4?radial(105.*deg,46.*deg):radial(85.5*deg,43.5*deg);
         selectSection(p.longitude());
-        fields.update(c,shot==0 || shot>=4?Chart::temperature:shot==2?Chart::dry:Chart::buried);
+        fields.update(c,shot>=7?(shot%2?Chart::clouds:Chart::balance):
+                        shot==0 || shot>=4?Chart::temperature:shot==2?Chart::dry:Chart::buried,t);
         camera.x=wrap(p.latitude()*radius);
         camera.span=shot==4?1.5:shot==5?2550.:shot==0?caverns()[0].span():shot==2?185.:510.;
         camera.shift=shot==4?0.:shot==5?-.29:shot==0?-.30:-.40;
         Orbit orbit;
-        orbit.enabled=shot==3;
+        orbit.enabled=shot==3 || shot==7 || shot==8;
         orbit.center(p,t);
         probe::Instruments tools;
         auto& ui=tools.ui;
@@ -277,6 +303,12 @@ int main() {
         ui.adaptive=shot==0;
         ui.lines=shot==0;
         ui.expanded=shot<=1 || shot>=4;
+        if(shot>=9) {
+            const double centre=layerAt(c.cells[cloudy],level).centre;
+            camera.span=fmax(100.,2.5*centre);
+            camera.shift=.09;
+            ui.y=int(h*(.583+camera.shift-centre/camera.span));
+        }
         if(shot==4) {
             ui.adaptive=true;
             bool found=false;
@@ -300,6 +332,7 @@ int main() {
         tools.prepare(w,h,c,orbit,camera,t,t);
         auto& ink=tools.canvas;
         if(!tools.hover.valid() || ink.hud.empty() || !std::isfinite(tools.reading)) return 27;
+        if(shot>=9 && (tools.hover.part!=probe::Part::air || tools.hover.index!=level)) return 40;
         if(orbit.enabled) {
             drawGlobe(reference,orbit,t);
             if(!gpu.globe(w,h,orbit,t,ScaleMode::ruler,&ink)) return 28;

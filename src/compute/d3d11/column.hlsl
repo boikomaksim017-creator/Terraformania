@@ -21,6 +21,7 @@ struct Input {
     float beam[12];
     float offset[8],link[8],capacity[8];
     float absorb[96];
+    float cloudIce[8],cloudDrops[8];
 };
 struct Result {
     uint interval;
@@ -29,15 +30,22 @@ struct Result {
     float heating[8];
 };
 StructuredBuffer<Input> inputs : register(t0);
-StructuredBuffer<float> planck : register(t1);
+StructuredBuffer<float> spectrum : register(t1);
 RWStructuredBuffer<Result> results : register(u0);
 #define CYCLE [loop]
 #define EACH [unroll]
 #define ARG Input
-float weight(uint j) { return planck[j]; }
+float weight(uint j) { return spectrum[j]; }
 #endif
 
 float powerIR(float t) { return sigma*t*t*t*t; }
+// Ice and drops occupy the gas path. Compose their transmission with
+// gas absorption without subtracting nearly equal FP32 numbers. For
+// tau <= .01 the omitted term is bounded by tau^5 / 120 < 9e-13.
+float cloudAbsorption(float depth) {
+    if(depth<=.01f) return depth*(1.f-depth*(.5f-depth*(1.f/6.f-depth/24.f)));
+    return 1.f-exp(-depth);
+}
 float tangent(ARG c,float t) {
     return c.dt*(c.slope+4.f*c.radiating*sigma*t*t*t);
 }
@@ -144,10 +152,15 @@ Result columnStep(uint id) {
         idx=uint(clamp(air,1.f,599.f));
         ratio=clamp(air-float(idx),0.f,1.f);
         float receive=0.f,emit=0.f;
-        float frac[12];
+        float frac[12],absorptance[12];
         EACH for(uint band=0;band<12;band++) {
             frac[band]=(1.f-ratio)*weight(idx*12+band)+ratio*weight((idx+1)*12+band);
-            float a=c.absorb[layer*12+band];
+            // The final rows following 601 Planck spectra carry m²/kg.
+            float depth=c.cloudIce[layer]*weight(601*12+band)
+                       +c.cloudDrops[layer]*weight(602*12+band);
+            float gasOnly=c.absorb[layer*12+band];
+            float a=gasOnly+(1.f-gasOnly)*cloudAbsorption(depth);
+            absorptance[band]=a;
             receive+=a*beam[band];
             emit+=a*frac[band];
         }
@@ -157,7 +170,7 @@ Result columnStep(uint id) {
         float net=(receive-emit)/(1.f+response*emit);
         float source=power*(1.f+response*net);
         EACH for(uint k=0;k<12;k++)
-            beam[k]+=c.absorb[layer*12+k]*(source*frac[k]-beam[k]);
+            beam[k]+=absorptance[k]*(source*frac[k]-beam[k]);
         r.heating[layer]=net;
     }
     r.space=tail*r.outgoing;

@@ -7,11 +7,13 @@ namespace mars {
 // ticks, cancellation checks and scheduling never subdivide this horizon.
 struct StepPlan {
     uint64_t ticks;
-    bool meanLight;
+    bool grouped;
     static constexpr StepPlan choose(uint64_t left,bool seasonal) {
         constexpr uint64_t solTicks=uint64_t(solSeconds/6.);
-        const bool mean=seasonal && left>3*solTicks;
-        return {mean ? solTicks/3 : (left<600 ? left : 600),mean};
+        // Group whole hours so the insolation quadrature stays on
+        // the detailed clock. Liquid and local phase risks refine this.
+        const bool group=seasonal && left>3*solTicks;
+        return {group ? 4*600 : (left<600 ? left : 600),group};
     }
 };
 struct DriveCommand {

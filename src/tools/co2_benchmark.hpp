@@ -27,21 +27,22 @@ inline bool benchmark(std::ostream& report,bool warp) {
         return false;
     char name[512]{};
     WideCharToMultiByte(CP_UTF8,0,gpu.adapter,-1,name,sizeof(name),nullptr,nullptr);
-    report<<"\n### CO₂, вода, ИК-излучение и теплообмен · "<<(warp ? "WARP, программная проверка" : "аппаратный DirectCompute")
+    report<<"\n### CO₂, вода, ИК-излучение газа и облаков, теплообмен · "<<(warp ? "WARP, программная проверка" : "аппаратный DirectCompute")
           <<"\n\n"<<name<<" · логических процессоров "<<std::thread::hardware_concurrency()
           <<" · "<<cellCount<<" ячеек · шаг 3600 с · FP64, на устройстве FP32 с проверкой на CPU.\n\n"
           <<"Буферы Direct3D со staging, байт — "<<DirectCompute::bufferBytes
-          <<". Рабочая память CPU, байт — "<<sizeof(Climate::Hybrid::Scratch)<<".\n\n"
+          <<". Рабочая память CPU, байт — "<<sizeof(Climate::Hybrid::Scratch)
+          <<". Однократная загрузка спектров, байт — "<<spectralEntries*sizeof(float)<<".\n\n"
           <<"По 20 шагов после трёх разогревочных. Кадр 1920 × 1080 включает чтение изображения без вывода на экран. "
           <<"Интервал ожидания включает выполнение шейдера и обратную передачу. Время шейдера по меткам устройства входит в него.\n\n"
           <<"| Режим | Измерение | Медиана | P95 |\n|---|---|---:|---:|\n";
     Surface frame;
     Orbit view;
-    double maxGround=0.,maxAir=0.,maxDry=0.,maxIce=0.,maxGas=0.;
+    double maxGround=0.,maxAir=0.,maxDry=0.,maxIce=0.,maxGas=0.,maxCloud=0.,maxDrops=0.;
     for(bool draw:{false,true}) {
         World cpu,hybrid;
         cpu.speed=hybrid.speed=3;
-        struct Series { std::vector<double> step,frame,upload,wait,read,compute,bytes,accepted; } series[2];
+        struct Series { std::vector<double> step,frame,upload,wait,read,compute,bytes,accepted,cloudy; } series[2];
         for(int i=-3;i<20;++i) {
             for(int j=0;j<2;++j) {
                 const int k=(i%2==0) ? j : 1-j;
@@ -74,6 +75,13 @@ inline bool benchmark(std::ostream& report,bool warp) {
                     if(batch.times.compute>=0.) s.compute.push_back(batch.times.compute);
                     s.bytes.push_back(double(sizeof(Constants)+batch.active*(sizeof(Input)+sizeof(Result))));
                     s.accepted.push_back(100.*batch.accepted/batch.active);
+                    unsigned cloudy=0;
+                    for(unsigned p=0;p<batch.active;++p) {
+                        const auto& input=batch.work->input[p];
+                        for(int l=0;l<layerCount;++l)
+                            if(input.cloudIce[l]>0.f || input.cloudDrops[l]>0.f) ++cloudy;
+                    }
+                    s.cloudy.push_back(cloudy);
                 }
             }
             for(int n=0;n<cellCount;++n) {
@@ -86,7 +94,9 @@ inline bool benchmark(std::ostream& report,bool warp) {
                 if(!track(maxGround,a.ground-b.ground) || !track(maxIce,a.ice-b.ice) ||
                    !track(maxIce,a.bound-b.bound) || !track(maxDry,a.dry-b.dry)) return false;
                 for(int l=0;l<layerCount;++l)
-                    if(!track(maxAir,a.layers[l].temperature-b.layers[l].temperature)) return false;
+                    if(!track(maxAir,a.layers[l].temperature-b.layers[l].temperature) ||
+                       !track(maxCloud,a.layers[l].cloud-b.layers[l].cloud) ||
+                       !track(maxDrops,a.layers[l].drops-b.layers[l].drops)) return false;
                 for(int g=0;g<gasCount;++g)
                     if(!track(maxGas,a.gas[g]-b.gas[g])) return false;
             }
@@ -106,12 +116,15 @@ inline bool benchmark(std::ostream& report,bool warp) {
             line("Подача данных, мс",s.upload); line("Запуск и ожидание, мс",s.wait);
             line("Копирование в RAM, мс",s.read); line("Шейдер, мс",s.compute);
             line("Передано, байт",s.bytes); line("Принятые колонки, %",s.accepted);
+            line("Слоёв с облаками в пакете",s.cloudy);
         }
     }
-    const bool match=maxGround<.001 && maxAir<.002 && maxDry<1.e-5 && maxIce<1.e-6 && maxGas<1.e-5;
+    const bool match=maxGround<.001 && maxAir<.002 && maxDry<1.e-5 && maxIce<1.e-6 && maxGas<1.e-5 &&
+                     maxCloud<1.e-6 && maxDrops<1.e-6;
     report<<"\nМаксимумы расхождений с CPU за все шаги. Поверхность "<<maxGround
           <<" К, воздух "<<maxAir<<" К, сухой лёд "<<maxDry<<" кг/м², водяной иней и связанная вода "
-          <<maxIce<<" кг/м², газы "<<maxGas<<" кг/м². "
+          <<maxIce<<" кг/м², газы "<<maxGas<<" кг/м², облачный конденсат "<<maxCloud
+          <<" кг/м², капли "<<maxDrops<<" кг/м². "
           <<(match ? "Проверка пройдена." : "Допуск превышен.")<<"\n";
     return match && bool(report);
 }

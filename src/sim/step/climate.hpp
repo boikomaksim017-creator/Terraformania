@@ -7,6 +7,7 @@
 #include "../soil/pores.hpp"
 #include "../water/hydrology.hpp"
 #include "co2.hpp"
+#include "../atmosphere/sunlight.hpp"
 #include <memory>
 #include <optional>
 #include <algorithm>
@@ -89,7 +90,7 @@ struct Climate {
         soil::Step substrate;
         thermal::IceStep ground;
         vertical::Transport transport;
-        double solarFlux,reflected,undergroundIR,heat;
+        double solarFlux,reflected,undergroundIR,heat,solarAir=0.;
         bool separate;
         double share;
         co2::Equation phase;
@@ -117,9 +118,10 @@ struct Climate {
     // Conservative IR sweeps and implicit surface / lower air conduction.
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
                          Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.,PhaseTrace* trace=nullptr,
-                         Pending* finalStep=nullptr);
+                         Pending* finalStep=nullptr,double cosZenith=1.);
     static void prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
-                           Climate* planet,int column,double time,double gradientPa);
+                           Climate* planet,int column,double time,double gradientPa,
+                           const optics::Sunlight* lighting=nullptr);
 
     static double waterFactor(const Column& c,const co2::Equation& phase);
     static void pack(const Column& c,const SurfaceStep& state,co2::Input& v);
@@ -168,6 +170,6 @@ struct Climate {
         void complete(std::vector<Column>& cells);
     };
 
-    void advance(double mid,double dt,bool average=false,Hybrid* hybrid=nullptr);
+    void advance(double mid,double dt,bool grouped=false,Hybrid* hybrid=nullptr);
 };
 } // namespace mars

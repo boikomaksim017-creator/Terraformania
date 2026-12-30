@@ -55,7 +55,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.19.0'
+            Wait-MarsTitle 'v0.20.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -88,6 +88,10 @@ try {
             Send-MarsKey 0x43 # C
             Wait-MarsTitle 'Пещера №1 '
             Wait-MarsTitle 'иней'
+            Send-MarsKey 0x35
+            Wait-MarsTitle 'Разрез · Облака · τ'
+            Send-MarsKey 0x36
+            Wait-MarsTitle 'Разрез · Рад. баланс'
             Send-MarsKey 0x73 # F4 stays in section
             Wait-MarsTitle 'Разрез · Температура'
             if (-not [MarsWindow]::Probe($app.MainWindowHandle)) { throw 'Probe failed' }
@@ -176,6 +180,13 @@ try {
                 Wait-MarsTitle 'Лёд CO₂'
                 Send-MarsKey 0x4B # K
                 Wait-MarsTitle 'Подземный лёд'
+                Send-MarsKey 0x35
+                Wait-MarsTitle 'Облака · τ   0'
+                Send-MarsKey 0x49
+                Wait-MarsTitle 'Слой 1'
+                Send-MarsKey 0x36
+                Wait-MarsTitle 'Рад. баланс   ±500'
+                Send-MarsKey 0x49
                 Send-MarsKey 0x71
                 Wait-MarsTitle 'Глобус'
                 Send-MarsKey 0x45 # E
@@ -192,7 +203,10 @@ try {
                 Send-MarsKey 0x1B
                 Wait-MarsTitle 'Пауза'
                 Send-MarsKey 0x59 # Y, first northern summer
-                Wait-MarsTitle 'Ls 90' 90
+                # The first season spans ~4,800 hours. With liquid present
+                # the calendar uses full hourly steps (100 ms median budget).
+                # Allow time for this integration only, including UI polling.
+                Wait-MarsTitle 'Ls 90' 600
                 Send-MarsKey 0x33 # speed 3
                 Wait-MarsTitle '×3600'
                 Send-MarsKey 0x54 # T, quarter sol

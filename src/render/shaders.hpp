@@ -188,6 +188,11 @@ float3 globe(float2 p) {
                  t<2. ? lerp(rgb(0x236377),rgb(0x609786),t-1.) :
                  t<3. ? lerp(rgb(0x609786),rgb(0xdab275),t-2.) :
                         lerp(rgb(0xdab275),rgb(0xf5ebca),t-3.);
+        if(rightAxis.w>1.5)
+            c=t<1. ? lerp(rgb(0x97e4ff),rgb(0x367db2),t) :
+              t<2. ? lerp(rgb(0x367db2),rgb(0x242631),t-1.) :
+              t<3. ? lerp(rgb(0x242631),rgb(0xc86442),t-2.) :
+                     lerp(rgb(0xc86442),rgb(0xffdfa0),t-3.);
         return lerp(space,c*clamp(.97-.19*mat.x+.14*mat.y,.73,1.),saturate(zz*front.w*.5));
     }
     float cover=cell.y+(1.-cell.y)*cell.x;

@@ -252,7 +252,7 @@ struct Section {
             for(int k=0;k<pieces;++k) {
                 const int y=h*k/pieces,end=h*(k+1)/pieces;
                 const double t=normal(.5*(y+end-1));
-                const auto ink=legendColour(t);
+                const auto ink=legendColour(t,scale.field==Field::balance);
                 dst.push_back({band.x,band.y+y,1,end-y,ink,boundary?246u:opacity[ui.opacity]});
             }
             if(ui.lines && h>1 && a!=b && (scale.field==Field::temp || scale.field==Field::height)) {

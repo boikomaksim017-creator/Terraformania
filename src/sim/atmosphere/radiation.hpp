@@ -1,5 +1,6 @@
 #pragma once
 #include "air.hpp"
+#include "cloud_table.hpp"
 #include <vector>
 #include <cstdio>
 #include <cstring>
@@ -135,14 +136,24 @@ inline Spectrum fractions(double temp) {
 // each volume. Linearise emission at fixed Planck weights for long steps.
 // dt=0 evaluates simultaneous fluxes for diagnostics without changing state.
 struct Radiation {
-    Slabs absorptance;
+    Slabs gasAbsorb,absorptance;
+    std::array<double,layerCount> cloudIce{},cloudDrops{};
     double down=0.,space=0.;
     std::array<double,layerCount> heating{};
     double toGround() const { return emissivity*down; }
-    Radiation(const Column& c,const Mixture& mix):absorptance(absorption(c,mix)) {
-        for(auto& row:absorptance) for(auto& a:row) a=1.-exp(-a);
+    Radiation(const Column& c,const Mixture& mix):gasAbsorb(absorption(c,mix)) {
+        for(int j=0;j<layerCount;++j) {
+            const auto& l=c.layers[j];
+            cloudIce[j]=l.cloud-l.drops;
+            cloudDrops[j]=l.drops;
+            for(int b=0;b<bands;++b) {
+                const double gas=gasAbsorb[j][b]=1.-exp(-gasAbsorb[j][b]);
+                const double depth=cloudIce[j]*iceOpacity[b]+cloudDrops[j]*dropOpacity[b];
+                absorptance[j][b]=depth>0. ? gas-(1.-gas)*expm1(-depth) : gas;
+            }
+        }
     }
-    void pass(const Stratum& l,int j,double dt) {
+    void pass(const Stratum& l,int j,double dt,double solar=0.) {
         const double t=l.temperature;
         const auto f=fractions(t);
         const auto& a=absorptance[j];
@@ -154,14 +165,16 @@ struct Radiation {
         const double power=flux(t);
         emit*=power;
         const double response=dt ? 4.*dt/(t*l.capacity()) : 0.;
-        const double net=(receive-emit)/(1.+response*emit);
+        // The same temperature increment supplies shortwave heating
+        // and the change in thermal emission, even in a thin high cloud.
+        const double net=(solar+receive-emit)/(1.+response*emit);
         const double source=power*(1.+response*net);
         for(int b=0;b<bands;++b) beam[b]+=a[b]*(source*f[b]-beam[b]);
-        heating[j]+=net;
+        heating[j]+=net-solar;
     }
     Spectrum beam{};
-    void downward(const Column& c,double dt) {
-        for(int j=layerCount-1;j>=0;--j) pass(c.layers[j],j,dt);
+    void downward(const Column& c,double dt,const std::array<double,layerCount>* sw=nullptr) {
+        for(int j=layerCount-1;j>=0;--j) pass(c.layers[j],j,dt,sw ? (*sw)[j] : 0.);
         for(double v:beam) down+=v;
     }
     void upward(const Column& c,double outgoing,double dt) {

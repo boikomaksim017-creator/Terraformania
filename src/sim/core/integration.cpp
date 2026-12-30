@@ -17,12 +17,25 @@ DriveResult World::apply(DriveCommand command) {
     return {ticks,true,(c.strata.drive&(1u<<command.edge))!=0};
 }
 
+// A liquid reservoir couples the local phase problem to vapour and
+// transport. Advance all reservoirs on the same detailed clock until
+// the last liquid has disappeared. No temperature or mass cut-off.
+static bool hasLiquid(const Climate& climate) {
+    for(const auto& c:climate.cells) {
+        if(c.liquid>0.) return true;
+        for(const auto& b:c.strata.bed) if(b.liquid>0.) return true;
+        for(const auto& l:c.layers) if(l.drops>0.) return true;
+    }
+    for(const auto& cave:climate.caves) if(cave.liquid()>0.) return true;
+    return false;
+}
+
 uint64_t World::integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybrid) {
     if(!steps) return 0;
-    const auto plan=StepPlan::choose(steps,seasonal);
+    auto plan=StepPlan::choose(steps,seasonal);
+    if(plan.grouped && hasLiquid(climate)) plan=StepPlan::choose(steps,false);
     const auto n=plan.ticks;
-    const bool average=plan.meanLight;
-    climate.advance(seconds()+double(n)*3.,double(n)*6.,average,hybrid);
+    climate.advance(seconds()+double(n)*3.,double(n)*6.,plan.grouped,hybrid);
     co2Active=hybrid ? hybrid->active : 0;
     co2Accepted=hybrid ? hybrid->accepted : 0;
     const auto priorSol=uint64_t(seconds()/solSeconds);

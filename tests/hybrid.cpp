@@ -49,7 +49,7 @@ static void interruptDispatch() {
     assert(simulation.acceptJump());
     simulation.snapshot(copy);
     assert(image(copy)==image(original) && device.calls==1 && !backend.work);
-    std::puts("Blocked dispatch, cancellation, command and second jump: full format-15 state equal");
+    std::puts("Blocked dispatch, cancellation, command and second jump: full saved states equal");
 }
 
 int main() {

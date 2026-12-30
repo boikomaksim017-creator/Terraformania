@@ -15,7 +15,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.19.0";
+constexpr wchar_t title[]=L"Марс · v0.20.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 mars::co2::DirectCompute co2Device;
 std::unique_ptr<mars::Climate::Hybrid> hybrid;
@@ -64,8 +64,8 @@ mars::Vec centerPoint(double time) {
                            mars::Track(mars::activeSection.longitude).at(camera.x);
 }
 mars::Simulation::Sample refreshFields() {
-    if(sim->readFrame(*frame) || mars::fields.chart!=chart)
-        mars::fields.update(frame->climate(),chart);
+    if(sim->readFrame(*frame) || mars::fields.chart!=chart || (orbit.enabled && !mars::fields.globeReady))
+        mars::fields.update(frame->climate(),chart,frame->info().seconds,orbit.enabled);
     else mars::fields.updateTrack();
     return frame->info();
 }
@@ -73,7 +73,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_ERASEBKGND) return 1;
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
-        if(key==VK_ESCAPE || key=='0' || (key>='7' && key<='9') || key=='N' || key=='Q' || key=='Z' || key=='H' || key=='X' || key=='F' || key==VK_F12 || key=='V' || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
+        if(key==VK_ESCAPE || key=='0' || (key>='5' && key<='9') || key=='N' || key=='Q' || key=='Z' || key=='H' || key=='X' || key=='F' || key==VK_F12 || key=='V' || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
            key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
@@ -88,7 +88,8 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     auto previousBitmap=SelectObject(buffer,imageBuffer);
     const auto sample=refreshFields();
     const int cave=soilView && !orbit.enabled && camera.span<18000. ? mars::cavityAt(camera.x).id : -1;
-    mars::drawPanel(buffer,frame->climate(),centerPoint(sample.display),selectedLayer,orbit.enabled?chart:mars::Chart::natural,sample.seconds,
+    const bool showChart=orbit.enabled || chart==mars::Chart::clouds || chart==mars::Chart::balance;
+    mars::drawPanel(buffer,frame->climate(),centerPoint(sample.display),selectedLayer,showChart?chart:mars::Chart::natural,sample.seconds,
                     soilView ? selectedDepth : -1,caveView ? inspected : cave,geologyView ? bedIndex : -1,
                     caveView ? selectedRoom : -1,planetView ? &statistics : nullptr);
     SetStretchBltMode(dc,HALFTONE);
@@ -695,7 +696,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 invalidate(w);
                 return 0;
             }
-            if(key=='K' || key==VK_F2 || key==VK_F4 || key==VK_F6 || key==VK_F7 ||
+            if(key=='5' || key=='6' || key=='K' || key==VK_F2 || key==VK_F4 || key==VK_F6 || key==VK_F7 ||
                key==VK_F8 || key==VK_F10 || key==VK_F11) {
                 if(data & (1L<<30)) return 0;
                 cursor.extra=mars::probe::Field::none;
@@ -705,7 +706,8 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                     orbit.zoom=1.;
                 }
                 using mars::Chart;
-                chart=key=='K' ? Chart::buried : key==VK_F4 ? Chart::temperature : key==VK_F6 ? Chart::pressure :
+                chart=key=='5' ? Chart::clouds : key=='6' ? Chart::balance :
+                      key=='K' ? Chart::buried : key==VK_F4 ? Chart::temperature : key==VK_F6 ? Chart::pressure :
                       key==VK_F7 ? Chart::humidity : key==VK_F8 ? Chart::soil :
                       key==VK_F10 ? Chart::water : key==VK_F11 ? Chart::dry : Chart::natural;
                 refreshFields();
@@ -741,7 +743,8 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"U    Температура грунта до 500 м    PgUp / PgDn    Глубина\n"
                         L"I    Профиль атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
                         L"F2    Рельеф     F4    Температура     F6    Давление\n"
-                        L"F7    Влажность     F8    Связанная вода     F10 / F11    Лёд H₂O / CO₂\n\n"
+                        L"F7    Влажность     F8    Связанная вода     F10 / F11    Лёд H₂O / CO₂\n"
+                        L"5    Оптическая толщина облаков     6    Радиационный баланс\n\n"
                         L"Наведение    Измерить     Shift    Подробности     ПКМ    Закрепить / снять\n"
                         L"F12    Скрыть / вернуть курсор     Tab    Глобус / разрез с картой\n"
                         L"В разрезе    N / Shift+N    Поля, включая жидкую воду     X    Вещество\n"

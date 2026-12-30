@@ -3,17 +3,26 @@
 namespace mars {
 void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
                      Climate* planet,int column,double time,double gradientPa,PhaseTrace* trace,
-                     Pending* finalStep) {
+                     Pending* finalStep,double cosZenith) {
+    // The pending incident energy can span sunrise/sunset. Grouped
+    // columns use the projected mean; eclipse loss changes flux only.
+    if(planet && solarFlux>0.) {
+        const Sun sun(time);
+        const double geometric=grid()[column].normal.dot(sun.dir);
+        cosZenith=dt<=3600. && geometric>0. ? geometric :
+                  solarFlux/(planet->illumination*sun.flux);
+    }
     double elapsed=0.;
     while(elapsed<dt) {
         const double left=dt-elapsed;
         double step=left;
+        const auto sw=optics::solve(c,solarFlux,cosZenith,c.albedo());
         const double ice=c.ice+c.sheetMass(),t=c.skinT();
         // Estimate proximity to an event from available surface power.
         // Shorten the actual coupled step, retaining elapsed time,
         // incident energy and the same horizontal world clock.
         if(left>(c.liquid>0. ? 6. : 120.) && (ice>0. || c.liquid>0.)) {
-            const double power=.93*solarFlux*(1.-c.albedo())-ir::emissivity*ir::flux(t);
+            const double power=sw.ground*(1.-c.albedo())-ir::emissivity*ir::flux(t);
             const double stored=ice*water::fusion+c.liquid*(latentH2O-water::fusion);
             const double depth=sqrt(2.4*left/(densityIce*soil::waterCp));
             // Frost shares its surface heat capacity with the rock.
@@ -38,11 +47,11 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
         // phases must be committed before estimating the next duration.
         const double mid=time+elapsed+.5*(step-dt);
         if(finalStep && !trace && step==left) {
-            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,gradientPa);
+            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,gradientPa,&sw);
             return;
         }
         Pending one;
-        prepare(one,c,solarFlux,step,inertia,planet,column,mid,gradientPa);
+        prepare(one,c,solarFlux,step,inertia,planet,column,mid,gradientPa,&sw);
         finish(c,*one,one->phase.solve());
         elapsed+=step;
         if(trace) {
@@ -54,19 +63,20 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
 }
 
 void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
-                       Climate* planet,int column,double time,double gradientPa) {
+                       Climate* planet,int column,double time,double gradientPa,const optics::Sunlight* lighting) {
     Mixture mix(c.gas);
     ir::Radiation lw(c,mix);
-    lw.downward(c,dt);
-    constexpr double absorption=.07;
+    const auto rocks=c.footprint();
+    const double albedo=c.albedo(rocks);
+    const auto sw=lighting ? *lighting : optics::solve(c,solarFlux,1.,albedo);
+    lw.downward(c,dt,&sw.heating);
     for(int j=0;j<layerCount;++j) {
         auto& l=c.layers[j];
-        l.temperature+=dt*(lw.heating[j]+absorption*solarFlux*sigmaGrid.part[j])/l.capacity();
+        l.temperature+=dt*(lw.heating[j]+sw.heating[j])/l.capacity();
     }
-    const auto rocks=c.footprint();
-    const double shortwave=solarFlux*(1.-absorption);
-    const double reflected=shortwave*c.albedo(rocks);
-    const double solar=shortwave-reflected;
+    const double shortwave=sw.ground;
+    const double reflected=sw.reflected;
+    const double solar=shortwave*(1.-albedo);
     const double absorbed=solar-soil::drive(c,solar,dt);
     const auto medium=c.medium(inertia);
     double openings=rocks.area,undergroundIR=0.,redirected=0.;
@@ -79,7 +89,8 @@ void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double 
             const auto& geom=caverns()[id];
             const auto& plan=cave::plans()[id];
             cave::Outside env(c,cell,plan.elevation,gradientPa,2.*geom.mouth);
-            cave::LightBudget beam(plan,geom,sun,sky,solarFlux>0. ? planet->illumination*absorbed/solarFlux : 0.);
+            cave::LightBudget beam(plan,geom,sun,sky,solarFlux>0. && shortwave>0. ?
+                planet->illumination*(sw.direct/solarFlux)*(absorbed/shortwave) : 0.);
             // The illuminated portion of this cell cannot supply more
             // than the absorbed shortwave energy still unallocated.
             const double available=std::max(0.,(absorbed-shortwave*rocks.absorptance)*cell.area-redirected);
@@ -111,6 +122,7 @@ void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double 
     const double incoming=bare*lw.toGround()+light-iceLight;
     slot.emplace(c,medium,lw,mix,dt,lower*(1.-share),solarFlux,reflected,
                  undergroundIR,bare,incoming,separate,share);
+    slot->solarAir=sw.air;
 }
 
 double Climate::waterFactor(const Column& c,const co2::Equation& phase) {
@@ -130,11 +142,13 @@ void Climate::pack(const Column& c,const SurfaceStep& state,co2::Input& v) {
     v.reference=float(state.transport.reference);
     for(int b=0;b<ir::bands;++b) v.beam[b]=float(state.lw.beam[b]);
     for(int j=0;j<layerCount;++j) {
+        v.cloudIce[j]=float(state.lw.cloudIce[j]);
+        v.cloudDrops[j]=float(state.lw.cloudDrops[j]);
         v.offset[j]=float(state.transport.offset[j]);
         v.link[j]=float(state.transport.slope[j]);
         v.capacity[j]=float(c.layers[j].capacity());
         for(int b=0;b<ir::bands;++b)
-            v.absorb[j*ir::bands+b]=float(state.lw.absorptance[j][b]);
+            v.absorb[j*ir::bands+b]=float(state.lw.gasAbsorb[j][b]);
     }
 }
 
@@ -253,6 +267,7 @@ bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result
     auto& ledger=c.meter;
     ledger.seconds+=dt;
     ledger.solar+=dt*state.solarFlux;
+    ledger.solarAir+=dt*state.solarAir;
     ledger.reflected+=dt*state.reflected;
     ledger.outgoing+=dt*lw.space;
     ledger.latent+=latent;

@@ -33,6 +33,7 @@ bool encode(const Save& s,std::vector<char>& data) {
     putSeries(a.recent,put); putSeries(a.annual,put); putSeries(a.longTerm,put);
     walls(s.world.climate,put);
     phases(s.world.climate,put);
+    for(const auto& c:s.world.climate.cells) put(c.meter.solarAir);
     if(data.size()!=bytes-4) return false;
     put(uint32_t(0));
     const auto hash=checksum(data);

@@ -5,6 +5,20 @@
 #endif
 
 namespace mars {
+// Only independent column solves may be scheduled in parallel. Global
+// sums, orbital forcing and the hydraulic clock retain their fixed order.
+template<class Work>
+static void eachColumn(std::vector<Column>& cells,Work work) {
+#ifdef _MSC_VER
+    std::for_each(std::execution::par,cells.begin(),cells.end(),work);
+#elif defined(_OPENMP)
+#pragma omp parallel for schedule(dynamic,64)
+    for(int i=0;i<cellCount;++i) work(cells[i]);
+#else
+    std::for_each(cells.begin(),cells.end(),work);
+#endif
+}
+
 void Climate::Hybrid::complete(std::vector<Column>& cells) {
     active=accepted=0;
     times={};
@@ -32,11 +46,7 @@ void Climate::Hybrid::complete(std::vector<Column>& cells) {
         slot.used=finish(c,*slot.step,moved,(!q.search || certified) ? r : nullptr);
         c.observe(c.nearAir,slot.reset);
     };
-#ifdef _MSC_VER
-    std::for_each(std::execution::par,cells.begin(),cells.end(),apply);
-#else
-    std::for_each(cells.begin(),cells.end(),apply);
-#endif
+    eachColumn(cells,apply);
     for(auto& slot:w.slots) if(slot.step) {
         accepted+=slot.used;
         slot.step.reset();
@@ -44,11 +54,39 @@ void Climate::Hybrid::complete(std::vector<Column>& cells) {
     if(status!=co2::Status::ready) work.reset();
 }
 
-void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
+// A short peak can disappear from the mean. Follow every illuminated
+// hour on exposed glaciers and in caves. On other surfaces compare the
+// peak unattenuated beam to the flux emitted at the local melting point.
+// This is only a conservative scheduling signal: phase, absorbed power
+// and actual water transfer are still solved inside exchange().
+static bool resolveHours(const Column& c,int i,double peak) {
+    if(!caveCells()[i].empty() || c.sheetMass()>0. || c.liquid>0.) return true;
+    const double melt=water::melt(Mixture(c.gas).pressure());
+    if(c.ground<melt && peak<ir::emissivity*ir::flux(melt)) return false;
+    if(c.ice>0.) return true;
+    for(const auto& b:c.strata.bed) if(b.ice()>0. || b.liquid>0.) return true;
+    return false;
+}
+
+void Climate::advance(double mid,double dt,bool grouped,Hybrid* hybrid) {
     const auto& sites=grid();
     const Sun sun(mid);
+    const double begin=mid-.5*dt;
+    const int parts=grouped ? int(ceil(dt/3600.)) : 1;
+    const double interval=dt/parts;
+    // The projected incident power and eclipse loss use exactly the
+    // same quadrature for locally refined and grouped columns.
+    std::vector<Sun> localSuns;
+    std::vector<double> shadow;
     double loss[cellCount]{};
-    if(!average) eclipseLoss(mid,dt,loss);
+    if(grouped) {
+        localSuns.reserve(parts);
+        shadow.resize(parts*cellCount);
+        for(int j=0;j<parts;++j) {
+            localSuns.emplace_back(begin+(j+.5)*interval);
+            eclipseLoss(localSuns.back().time,interval,&shadow[j*cellCount]);
+        }
+    } else eclipseLoss(mid,dt,loss);
     history.impacts=Impact::countAt(uint64_t(round((mid+dt*.5)/6.)));
     // Reset each longitude's measured extrema when its local sol starts.
     bool midnight[gridW]{};
@@ -60,8 +98,6 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
     }
     const uint64_t firstTick=uint64_t(round((mid-.5*dt)/6.));
     const uint64_t lastTick=firstTick+uint64_t(round(dt/6.));
-    double daily[gridH]{};
-    if(average) for(int y=0;y<gridH;++y) daily[y]=dayMean(sites[y*gridW].normal,sun);
     // Accumulate exact incident energy at 6 s resolution. Integrate
     // short steps in staggered 120 s windows. Close at local midnight.
     double slopes[cellCount]{};
@@ -69,18 +105,9 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         const uint64_t offset=(i*37+i/gridW)%20;
         if(midnight[i%gridW] || (firstTick+offset)/20!=(lastTick+offset)/20) slopes[i]=gradient(i);
     }
-    // The saturation curve and shaft illumination are nonlinear.
-    // On long jumps resolve day/night together in each connected
-    // exterior column and its caves. Keep horizontal exchange on
-    // the common world clock, with no second visit to these cells.
-    std::vector<Sun> localSuns;
-    const double begin=mid-.5*dt;
-    const int parts=average ? int(ceil(dt/3600.)) : 1;
-    const double interval=dt/parts;
-    if(average) {
-        localSuns.reserve(parts);
-        for(int j=0;j<parts;++j) localSuns.emplace_back(begin+(j+.5)*interval);
-    }
+    // A substep ending at local midnight has already reset its
+    // column. Horizontal circulation must preserve later extrema.
+    bool refined[cellCount]{};
     if(hybrid) hybrid->active=hybrid->accepted=0;
     auto* batch=hybrid && hybrid->work ? hybrid : nullptr;
     auto solve=[&](Column& c) {
@@ -97,7 +124,25 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
             } else exchange(c,flux,seconds,s.inertia,this,i,time,slopes[i]);
             c.observe(c.nearAir,reset);
         };
-        if(average && !caveCells()[i].empty()) {
+        double light=0.;
+        if(grouped) {
+            double peak=0.;
+            for(int j=0;j<parts;++j) {
+                const auto& sub=localSuns[j];
+                const double flux=sub.flux*fmax(0.,s.normal.dot(sub.dir));
+                const double blocked=fmin(flux,shadow[j*cellCount+i]);
+                const double irradiance=illumination*(flux-blocked);
+                c.meter.occulted+=interval*illumination*blocked;
+                light+=interval*irradiance;
+                peak=fmax(peak,irradiance);
+            }
+            refined[i]=resolveHours(c,i,peak);
+        } else {
+            const double flux=sun.flux*fmax(0.,s.normal.dot(sun.dir));
+            c.meter.occulted+=dt*illumination*fmin(flux,loss[i]);
+            light=dt*illumination*fmax(0.,flux-loss[i]);
+        }
+        if(refined[i]) {
             if(c.pending>0.) {
                 exchange(c,c.sunlight/c.pending,c.pending,s.inertia,this,i,
                          begin-.5*c.pending,slopes[i]);
@@ -108,7 +153,8 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
             const int rollover=midnight[i%gridW] ? std::min(parts-1,int(parts*fraction)) : -1;
             for(int j=0;j<parts;++j) {
                 const auto& sub=localSuns[j];
-                const double irradiance=illumination*sub.flux*fmax(0.,s.normal.dot(sub.dir));
+                const double flux=sub.flux*fmax(0.,s.normal.dot(sub.dir));
+                const double irradiance=illumination*fmax(0.,flux-shadow[j*cellCount+i]);
                 if(j+1==parts) last(irradiance,interval,sub.time,j==rollover);
                 else {
                     exchange(c,irradiance,interval,s.inertia,this,i,sub.time,slopes[i]);
@@ -117,20 +163,14 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
             }
             return;
         }
-        const double cosine=average ? daily[i/gridW] : fmax(0.,s.normal.dot(sun.dir));
-        c.meter.occulted+=dt*illumination*fmin(sun.flux*cosine,loss[i]);
-        c.sunlight+=dt*illumination*fmax(0.,sun.flux*cosine-loss[i]);
+        c.sunlight+=light;
         c.pending+=dt;
         const uint64_t offset=(i*37+i/gridW)%20;
         if(!midnight[i%gridW] && (firstTick+offset)/20==(lastTick+offset)/20) return;
         last(c.sunlight/c.pending,c.pending,mid+.5*(dt-c.pending),midnight[i%gridW]);
         c.sunlight=c.pending=0.;
     };
-#ifdef _MSC_VER
-    std::for_each(std::execution::par,cells.begin(),cells.end(),solve);
-#else
-    std::for_each(cells.begin(),cells.end(),solve);
-#endif
+    eachColumn(cells,solve);
     if(batch) batch->complete(cells);
     // Horizontal circulation mixes corresponding pressure levels only.
     // Keep reductions in fixed order independently of worker scheduling.
@@ -175,13 +215,9 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         escaped[i]=(previous-top)*sites[i].area;
         c.meter.escape+=(previous-top)*gases[O2].cp*c.layers.back().temperature;
         vertical::equilibrate(c);
-        c.observe(c.nearAir,midnight[i%gridW] && !(average && !caveCells()[i].empty()));
+        c.observe(c.nearAir,midnight[i%gridW] && !refined[i]);
     };
-#ifdef _MSC_VER
-    std::for_each(std::execution::par,cells.begin(),cells.end(),circulate);
-#else
-    std::for_each(cells.begin(),cells.end(),circulate);
-#endif
+    eachColumn(cells,circulate);
     double removed=0.;
     for(double amount:escaped) removed+=amount;
     history.escaped+=removed;

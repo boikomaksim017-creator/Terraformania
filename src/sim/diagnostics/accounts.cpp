@@ -86,11 +86,14 @@ void Climate::log(double time,bool reset) {
             const double light=a*illumination*sun.flux*fmax(0.,sun.dir.dot(g.normal));
             const double actual=light*Sky(sun).transmission(g.normal);
             p[Sunlight]+=actual; p[Shadow]+=light-actual;
-            p[Reflected]+=.93*actual*c.albedo();
-            p[Infrared]+=a*ir::transfer(c,Mixture(c.gas)).space;
+            const auto view=optics::diagnose(c,actual/a,fmax(0.,sun.dir.dot(g.normal)));
+            p[Reflected]+=a*view.reflected;
+            p[InAir]+=actual-a*(view.reflected+view.absorbed);
+            p[Infrared]+=a*view.outgoing;
         } else if(m.seconds>0.) {
             const double rate=a/m.seconds;
             p[Sunlight]+=rate*m.solar; p[Shadow]+=rate*m.occulted;
+            p[InAir]+=rate*m.solarAir;
             p[Reflected]+=rate*m.reflected; p[Infrared]+=rate*m.outgoing;
             p[Condense]+=rate*m.deposit; p[Sublime]+=rate*m.sublime;
             p[DryIn]+=rate*m.dryIn; p[DryOut]+=rate*m.dryOut;
@@ -118,7 +121,6 @@ void Climate::log(double time,bool reset) {
     }
     p[Ground]-=273.15; p[Air]-=273.15; p[Coldest]-=273.15; p[Hottest]-=273.15;
     p[Albedo]=100.*p[Reflected]/p[Sunlight];
-    p[InAir]=.07*p[Sunlight];
     p[Absorbed]=p[Sunlight]-p[Reflected];
     p[OnLand]=p[Absorbed]-p[InAir];
     p[Net]=(p[Absorbed]-p[Infrared])/planetArea;

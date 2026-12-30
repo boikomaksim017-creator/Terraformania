@@ -209,6 +209,6 @@ struct Frost {
 };
 struct Ledger {
     double seconds=0.,solar=0.,reflected=0.,outgoing=0.,occulted=0.,latent=0.;
-    double deposit=0.,sublime=0.,dryIn=0.,dryOut=0.,escape=0.;
+    double deposit=0.,sublime=0.,dryIn=0.,dryOut=0.,escape=0.,solarAir=0.;
 };
 } // namespace mars::thermal
