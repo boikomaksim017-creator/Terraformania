@@ -8,9 +8,9 @@
 
 [План концептов](docs/CONCEPTS.md) · [Философия проекта](docs/PHILOSOPHY.md)
 
-**[Скачать Mars v0.19.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.19.0.zip)**
+**[Скачать Mars v0.20.0 для Windows 10/11 x64](https://github.com/boikomaksim017-creator/Terraformania/raw/refs/heads/main/dist/Mars-Win64-v0.20.0.zip)**
 
-[Контрольная сумма SHA-256](dist/Mars-Win64-v0.19.0.zip.sha256) · [Сборка, тесты и проверка Microsoft Defender](https://github.com/boikomaksim017-creator/Terraformania/actions/runs/52685840025)
+[Контрольная сумма SHA-256](dist/Mars-Win64-v0.20.0.zip.sha256) · [Сборка, тесты и проверка Microsoft Defender](https://github.com/boikomaksim017-creator/Terraformania/actions/runs/52828986138)
 
 Распакуйте ZIP и откройте `Mars.exe`. Игра работает без установки и подключения к интернету.
 
@@ -28,7 +28,14 @@
 - **Y** учитывает освещение и затмения каждый час. Участки с вероятным таянием просчитываются подробнее. При сильном облучении или наличии жидкости общий шаг не превышает часа.
 - Гибридный режим **`--column-gpu`** учитывает кристаллы и капли в восходящем потоке теплового излучения. По умолчанию физика работает на CPU.
 
-[Модель, ограничения и опыты](data/CLOUDS.md) · [Результаты ×1, ×2, ×3 и ×5](data/solar-v020.csv) · [Как читать карты](docs/PLAYER.md#карты-и-разрез)
+| **5** · Оптическая толщина облаков | **6** · Радиационный баланс |
+| --- | --- |
+| ![Облачный лёд над полярными областями](docs/clouds.png) | ![Поглощение излучения днём и потеря тепла ночью](docs/radiation.png) |
+| [Курсор на глобусе](docs/probe-cloud.png) · [Разрез](docs/cloud-section.png) · [Легенда](docs/cloud-legend.png) | [Курсор на глобусе](docs/probe-radiation.png) · [Разрез](docs/radiation-section.png) · [Легенда](docs/radiation-legend.png) |
+
+В [контрольном опыте](data/CLOUDS.md#два-одинаковых-столба-воздуха) слой кристаллов массой 4 г/м² уменьшил дневное поглощение света поверхностью с 385 до 302 Вт/м². Ночью при тех же температурах потери излучения на поверхности снизились с 233 до 201 Вт/м². В игре оба потока меняются вместе с температурой и составом слоёв.
+
+[Солнечная энергия в статистике](docs/solar-v020.png) · [Модель, ограничения и опыты](data/CLOUDS.md) · [Результаты ×1, ×2, ×3 и ×5](data/solar-v020.csv) · [Как читать карты](docs/PLAYER.md#карты-и-разрез)
 
 ## Вода и местное давление · v0.19.0
 
