@@ -17,7 +17,7 @@ template<class F> void visit(Column* first,unsigned count,F fn) {
 
 void Climate::Hybrid::complete(Climate& planet,unsigned base,unsigned size) {
     auto& w=*work;
-    auto* cells=planet.cells.data()+base;
+    auto* tile=planet.cells.data()+base;
     unsigned n=0;
     for(unsigned i=0;i<size;++i) if(w.slots[i].last.seconds) w.slots[i].index=n++;
     if(!n) return;
@@ -25,8 +25,8 @@ void Climate::Hybrid::complete(Climate& planet,unsigned base,unsigned size) {
     const auto& sites=grid();
     const bool pipeline=backend.pipeline();
     auto each=[&](auto fn) {
-        visit(cells,size,[&](Column& c) {
-            const unsigned i=unsigned(&c-cells);
+        visit(tile,size,[&](Column& c) {
+            const unsigned i=unsigned(&c-tile);
             auto& s=w.slots[i];
             if(s.last.seconds) fn(c,s,base+i,s.index);
         });
@@ -238,13 +238,13 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         c.sunlight=c.pending=0.;
     };
     while(base<cellCount) {
-        const unsigned length=batch ? std::min(Hybrid::limit,cellCount-base) : cellCount-base;
-        visit(cells.data()+base,length,solve);
+        const unsigned tileSize=batch ? std::min(Hybrid::limit,cellCount-base) : cellCount-base;
+        visit(cells.data()+base,tileSize,solve);
         if(batch) {
-            batch->complete(*this,base,length);
+            batch->complete(*this,base,tileSize);
             if(!batch->work) batch=nullptr;
         }
-        base+=length;
+        base+=tileSize;
     }
     // Horizontal circulation mixes corresponding pressure levels only.
     // Keep reductions in fixed order independently of worker scheduling.

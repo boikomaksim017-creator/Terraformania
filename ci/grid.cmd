@@ -15,7 +15,8 @@ rc /nologo /fo ..\%OUT%\atlas.res mars.rc || exit /b 1
 cd ..\%OUT% || exit /b 1
 set "FLAGS=/nologo /std:c++17 /utf-8 /O2 /MT /EHsc /W4 /UNDEBUG /DMARS_GRID_SCALE=%SCALE%"
 set "SIM=..\..\src\sim"
-cl %FLAGS% /MP %SIM%\core\integration.cpp %SIM%\planet\planet_data.cpp %SIM%\step\*.cpp %SIM%\diagnostics\accounts.cpp ^
+cl %FLAGS% /MP %SIM%\core\integration.cpp %SIM%\planet\planet_data.cpp ^
+    %SIM%\step\initial.cpp %SIM%\step\column.cpp %SIM%\step\advance.cpp %SIM%\diagnostics\accounts.cpp ^
     ..\..\src\platform\resources.cpp ..\..\src\tools\grid.cpp atlas.res d3d11.lib dxgi.lib d3dcompiler.lib /Fe:..\grid-%SCALE%.exe || exit /b 1
 cd ..\.. || exit /b 1
 if "%~2"=="--build-only" exit /b 0

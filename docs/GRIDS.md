@@ -25,7 +25,7 @@ ci\grid.cmd 8 --geometry
 В переносимой сборке доступен расчёт на CPU.
 
 ```sh
-bash ci/grid.sh 2
+make -f ci/Makefile grid SCALE=2
 bash ci/grid.sh 4 --bench
 bash ci/grid.sh 8 --geometry
 ```

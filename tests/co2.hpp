@@ -5,6 +5,7 @@
 #include "thermal_gpu.hpp"
 #include <cassert>
 #include <cstdio>
+#include <string>
 #ifdef _WIN32
 #include "../src/compute/d3d11/co2_d3d.hpp"
 #endif
@@ -321,11 +322,11 @@ struct Interrupted final : co2::Backend {
         return Status::device;
     }
 };
-inline void failStages(Device& device,const World& start,const World& expected) {
+inline void failStages(Device& device,const World& initialState,const World& expected) {
     for(unsigned phase=1;phase<=4;++phase) {
         Interrupted fault(device,phase);
         Climate::Hybrid job(fault);
-        World actual=start;
+        World actual=initialState;
         actual.integrate(600,false,&job);
         assert(!job.work && job.status==(phase==2 ? Status::memory : Status::device));
         if(phase<4) same(expected,actual);
