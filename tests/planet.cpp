@@ -3,6 +3,8 @@
 #include "../src/globe.hpp"
 #include "../src/ground.hpp"
 #include <cassert>
+#include <chrono>
+#include <fstream>
 #include <cstdio>
 #include <string>
 

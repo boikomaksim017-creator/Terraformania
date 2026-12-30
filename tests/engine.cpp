@@ -8,6 +8,8 @@
 #include "thermal.hpp"
 #include "../src/ground.hpp"
 #include <cassert>
+#include <chrono>
+#include <fstream>
 #include <cstdio>
 #include <limits>
 #include <string>

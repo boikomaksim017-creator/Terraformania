@@ -3,6 +3,8 @@
 #include "../src/resources.hpp"
 #include "../src/save.hpp"
 #include <cassert>
+#include <chrono>
+#include <fstream>
 #include <cstdio>
 #include <string>
 using namespace mars;

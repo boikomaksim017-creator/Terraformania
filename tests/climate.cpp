@@ -5,9 +5,10 @@
 #include "co2.hpp"
 #include "thermal.hpp"
 #include <cassert>
+#include <chrono>
+#include <fstream>
 #include <algorithm>
 #include <cstdio>
-#include <chrono>
 #include <string>
 
 using namespace mars;
