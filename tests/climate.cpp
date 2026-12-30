@@ -522,7 +522,7 @@ int main() {
     assert(highest-lowest>15 && lowest>350 && highest<820 && maxRH<=1.001);
     // Camera motion and section changes must not reinitialize global physics.
     const auto frozen=w.climate.cells;
-    w.changeTrack(1.7); w.changeTrack(-1.);
+    atlas.select(1.7); atlas.select(-1.);
     for(int i=0;i<cellCount;++i) {
         const auto& c=w.climate.cells[i];
         assert(c.strata.water()==frozen[i].strata.water() && c.strata.stone==frozen[i].strata.stone);

@@ -6,6 +6,7 @@
 #include <string>
 #include "d3d.hpp"
 #include "save.hpp"
+#include "session.hpp"
 #include "panel.hpp"
 
 namespace {
@@ -46,15 +47,9 @@ int inspected=0,selectedRoom=1;
 bool planetView=false;
 mars::stats::Page statistics;
 int bedIndex=2;
-// A calendar jump runs in short batches on a private copy. The previous
-// world remains available to the renderer and autosave until completion.
-struct Jump {
-    mars::World next;
-    uint64_t first=0,goal=0;
-    int event=-2;
-    double phase=0.;
-};
-std::unique_ptr<Jump> jump;
+// Only presentation state is retained by the window.
+struct JumpView { int event; double phase; };
+std::unique_ptr<JumpView> jump;
 mars::Chart chart=mars::Chart::natural;
 
 mars::Vec centerPoint(double time) {
@@ -126,13 +121,13 @@ void openPanel(HWND w,bool soil=false,bool geology=false,bool interior=false,boo
 void caption(HWND w) {
     wchar_t text[512]{};
     if(jump) {
-        const double percent=100.*double(jump->next.ticks-jump->first)/double(jump->goal-jump->first);
+        const double percent=sim->poll().percent();
         swprintf_s(text,L"%ls   |   Расчёт атмосферы   %.0f %%   ·   Esc отменить переход",title,percent);
         SetWindowTextW(w,text);
         return;
     }
     const auto now=GetTickCount64();
-    const auto info=sim->sample(camera.x);
+    const auto info=sim->sample();
     const auto status=notice && now<noticeEnd ? notice : info.paused ? L"Пауза" : L"";
     const auto field=cursor.field(orbit.enabled);
     wchar_t section[110]=L"Разрез";
@@ -228,6 +223,7 @@ void initStorage() {
 bool saveTo(const fs::path& path) {
     mars::Save state;
     sim->snapshot(state.world);
+    state.meridian=mars::surveyLon;
     state.camera=camera;
     state.orbit=orbit;
     state.mode=scaleMode;
@@ -236,7 +232,7 @@ bool saveTo(const fs::path& path) {
 bool restore(const fs::path& path,int width,int h) {
     mars::Save state;
     if(path.empty() || !mars::storage::read(path,state)) return false;
-    mars::atlas.select(state.world.meridian);
+    mars::atlas.select(state.meridian);
     sim->restore(state.world);
     chart=mars::Chart::natural;
     cursor={};
@@ -266,13 +262,12 @@ void timer(HWND w,bool enabled) {
     }
 }
 void switchView(HWND w,bool original=false) {
-    const auto info=sim->sample(camera.x);
+    const auto info=sim->sample();
     if(orbit.target) { orbit.target=0; orbit.zoom=1.; }
     if(original) {
         orbit.enabled=false;
         camera=mars::Camera{};
         mars::atlas.select(-1.);
-        sim->configure(-1.,info.speed);
     } else {
         orbit.enabled=!orbit.enabled;
         if(orbit.enabled) {
@@ -291,7 +286,6 @@ void switchView(HWND w,bool original=false) {
 void openSection(HWND w,mars::Vec point,double span=180000.,double shift=0.) {
     const double lon=point.longitude();
     mars::atlas.select(lon);
-    sim->configure(lon,sim->sample(camera.x).speed);
     camera=mars::Camera{};
     camera.x=mars::wrap(point.latitude()*mars::radius);
     camera.span=span;
@@ -306,7 +300,7 @@ void spaceView(HWND w,int target) {
     orbit.target=target;
     orbit.zoom=target ? 1. : mars::Orbit::overview;
     orbit.latitude=(target ? 17. : 48.)*mars::deg;
-    const auto time=sim->sample(camera.x).display;
+    const auto time=sim->sample().display;
     const mars::Sun sun(time);
     if(target) {
         const mars::MoonView view(orbit,sun,1,1);
@@ -319,7 +313,7 @@ void spaceView(HWND w,int target) {
     invalidate(w);
 }
 void showEvent(HWND w,int id) {
-    const auto time=sim->sample(camera.x).seconds;
+    const auto time=sim->sample().seconds;
     refreshFields();
     if(id<0) {
         const auto& log=observed->history;
@@ -339,37 +333,24 @@ void showEvent(HWND w,int id) {
 void startJump(HWND w,WPARAM key) {
     timer(w,false);
     if(dragging) ReleaseCapture();
-    jump=std::make_unique<Jump>();
-    const bool running=!sim->sample(camera.x).paused;
-    if(running) sim->togglePause();
-    auto& next=jump->next;
-    sim->snapshot(next);
-    next.paused=!running;
-    jump->first=next.ticks;
-    jump->phase=orbit.facing(next.seconds())-mars::Sun(next.seconds()).dir.longitude();
-    if(key=='Y') jump->goal=next.nextSeasonTick();
-    else {
-        const int id=key=='E' ? (keys[VK_SHIFT] ? 1 : 0) : -1;
-        jump->event=id;
-        jump->goal=id<0 ? mars::Impact::when(mars::Impact::countAt(next.ticks)) :
-                          mars::nextTransit(next.ticks,id);
-    }
+    const int id=key=='Y' ? -2 : key=='E' ? (keys[VK_SHIFT] ? 1 : 0) : -1;
+    using mars::Destination;
+    const auto plan=sim->request(id==-2 ? Destination::season : id==-1 ? Destination::impact :
+                                 id==0 ? Destination::phobos : Destination::deimos);
+    if(!plan.goal) return;
+    const double t=6.*plan.first;
+    jump=std::make_unique<JumpView>(JumpView{id,orbit.facing(t)-mars::Sun(t).dir.longitude()});
     notice=nullptr;
     caption(w);
 }
 void stepJump(HWND w) {
-    const auto deadline=GetTickCount64()+55;
-    auto& next=jump->next;
-    while(next.ticks<jump->goal && GetTickCount64()<deadline)
-        next.integratePart(jump->goal-next.ticks,true);
-    if(next.ticks<jump->goal) { caption(w); return; }
+    const auto plan=sim->poll();
+    if(!plan.ready() || !sim->acceptJump()) { caption(w); return; }
     const int id=jump->event;
-    if(id!=-2) next.paused=true;
-    else if(orbit.enabled && !orbit.target) {
-        const auto t=next.seconds();
+    if(id==-2 && orbit.enabled && !orbit.target) {
+        const double t=6.*plan.goal;
         orbit.longitude=mars::positive(mars::Sun(t).dir.longitude()+jump->phase+mars::spin(t));
     }
-    sim->restore(next);
     jump.reset();
     if(id!=-2) showEvent(w,id);
     caption(w);
@@ -377,10 +358,11 @@ void stepJump(HWND w) {
     if(panel && IsWindowVisible(panel)) InvalidateRect(panel,nullptr,FALSE);
 }
 void changeTime(HWND w,WPARAM key) {
-    const auto info=sim->sample(camera.x);
+    const auto info=sim->sample();
     int speed=key>='1' && key<='4'?int(key-'1'):info.speed;
     if(key=='Y') { startJump(w,key); return; }
-    sim->configure(mars::surveyLon,speed,char(key));
+    if(key=='T' || key=='.') sim->step(key=='T');
+    else sim->speed(speed);
     caption(w);
     invalidate(w);
 }
@@ -428,7 +410,7 @@ void paint(HWND w,int width,int rows) {
         const int dpi=GetDeviceCaps(dc,LOGPIXELSX);
         const double threshold=detail.threshold(dragging || ticking);
         reduced=threshold>1.1;
-        shownTime=sim->sample(camera.x).display;
+        shownTime=sim->sample().display;
         refreshFields();
         const mars::Sun sun(shownTime);
         cursor.expanded=keys[VK_SHIFT];
@@ -474,7 +456,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(jump) {
         if(msg==WM_TIMER && key==4) { stepJump(w); return 0; }
         if(msg==WM_KEYDOWN && key==VK_ESCAPE) {
-            if(!jump->next.paused) sim->togglePause();
+            sim->cancelJump();
             jump.reset();
             caption(w);
             invalidate(w);
@@ -797,7 +779,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             }
             if(key==3) autosaveWorld();
             if(key==4 && !IsIconic(w)) {
-                const auto info=sim->sample(camera.x);
+                const auto info=sim->sample();
                 if(!info.paused && (orbit.enabled || fabs(info.display-shownTime)>=6.)) invalidate(w);
             }
             return 0;
@@ -817,7 +799,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
     observed=std::make_unique<mars::Climate>();
     orbit.enabled=true;
     sim=std::make_unique<mars::Simulation>();
-    sim->configure(-1.,1);
+    sim->speed(1);
     initStorage();
     WNDCLASSW cls{};
     cls.hInstance=instance;

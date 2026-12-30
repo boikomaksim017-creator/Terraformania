@@ -162,11 +162,11 @@ void checkSave() {
     Save src,dst;
     src.orbit={true,2.,-.8,1.75};
     src.world.speed=2;
-    src.world.changeTrack(1.7);
+    src.meridian=1.7;
     src.world.advance();
     assert(storage::write(path,src) && storage::read(path,dst));
     assert(dst.orbit.enabled && dst.orbit.zoom==1.75 && dst.orbit.longitude==2. && dst.orbit.latitude==-.8);
-    assert(dst.world.meridian==1.7 && dst.world.speed==2);
+    assert(dst.meridian==1.7 && dst.world.speed==2);
     src.orbit.target=2;
     src.world.integrate(Impact::when(0),true);
     assert(storage::write(path,src) && storage::read(path,dst));
@@ -242,7 +242,7 @@ void checkSave() {
             assert(dst.world.climate.history.escaped==src.world.climate.history.escaped);
             assert(dst.world.climate.history.start==src.world.climate.history.start);
         } else assert(dst.world.climate.history.start==1 && dst.world.climate.history.escaped==0.);
-        if(version<3) assert(dst.world.temperature(0)==201.);
+        if(version<3) assert(dst.temperature(0)==201.);
         else {
             const auto& c=dst.world.climate;
             assert(c.cells[0].gas==src.world.climate.cells[0].gas);

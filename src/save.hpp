@@ -6,6 +6,8 @@
 #include <windows.h>
 #endif
 #include "world.hpp"
+#include "scale.hpp"
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -14,6 +16,9 @@
 namespace mars {
 struct Save {
     World world;
+    double meridian=-1.;
+    double temperature(double x) const { return world.climate.at(Track(meridian).at(x)).ground; }
+    int index(double x) const { return int(wrap(x)/step+.5)%count; }
     Camera camera;
     Orbit orbit;
     ScaleMode mode=ScaleMode::ruler;
@@ -151,7 +156,7 @@ inline bool valid(const Save& s) {
          s.camera.shift>=-.51 && s.camera.shift<=.40) ||
        s.mode<ScaleMode::ruler || s.mode>ScaleMode::hidden || s.world.ticks>1000000000000ULL) return false;
     if(!(s.world.speed>=0 && s.world.speed<4 &&
-         (s.world.meridian==-1 || (s.world.meridian>=0 && s.world.meridian<=tau)) &&
+         (s.meridian==-1 || (s.meridian>=0 && s.meridian<=tau)) &&
          s.orbit.longitude>=0 && s.orbit.longitude<=tau &&
          fabs(s.orbit.latitude)<=tau*.25 && s.orbit.zoom>=Orbit::minZoom && s.orbit.zoom<=Orbit::maxZoom)) return false;
     if(s.orbit.target<0 || s.orbit.target>2 ||
@@ -187,7 +192,7 @@ inline bool write(const fs::path& path,const Save& s) {
     put(magic); put(version); put(uint32_t(count));
     put(uint32_t(s.mode)); put(uint32_t(s.world.paused)); put(s.world.ticks);
     put(s.camera.x); put(s.camera.span); put(s.camera.shift);
-    put(uint32_t(s.orbit.enabled)); put(uint32_t(s.world.speed)); put(s.world.meridian);
+    put(uint32_t(s.orbit.enabled)); put(uint32_t(s.world.speed)); put(s.meridian);
     put(s.orbit.longitude); put(s.orbit.latitude); put(s.orbit.zoom);
     put(uint32_t(gridW)); put(uint32_t(gridH)); put(uint32_t(gasCount));
     for(const auto& c:s.world.climate.cells) visit(c,put);
@@ -281,7 +286,7 @@ inline bool read(const fs::path& path,Save& dest) {
         get(enabled); get(speed);
         if(enabled>1 || speed>3) return false;
         s.orbit.enabled=enabled!=0; s.world.speed=int(speed);
-        get(s.world.meridian); get(s.orbit.longitude); get(s.orbit.latitude); get(s.orbit.zoom);
+        get(s.meridian); get(s.orbit.longitude); get(s.orbit.latitude); get(s.orbit.zoom);
     }
     if(format>=3) {
         uint32_t w,h,ng;
@@ -312,7 +317,7 @@ inline bool read(const fs::path& path,Save& dest) {
         // Old saves only contain one line of surface temperatures. Bootstrap
         // the surrounding season, then assimilate each sampled cell once.
         if(!valid(s)) return false;
-        const Track track(s.world.meridian);
+        const Track track(s.meridian);
         const uint64_t target=s.world.ticks;
         s.world.ticks=uint64_t(fmod(s.world.seconds(),year)/6.);
         const auto elapsed=s.world.ticks;
