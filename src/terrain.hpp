@@ -17,11 +17,6 @@ static_assert(count == 11520);
 constexpr double step = length / count;
 constexpr double start = 2344.0 * step;
 
-// Owned by the render thread. A change of section invalidates cached geometry.
-inline const short* survey=heights;
-inline double sheetLift[count]{};
-inline unsigned surveyId=0;
-inline double surveyLon=-1.;
 inline double wrap(double x) { return x - length * floor(x / length); }
 inline double tangent(double a, double b) { return a*b <= 0 ? 0 : 2*a*b/(a+b); }
 inline uint32_t mixBits(uint32_t v) {
@@ -31,61 +26,6 @@ inline uint32_t mixBits(uint32_t v) {
 }
 
 struct CaveCut { int id; double x,offset,north,east; };
-inline std::vector<CaveCut> caveCuts;
-inline void selectCaves(double lon) {
-    caveCuts.clear();
-    const Track track(lon);
-    const Vec normal=cross(track.a,track.b);
-    for(int id=0;id<caveCount;++id) {
-        const auto& c=caverns()[id];
-        const double off=radius*c.site.dot(normal);
-        if(fabs(off)>=c.major) continue;
-        const double x=positive(atan2(c.site.dot(track.b),c.site.dot(track.a)))*radius;
-        const auto t=track.tangentAt(x);
-        caveCuts.push_back({id,x,off,t.dot(c.north),t.dot(c.east)});
-    }
-}
-inline VoidSpan cavityAt(double x) {
-    for(const auto& cut:caveCuts) {
-        const auto& c=caverns()[cut.id];
-        const double dx=remainder(x-cut.x,length);
-        if(fabs(dx)>c.major) continue;
-        // The track normal points west for a northbound cut.
-        const auto v=c.section(cut.id,dx*cut.north-cut.offset*cut.east,
-                                      dx*cut.east+cut.offset*cut.north);
-        if(v.id>=0) return v;
-    }
-    return {};
-}
-
-inline void selectSection(double longitude) {
-    static short section[count]{};
-    if(surveyLon==longitude) return;
-    surveyLon=longitude;
-    selectCaves(longitude);
-    ++surveyId;
-    if(longitude<0) { survey=heights; return; }
-    const Track track(longitude);
-    for(int i=0;i<count;++i) {
-        const Vec p=track.at(i*step);
-        section[i]=short(round(atlas().elevation(p.longitude(),p.latitude())));
-    }
-    survey=section;
-}
-
-// Monotone cubic interpolation, including the seam at longitude parameter zero.
-inline double measuredHeight(double x) {
-    double t = wrap(x) / step;
-    int i = int(t);
-    double f = t - i;
-    if (i == count) i = 0;
-    auto point=[](int j) { return survey[j]+sheetLift[j]; };
-    double a=point(i ? i-1 : count-1), b=point(i);
-    double c=point((i+1)%count), d=point((i+2)%count);
-    double m = tangent(b-a,c-b), n = tangent(c-b,d-c);
-    return b + f * (m + f * (3*(c-b)-2*m-n + f*(m+n-2*(c-b))));
-}
-
 // Only the small set of new craters intersecting the current great
 // circle participates in terrain queries. Keep the MOLA datum untouched.
 struct Crater {
@@ -100,26 +40,92 @@ struct Crater {
         return diameter*(.033*smooth(1.-fabs(u-1.)/.36)-.145*bowl*bowl);
     }
 };
-inline std::vector<Crater> craters;
+// Single-window view cache. The simulation never reads these values.
+struct SectionState {
+    const short* profile=heights;
+    short section[count]{};
+    double sheetLift[count]{};
+    unsigned revision=0;
+    double longitude=-1.;
+    std::vector<CaveCut> caveCuts;
+    std::vector<Crater> craters;
+    uint64_t first=0,end=0;
+    double lastMeridian=-1.;
+};
+inline SectionState activeSection;
+inline void selectCaves(double lon) {
+    activeSection.caveCuts.clear();
+    const Track track(lon);
+    const Vec normal=cross(track.a,track.b);
+    for(int id=0;id<caveCount;++id) {
+        const auto& c=caverns()[id];
+        const double off=radius*c.site.dot(normal);
+        if(fabs(off)>=c.major) continue;
+        const double x=positive(atan2(c.site.dot(track.b),c.site.dot(track.a)))*radius;
+        const auto t=track.tangentAt(x);
+        activeSection.caveCuts.push_back({id,x,off,t.dot(c.north),t.dot(c.east)});
+    }
+}
+inline VoidSpan cavityAt(double x) {
+    for(const auto& cut:activeSection.caveCuts) {
+        const auto& c=caverns()[cut.id];
+        const double dx=remainder(x-cut.x,length);
+        if(fabs(dx)>c.major) continue;
+        // The track normal points west for a northbound cut.
+        const auto v=c.section(cut.id,dx*cut.north-cut.offset*cut.east,
+                                      dx*cut.east+cut.offset*cut.north);
+        if(v.id>=0) return v;
+    }
+    return {};
+}
+
+inline void selectSection(double longitude) {
+    if(activeSection.longitude==longitude) return;
+    activeSection.longitude=longitude;
+    selectCaves(longitude);
+    ++activeSection.revision;
+    if(longitude<0) { activeSection.profile=heights; return; }
+    const Track track(longitude);
+    for(int i=0;i<count;++i) {
+        const Vec p=track.at(i*step);
+        activeSection.section[i]=short(round(atlas().elevation(p.longitude(),p.latitude())));
+    }
+    activeSection.profile=activeSection.section;
+}
+
+// Monotone cubic interpolation, including the seam at longitude parameter zero.
+inline double measuredHeight(double x) {
+    double t = wrap(x) / step;
+    int i = int(t);
+    double f = t - i;
+    if (i == count) i = 0;
+    auto point=[](int j) { return activeSection.profile[j]+activeSection.sheetLift[j]; };
+    double a=point(i ? i-1 : count-1), b=point(i);
+    double c=point((i+1)%count), d=point((i+2)%count);
+    double m = tangent(b-a,c-b), n = tangent(c-b,d-c);
+    return b + f * (m + f * (3*(c-b)-2*m-n + f*(m+n-2*(c-b))));
+}
+
 inline void selectImpacts(const SpaceHistory& history) {
-    static uint64_t first=0,end=0;
-    static double meridian=-1.;
-    if(meridian==surveyLon && first==history.start && end==history.impacts) return;
-    const bool reset=meridian!=surveyLon || first!=history.start || end>history.impacts;
-    bool changed=reset && !craters.empty();
-    if(reset) craters.clear();
-    const Track track(surveyLon);
+    auto& first=activeSection.first;
+    auto& end=activeSection.end;
+    auto& meridian=activeSection.lastMeridian;
+    if(meridian==activeSection.longitude && first==history.start && end==history.impacts) return;
+    const bool reset=meridian!=activeSection.longitude || first!=history.start || end>history.impacts;
+    bool changed=reset && !activeSection.craters.empty();
+    if(reset) activeSection.craters.clear();
+    const Track track(activeSection.longitude);
     const Vec normal=cross(track.a,track.b);
     for(uint64_t j=reset?history.start:end;j<history.impacts;++j) {
         const Impact impact(j);
         const double offset=impact.site.dot(normal)*radius;
         if(fabs(offset)>impact.diameter*1.6) continue;
         const double angle=atan2(impact.site.dot(track.b),impact.site.dot(track.a));
-        craters.push_back({wrap(angle*radius),offset,impact.diameter,impact.tick});
+        activeSection.craters.push_back({wrap(angle*radius),offset,impact.diameter,impact.tick});
         changed=true;
     }
-    meridian=surveyLon; first=history.start; end=history.impacts;
-    if(changed) ++surveyId;
+    meridian=activeSection.longitude; first=history.start; end=history.impacts;
+    if(changed) ++activeSection.revision;
 }
 
 // Rounded forms below the MOLA sampling interval. A cubic B-spline keeps
@@ -185,7 +191,7 @@ struct Relief {
     double left=0, right=0;
     double height(double x) {
         double base=measuredHeight(x);
-        for(const auto& pit:craters) base+=pit.elevation(x);
+        for(const auto& pit:activeSection.craters) base+=pit.elevation(x);
         if(!active) return base;
         double t=wrap(x)/step;
         int i=int(t);
@@ -210,7 +216,7 @@ struct Camera {
     // Centre a close-up on the cave floor. At survey scale the surface
     // remains the datum, so the complete entrance and vault fit in view.
     double focusDepth() const {
-        if(caveCuts.empty()) return 0.;
+        if(activeSection.caveCuts.empty()) return 0.;
         const auto cut=cavityAt(x);
         if(cut.id<0) return 0.;
         const double d=caverns()[cut.id].depth;

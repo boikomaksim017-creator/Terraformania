@@ -44,19 +44,19 @@ struct ClimateMap {
     unsigned trackId=~0u;
     void updateTrack() {
         selectImpacts(history);
-        if(trackId==surveyId) return;
-        const Track track(surveyLon);
+        if(trackId==activeSection.revision) return;
+        const Track track(activeSection.longitude);
         bool changed=false;
         for(int i=0;i<count;++i) {
             const auto p=track.at(i*step);
             const double shift=polarSample(glacier,p)-polarSample(atlas().polar,p);
-            if(fabs(shift-sheetLift[i])>.0001) {
-                sheetLift[i]=shift;
+            if(fabs(shift-activeSection.sheetLift[i])>.0001) {
+                activeSection.sheetLift[i]=shift;
                 changed=true;
             }
         }
-        if(changed) ++surveyId;
-        trackId=surveyId;
+        if(changed) ++activeSection.revision;
+        trackId=activeSection.revision;
     }
     void update(const Climate& state,Chart mode) {
         chart=mode;

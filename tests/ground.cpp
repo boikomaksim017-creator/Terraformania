@@ -99,13 +99,13 @@ void checkGeology() {
     };
     assert(frequency(lake,RockType::layered)>frequency(lava,RockType::layered));
     assert(frequency(lava,RockType::basalt)>frequency(lake,RockType::basalt));
-    craters={{0.,0.,12.}};
+    activeSection.craters={{0.,0.,12.}};
     auto rim=lava,bowl=lava;
     Geology::ejecta(rim,length-6.);
     Geology::ejecta(bowl,0.);
     assert(rim.exposure>lava.exposure && bowl.exposure==0.);
     assert(frequency(rim,RockType::breccia)>frequency(lava,RockType::breccia));
-    craters.clear();
+    activeSection.craters.clear();
     assert(caverns().size()==caveCount);
     int tharsis=0;
     for(int id=0;id<caveCount;++id) {

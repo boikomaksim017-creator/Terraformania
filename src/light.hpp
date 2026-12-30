@@ -117,7 +117,7 @@ inline void castStones(const Surface& view,const std::vector<Stone>& stones,
 // March away from the Sun to test each column against the upstream skyline.
 inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::vector<Light>& out,
                      const std::vector<Stone>& stones={}) {
-    const Track track(surveyLon);
+    const Track track(activeSection.longitude);
     const double up=track.at(cam.x).dot(sun.dir),along=track.tangentAt(cam.x).dot(sun.dir);
     const double scale=view.h/cam.span;
     const int reach=int(fmax(1.,round(.012*scale)));
@@ -170,7 +170,7 @@ inline void lighting(const Surface& view,const Camera& cam,const Sun& sun,std::v
         out[x]={float(lit),float(soil),float(air),float(low*toward*toward*(1.-smooth(cam.span/100000.))),
                 float(scale*depth.water),float(scale*depth.dry),float(datum),
                 float(1./scale),float(h),float(strain),float(lit),float(ambient)};
-        if(!caveCuts.empty() && cam.span<18000.) {
+        if(!activeSection.caveCuts.empty() && cam.span<18000.) {
             const auto v=cavityAt(site);
             if(v.id>=0) out[x].cave=caveLight(v,top,scale,sun,power,sky);
         }
@@ -283,7 +283,7 @@ inline void illuminate(Surface& view,const Camera& camera,const Sun& sun,std::ve
             else row[x]=exposure(row[x],light[x],float(y+.5-view.edge[x].top)*inv);
         }
     }
-    if(!caveCuts.empty()) for(int x=0;x<view.w;++x) {
+    if(!activeSection.caveCuts.empty()) for(int x=0;x<view.w;++x) {
         const auto& cut=light[x].cave;
         const int lo=int(fmax(0.,ceil(cut.roof-.5)));
         const int hi=int(fmin(view.h,ceil(cut.bed-.5)));

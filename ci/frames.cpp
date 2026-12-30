@@ -137,7 +137,7 @@ int main() {
                 camera.shift=-.07;
             }
             fields.updateTrack();
-            if(scene.target==-3 && craters.empty()) return 15;
+            if(scene.target==-3 && activeSection.craters.empty()) return 15;
             camera.span=scene.span;
             drawLandscape(reference,camera,nullptr,1.1,&sun);
             drawScale(reference,camera,scene.mode);

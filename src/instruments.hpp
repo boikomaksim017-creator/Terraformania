@@ -305,7 +305,7 @@ struct Instruments {
             x=g.cx+g.r*loc.p.dot(g.right);
             y=g.cy-g.r*loc.p.dot(g.up);
         } else {
-            const Track track(surveyLon);
+            const Track track(activeSection.longitude);
             const auto& v=section.view;
             if(fabs(cross(track.a,track.b).dot(loc.p))*radius*v.scale>1.) return;
             const double site=atan2(loc.p.dot(track.b),loc.p.dot(track.a))*radius;
@@ -318,7 +318,7 @@ struct Instruments {
     void prepare(int w,int h,const Climate& state,const Orbit& orbit,const Camera& cam,
                  double seconds,double display,double threshold=1.1) {
         canvas.hud.clear(); hover={}; reading=missing;
-        const Key key{w,h,surveyId,fields.revision,cam.x,cam.span,cam.shift,threshold,
+        const Key key{w,h,activeSection.revision,fields.revision,cam.x,cam.span,cam.shift,threshold,
                       ui.field(orbit.enabled),ui.species,ui.adaptive,ui.lines,ui.opacity};
         const bool rebuild=orbit.enabled || !cached || key!=previous;
         if(rebuild) { section.clear(); canvas.reset(); cached=false; }

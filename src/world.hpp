@@ -14,6 +14,15 @@ struct StepPlan {
         return {mean ? solTicks/3 : (left<600 ? left : 600),mean};
     }
 };
+struct DriveCommand {
+    int cell,edge;
+    static DriveCommand at(Vec p,int edge) { return {cellIndex(p.longitude(),p.latitude()),edge}; }
+};
+struct DriveResult {
+    uint64_t tick;
+    bool accepted,enabled;
+};
+
 struct World {
     static constexpr double sol=solSeconds;
     static constexpr int strides[]={1,10,60,600};
@@ -23,6 +32,21 @@ struct World {
     Climate climate;
     unsigned co2Active=0,co2Accepted=0; // diagnostics only
     double seconds() const { return double(ticks)*6.; }
+    DriveResult apply(DriveCommand command) {
+        const int i=command.cell;
+        if(i<0 || i>=cellCount || command.edge<0 || command.edge>=soil::beds-1)
+            return {ticks,false,false};
+        auto& c=climate.cells[i];
+        // Close only the accumulated interval before changing the load.
+        if(c.pending>0.) {
+            Climate::exchange(c,c.sunlight/c.pending,c.pending,grid()[i].inertia,&climate,i,
+                              seconds()-.5*c.pending,climate.gradient(i));
+            c.observe(c.nearAir,false);
+            c.pending=c.sunlight=0.;
+        }
+        c.strata.drive^=1u<<command.edge;
+        return {ticks,true,(c.strata.drive&(1u<<command.edge))!=0};
+    }
     uint64_t integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybrid=nullptr) {
         if(!steps) return 0;
         const auto plan=StepPlan::choose(steps,seasonal);

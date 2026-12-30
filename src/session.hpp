@@ -139,21 +139,12 @@ public:
         progress={};
         reschedule();
     }
-    bool toggleDrive(Vec point,int edge) {
+    DriveResult submit(DriveCommand command) {
         std::lock_guard<std::mutex> lock(guard);
-        if(candidate) return false;
-        const int i=cellIndex(point.longitude(),point.latitude());
-        auto& c=world.climate.cells[i];
-        // Close only the accumulated interval before changing the load.
-        if(c.pending>0.) {
-            Climate::exchange(c,c.sunlight/c.pending,c.pending,grid()[i].inertia,&world.climate,i,
-                              world.seconds()-.5*c.pending,world.climate.gradient(i));
-            c.observe(c.nearAir,false);
-            c.pending=c.sunlight=0.;
-        }
-        c.strata.drive^=1u<<edge;
-        ++generation;
-        return (c.strata.drive&(1u<<edge))!=0;
+        if(candidate) return {world.ticks,false,false};
+        const auto result=world.apply(command);
+        if(result.accepted) ++generation;
+        return result;
     }
     void togglePause() {
         std::lock_guard<std::mutex> lock(guard);
@@ -182,19 +173,37 @@ public:
         out=world;
     }
     struct Sample { double seconds,ms; bool paused; int speed; double display; co2::Status status; unsigned active,accepted; };
-    Sample sample() const {
-        std::lock_guard<std::mutex> lock(guard);
+    struct Frame {
+        friend class Simulation;
+    private:
+        Climate data;
+        uint64_t generation=0;
+        Sample time{};
+    public:
+        const Climate& climate() const { return data; }
+        const Sample& info() const { return time; }
+        uint64_t version() const { return generation; }
+    };
+private:
+    Sample sampleLocked() const {
         const double fraction=(world.paused || candidate) ? 0. :
             saturate(std::chrono::duration<double>(Clock::now()-lastTick).count()*10.);
         return {world.seconds(),stepMs,world.paused,world.speed,
                 world.seconds()+6.*World::strides[world.speed]*fraction,status,world.co2Active,world.co2Accepted};
     }
-    bool readClimate(uint64_t& seen,Climate& out,double* time=nullptr) const {
+public:
+    Sample sample() const {
         std::lock_guard<std::mutex> lock(guard);
-        if(time) *time=world.seconds();
-        if(seen==generation) return false;
-        out=world.climate;
-        seen=generation;
+        return sampleLocked();
+    }
+    // One lock for the physical version, the display clock and diagnostics.
+    // Reuse the reader-owned buffers when the world has not advanced.
+    bool readFrame(Frame& out) const {
+        std::lock_guard<std::mutex> lock(guard);
+        out.time=sampleLocked();
+        if(out.generation==generation) return false;
+        out.data=world.climate;
+        out.generation=generation;
         return true;
     }
 };

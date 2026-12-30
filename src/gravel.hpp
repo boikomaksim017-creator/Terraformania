@@ -7,7 +7,7 @@ namespace mars {
 // Two smaller scales represent scattered blocks and clusters of splinters.
 struct Geology {
     static void ejecta(Outcrop& rock,double x) {
-        for(const auto& pit:craters) {
+        for(const auto& pit:activeSection.craters) {
             double d=hypot(remainder(x-pit.x,length),pit.offset)/pit.diameter;
             if(d>=1.6) continue;
             const double debris=smooth((d-.18)/.3)*smooth((1.6-d)/1.1);
@@ -15,8 +15,8 @@ struct Geology {
             rock.broken=fmax(rock.broken,debris*2.);
         }
     }
-    Track track{surveyLon};
-    uint32_t seed=surveyLon<0 ? 737u : mixBits(uint32_t(round(positive(surveyLon)*radius*10.)));
+    Track track{activeSection.longitude};
+    uint32_t seed=activeSection.longitude<0 ? 737u : mixBits(uint32_t(round(positive(activeSection.longitude)*radius*10.)));
     int segment=-1;
     Outcrop source{};
     double patches(double x,int n,uint32_t salt) const {

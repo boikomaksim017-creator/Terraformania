@@ -295,7 +295,7 @@ public:
     bool render(int w,int h,const Camera& cam,ScaleMode mode,int dpi,const Sun& sun,double threshold=1.1,
                 const probe::Overlay* ink=nullptr) {
         if(!ctx || !resize(w,h)) return false;
-        if(surveyVersion!=surveyId || oldThreshold!=threshold || previous.x!=cam.x || previous.span!=cam.span || previous.shift!=cam.shift) {
+        if(surveyVersion!=activeSection.revision || oldThreshold!=threshold || previous.x!=cam.x || previous.span!=cam.span || previous.shift!=cam.shift) {
             const auto v=mesh.project(cam);
             const double reference=(radius+v.ground*(1.-smooth(cam.span/500000.)))*v.scale;
             data={float(w),float(h),float(v.scale),float(cam.span),float(v.cy),float(v.orbital),
@@ -315,7 +315,7 @@ public:
                 });
             }
             if(!edgeBuffer.upload(*this,edges) || !stoneBuffer.upload(*this,stones)) return false;
-            surveyVersion=surveyId;
+            surveyVersion=activeSection.revision;
             previous=cam;
             oldThreshold=threshold;
             ++builds;

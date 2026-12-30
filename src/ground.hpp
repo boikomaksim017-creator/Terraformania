@@ -13,8 +13,8 @@ struct StoneCache {
     uint64_t hits=0, misses=0;
 
     Entry sample(double x,double width,double scale,uint32_t key,Relief& relief) {
-        if(resolution!=scale || surveyVersion!=surveyId) {
-            surveyVersion=surveyId;
+        if(resolution!=scale || surveyVersion!=activeSection.revision) {
+            surveyVersion=activeSection.revision;
             for(auto& slot:slots) slot.width=0;
             resolution=scale;
         }

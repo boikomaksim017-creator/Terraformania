@@ -2,7 +2,7 @@
 #include "../src/ground.hpp"
 #include "../src/instruments.hpp"
 #include "../src/globe.hpp"
-#include "../src/world.hpp"
+#include "../src/session.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -123,6 +123,36 @@ int main() {
         world.advance();
         return unsigned(world.climate.cells[i].layers[3].temperature*1000.);
     });
+    {
+        Simulation sim;
+        world.paused=true;
+        sim.restore(world);
+        Simulation::Frame frame;
+        sim.readFrame(frame);
+        ok &= measure(report,"Read unchanged frame",1.,[&](int){
+            const bool copied=sim.readFrame(frame);
+            assert(!copied);
+            return unsigned(frame.version());
+        });
+        // Measure the copy alone. Trigger a generation change outside timing.
+        std::vector<double> timings;
+        for(int i=-5;i<40;++i) {
+            sim.step(false);
+            const auto begin=Clock::now();
+            const bool copied=sim.readFrame(frame);
+            const auto dt=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+            assert(copied);
+            if(i>=0) timings.push_back(dt);
+        }
+        std::sort(timings.begin(),timings.end());
+        const auto& c=frame.climate();
+        const auto buffer=c.cells.size()*sizeof(Column)+c.caves.size()*sizeof(CaveState)+
+                          c.sheet.h.size()*sizeof(double);
+        const double median=.5*(timings[19]+timings[20]);
+        std::printf("Frame arrays %llu bytes, copy median %.3f ms, p95 %.3f ms\n",
+                    (unsigned long long)buffer,median,timings[37]);
+        report<<"| Frame copy ("<<buffer<<" bytes) | "<<median<<" | "<<timings[37]<<" | measured |\n";
+    }
     std::printf("Cache: %llu hits / %llu misses. Sample %u\n",
                 (unsigned long long)cache.hits,(unsigned long long)cache.misses,sample);
     report<<"\nCPU reference renderer, active grid, moving camera. No presentation or GPU timing.\n";

@@ -59,7 +59,7 @@ struct Slice {
         top=farSide?mesh.edge[px].bottom:mesh.edge[px].top;
         const double a=atan2(px+.5-.5*mesh.w,v.cy-top);
         x=wrap(cam.x+a*radius);
-        p=Track(surveyLon).at(x);
+        p=Track(activeSection.longitude).at(x);
         ppm=(farSide?-1.:1.)*v.scale;
         ice=fields.section(p);
         if(!farSide && cam.span<18000.) cut=cavityAt(x);
@@ -232,9 +232,9 @@ struct Section {
         }
         rocksAt(env,cam,ui,hit,threshold,rebuild);
         if(hit.valid() && hit.depth>=-2./view.scale) {
-            const Track t(surveyLon);
+            const Track t(activeSection.longitude);
             const double x=radius*atan2(hit.p.dot(t.b),hit.p.dot(t.a));
-            for(auto& pit:craters) if(hypot(remainder(x-pit.x,length),pit.offset)<=pit.diameter*.5) {
+            for(auto& pit:activeSection.craters) if(hypot(remainder(x-pit.x,length),pit.offset)<=pit.diameter*.5) {
                 hit.crater=pit.diameter; hit.impactTick=pit.impactTick;
             }
         }

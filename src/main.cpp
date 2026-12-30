@@ -32,7 +32,7 @@ bool reduced=false;
 mars::Surface image;
 mars::Camera camera;
 mars::Orbit orbit;
-double shownTime=0,climateTime=0;
+double shownTime=0;
 mars::probe::Instruments instruments;
 auto& cursor=instruments.ui;
 POINT pressed{};
@@ -44,8 +44,7 @@ POINT previous{};
 double targetSpan = camera.span, focus=0;
 ULONGLONG updated=0;
 
-std::unique_ptr<mars::Climate> observed;
-uint64_t lastGeneration=0;
+std::unique_ptr<mars::Simulation::Frame> frame;
 HWND panel=nullptr;
 int selectedLayer=0,selectedDepth=mars::soil::tenCm;
 bool soilView=false,geologyView=false,caveView=false;
@@ -61,12 +60,13 @@ mars::Chart chart=mars::Chart::natural;
 mars::Vec centerPoint(double time) {
     if(orbit.enabled && orbit.target) return mars::unit(mars::moons[orbit.target-1].at(time));
     return orbit.enabled ? mars::radial(orbit.facing(time),orbit.latitude) :
-                           mars::Track(mars::surveyLon).at(camera.x);
+                           mars::Track(mars::activeSection.longitude).at(camera.x);
 }
-void refreshFields() {
-    if(sim->readClimate(lastGeneration,*observed,&climateTime) || mars::fields.chart!=chart)
-        mars::fields.update(*observed,chart);
+mars::Simulation::Sample refreshFields() {
+    if(sim->readFrame(*frame) || mars::fields.chart!=chart)
+        mars::fields.update(frame->climate(),chart);
     else mars::fields.updateTrack();
+    return frame->info();
 }
 LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_ERASEBKGND) return 1;
@@ -85,9 +85,9 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     HDC buffer=CreateCompatibleDC(dc);
     HBITMAP imageBuffer=CreateCompatibleBitmap(dc,mars::panelWidth,mars::panelHeight);
     auto previousBitmap=SelectObject(buffer,imageBuffer);
-    refreshFields();
+    const auto sample=refreshFields();
     const int cave=soilView && !orbit.enabled && camera.span<18000. ? mars::cavityAt(camera.x).id : -1;
-    mars::drawPanel(buffer,*observed,centerPoint(shownTime),selectedLayer,orbit.enabled?chart:mars::Chart::natural,climateTime,
+    mars::drawPanel(buffer,frame->climate(),centerPoint(sample.display),selectedLayer,orbit.enabled?chart:mars::Chart::natural,sample.seconds,
                     soilView ? selectedDepth : -1,caveView ? inspected : cave,geologyView ? bedIndex : -1,
                     caveView ? selectedRoom : -1,planetView ? &statistics : nullptr);
     SetStretchBltMode(dc,HALFTONE);
@@ -133,7 +133,7 @@ void caption(HWND w) {
         return;
     }
     const auto now=GetTickCount64();
-    const auto info=sim->sample();
+    const auto info=refreshFields();
     const auto status=notice && now<noticeEnd ? notice : info.paused ? L"Пауза" : L"";
     const auto field=cursor.field(orbit.enabled);
     wchar_t section[110]=L"Разрез";
@@ -162,8 +162,7 @@ void caption(HWND w) {
     if(!orbit.enabled && camera.span<18000.) {
         const auto cut=mars::cavityAt(camera.x);
         if(cut.id>=0) {
-            refreshFields();
-            const auto& state=observed->caves[cut.id];
+            const auto& state=frame->climate().caves[cut.id];
             wchar_t cave[116]{};
             swprintf_s(cave,L"   ·   Пещера №%d   ·   дно %.1f м   ·   стенки %+.1f °C   ·   иней %.3g г/м²   V",
                        cut.id+1,cut.floor,state.meanWall(mars::cave::plans()[cut.id])-273.15,
@@ -172,7 +171,7 @@ void caption(HWND w) {
         }
     }
     if(!orbit.enabled && camera.span<250.) {
-        for(const auto& pit:mars::craters) {
+        for(const auto& pit:mars::activeSection.craters) {
             const double dx=remainder(camera.x-pit.x,mars::length);
             if(hypot(dx,pit.offset)>.5*pit.diameter) continue;
             wchar_t crater[56]{};
@@ -186,8 +185,7 @@ void caption(HWND w) {
         double percent=100.*double(active.hits)/double(active.hits+active.misses+1);
         wchar_t extra[120]{};
         if(!orbit.enabled) {
-            refreshFields();
-            const auto local=observed->local(p,info.display);
+            const auto local=frame->climate().local(p,info.display);
             swprintf_s(extra,L"  %.1f K  LOD %ls  кэш %.0f%%",local.ground,reduced?L"−":L"1",percent);
         }
         wchar_t compute[64]=L"Физика CPU";
@@ -242,7 +240,7 @@ void initStorage() {
 bool saveTo(const fs::path& path) {
     mars::Save state;
     sim->snapshot(state.world);
-    state.meridian=mars::surveyLon;
+    state.meridian=mars::activeSection.longitude;
     state.camera=camera;
     state.orbit=orbit;
     state.mode=scaleMode;
@@ -290,7 +288,7 @@ void switchView(HWND w,bool original=false) {
     } else {
         orbit.enabled=!orbit.enabled;
         if(orbit.enabled) {
-            orbit.center(mars::Track(mars::surveyLon).at(camera.x),info.display);
+            orbit.center(mars::Track(mars::activeSection.longitude).at(camera.x),info.display);
             orbit.zoom=1.;
         }
     }
@@ -332,10 +330,9 @@ void spaceView(HWND w,int target) {
     invalidate(w);
 }
 void showEvent(HWND w,int id) {
-    const auto time=sim->sample().seconds;
-    refreshFields();
+    const auto time=refreshFields().seconds;
     if(id<0) {
-        const auto& log=observed->history;
+        const auto& log=frame->climate().history;
         if(log.impacts==log.start) { notify(w,L"Падений пока нет · B — к следующему"); return; }
         const mars::Impact hit(log.impacts-1);
         openSection(w,hit.site,hit.diameter*1.22,-.07);
@@ -429,11 +426,11 @@ void paint(HWND w,int width,int rows) {
         const int dpi=GetDeviceCaps(dc,LOGPIXELSX);
         const double threshold=detail.threshold(dragging || ticking);
         reduced=threshold>1.1;
-        shownTime=sim->sample().display;
-        refreshFields();
+        const auto sample=refreshFields();
+        shownTime=sample.display;
         const mars::Sun sun(shownTime);
         cursor.expanded=keys[VK_SHIFT];
-        instruments.prepare(width,rows,*observed,orbit,camera,climateTime,shownTime,threshold);
+        instruments.prepare(width,rows,frame->climate(),orbit,camera,sample.seconds,shownTime,threshold);
         const auto& ink=instruments.canvas;
         if(gpu && !(orbit.enabled ? gpu->globe(width,rows,orbit,shownTime,scaleMode,&ink) :
                    gpu->render(width,rows,camera,scaleMode,dpi,sun,threshold,&ink))) {
@@ -643,8 +640,9 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
             if(key=='R' && geologyView && panel && IsWindowVisible(panel)) {
                 if(data & (1L<<30)) return 0;
                 const int edge=std::min(bedIndex,mars::soil::beds-2);
-                const bool on=sim->toggleDrive(centerPoint(shownTime),edge);
-                notify(w,on ? L"Смешивание включено" : L"Смешивание выключено");
+                const auto result=sim->submit(mars::DriveCommand::at(centerPoint(shownTime),edge));
+                if(!result.accepted) return 0;
+                notify(w,result.enabled ? L"Смешивание включено" : L"Смешивание выключено");
                 InvalidateRect(panel,nullptr,FALSE);
                 return 0;
             }
@@ -817,7 +815,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
 int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
     SetProcessDPIAware();
     if(!mars::loadPlanet()) return 3;
-    observed=std::make_unique<mars::Climate>();
+    frame=std::make_unique<mars::Simulation::Frame>();
     orbit.enabled=true;
     bool cpuRender=false,co2Gpu=false,benchmark=false;
     std::istringstream args(options);

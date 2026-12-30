@@ -140,19 +140,19 @@ void checkSpace() {
     const double x=wrap(hit.site.latitude()*radius);
     fields.update(w.climate,Chart::natural);
     const double before=Relief().height(x);
-    assert(craters.empty());
+    assert(activeSection.craters.empty());
     w.integrate(1);
     fields.update(w.climate,Chart::natural);
-    assert(craters.size()==1 && before-Relief().height(x)>.13*hit.diameter);
+    assert(activeSection.craters.size()==1 && before-Relief().height(x)>.13*hit.diameter);
     const auto after=w.climate.budget();
     assert(after.escaped>1000. && after.stock(O2)<initial.stock(O2));
     assert(fabs(initial.stock(O2)-after.stock(O2)-after.escaped)<300.);
     selectSection(-1.);
     fields.updateTrack();
-    assert(craters.empty());
+    assert(activeSection.craters.empty());
     selectSection(hit.site.longitude());
     fields.updateTrack();
-    assert(craters.size()==1);
+    assert(activeSection.craters.size()==1);
     selectSection(-1.);
     fields.updateTrack();
 }
