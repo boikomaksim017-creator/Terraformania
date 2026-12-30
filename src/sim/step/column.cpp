@@ -43,6 +43,18 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
                 step=std::min(left,std::max(resolution,std::min(limit,event)));
             }
         }
+        // Estimate the fractional saturation-pressure response to the
+        // latent heat of the local atmospheric water inventory. Once
+        // it exceeds an e-fold, follow the interaction of vapour and
+        // condensate on 2% increments of the vapour exchange timescale.
+        // This refines time only. No mass or temperature is prescribed.
+        constexpr double resolution=.02*vertical::waterTime;
+        if(step>resolution) {
+            const double latent=(c.gas[Vapour]+c.haze)*latentH2O;
+            const double satScale=gasConstant*c.air*c.air/(gases[Vapour].molar*latentH2O);
+            const double capacity=Mixture(c.gas).capacity+soil::waterCp*c.haze;
+            if(latent>capacity*satScale) step=resolution;
+        }
         // Only the last independent substep may be deferred. Earlier
         // phases must be committed before estimating the next duration.
         const double mid=time+elapsed+.5*(step-dt);

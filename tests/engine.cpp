@@ -6,6 +6,7 @@
 #include "memory.hpp"
 #include "water.hpp"
 #include "thermal.hpp"
+#include "clouds.hpp"
 #include "../src/render/ground.hpp"
 #include <cassert>
 #include <chrono>
@@ -23,6 +24,7 @@ int main() {
     checkInstruments(original.world);
     checkCaveExchange(original.world);
     checkBodies(original.world);
+    checkClouds();
     checkMemory(original.world);
     checkWater(original.world);
     auto& climate=original.world.climate;

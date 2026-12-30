@@ -33,7 +33,15 @@ static bool hasLiquid(const Climate& climate) {
 uint64_t World::integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybrid) {
     if(!steps) return 0;
     auto plan=StepPlan::choose(steps,seasonal);
-    if(plan.grouped && hasLiquid(climate)) plan=StepPlan::choose(steps,false);
+    if(plan.grouped) {
+        // Intercepted beam divided by the area of a sphere. When even
+        // this global mean can support melting on a black surface, a
+        // local warm front may precede the first recorded liquid. Keep
+        // inter-column vapour exchange on the same clock as the surface.
+        const double mean=.25*climate.illumination*Sun(seconds()+3.*plan.ticks).flux;
+        if(mean>=ir::flux(water::triple) || hasLiquid(climate))
+            plan=StepPlan::choose(steps,false);
+    }
     const auto n=plan.ticks;
     climate.advance(seconds()+double(n)*3.,double(n)*6.,plan.grouped,hybrid);
     co2Active=hybrid ? hybrid->active : 0;

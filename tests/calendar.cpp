@@ -50,6 +50,11 @@ static void checkMelt() {
 int main() {
     assert(loadPlanet());
     checkMelt();
+    {
+        World warm;
+        warm.climate.illumination=4.;
+        assert(warm.integratePart(uint64_t(4.*solSeconds/6.),true)==600);
+    }
     World full,polled,split;
     const auto end=uint64_t(round(4.*solSeconds/6.));
     const auto half=uint64_t(round(2.*solSeconds/6.));

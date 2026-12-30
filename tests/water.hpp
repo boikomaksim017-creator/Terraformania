@@ -120,6 +120,8 @@ inline void checkWater(const World& world) {
     assert(edge.valid() && edge.sheetMass()==0. && fabs(mass(edge)-.05)<1.e-9 && fabs(gap)<.05);
 
     // Reproduce the original overheating regression with time refinement.
+    double vapour[5]{},cloud[5]{};
+    int sample=0;
     for(int factor:{1,2,3,5}) for(int dt:{3600,900,300,60,5}) {
         auto c=uniform(907.,268.);
         c.ice=2.; c.frost.water.t.fill(268.);
@@ -139,7 +141,18 @@ inline void checkWater(const World& world) {
         assert(fabs(trace.seconds-21600.)<1.e-6);
         if(factor==1) assert(trace.gone<0. && trace.peak==0.);
         if(factor>=3) assert(trace.gone>0. && trace.peak>1.9 && trace.peak<=2.);
-        if(factor==3) assert(fabs(c.gas[Vapour]-1.843)<.03);
+        if(factor==3) {
+            vapour[sample]=c.gas[Vapour];
+            cloud[sample++]=c.haze;
+        }
+    }
+    // With cloud radiation the 5 s reference retains part of the old
+    // vapour inventory as condensate. Require BOTH phases to converge.
+    assert(sample==5 && fabs(vapour[4]-1.658)<.003 && fabs(cloud[4]-.292)<.003);
+    for(int i=0;i<4;++i) {
+        assert(fabs(vapour[i]-vapour[4])<.03 && fabs(cloud[i]-cloud[4])<.03);
+        assert(fabs(vapour[i+1]-vapour[4])<fabs(vapour[i]-vapour[4]));
+        assert(fabs(cloud[i+1]-cloud[4])<fabs(cloud[i]-cloud[4]));
     }
 }
 } // namespace mars

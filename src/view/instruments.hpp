@@ -63,7 +63,7 @@ struct Card {
             if(q.globe && f==Field::dry) v=c.dry/densityCO2;
             if(q.globe && f==Field::water) v=c.ice/densityIce+polarSample(fields.glacier,q.p);
             metric(m.name,v,m.unit,teal);
-            if(q.globe) {
+            if(q.globe && fields.globeReady && fromMap(fields.chart)==f) {
                 const double t=fields.sample(q.p).value;
                 const double mapped=Scale(f).label(t);
                 if(fabs(v-mapped)>1.e-6*fmax(1.,fabs(v)))
