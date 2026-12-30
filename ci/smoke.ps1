@@ -50,7 +50,7 @@ function Wait-MarsTitle([string]$match, [int]$seconds = 20, [switch]$regex) {
 $prior = $env:LOCALAPPDATA
 try {
     $env:LOCALAPPDATA = $profileRoot
-    foreach ($mode in 'default','--warp','--cpu','--cpu --co2-warp') {
+    foreach ($mode in 'default','--warp','--cpu','--cpu --column-warp') {
         $params = @{FilePath=$exe; WorkingDirectory=(Split-Path $exe); WindowStyle='Normal'; PassThru=$true}
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
@@ -62,14 +62,14 @@ try {
             Wait-MarsTitle 'FPS'
             if ($mode -eq '--warp') { Wait-MarsTitle 'D3D11 WARP' }
             if ($mode -like '--cpu*') { Wait-MarsTitle '|  CPU  ' }
-            if ($mode -eq '--cpu --co2-warp') {
-                Wait-MarsTitle 'CO₂ WARP'
+            if ($mode -eq '--cpu --column-warp') {
+                Wait-MarsTitle 'Физика WARP'
                 Send-MarsKey 0x54 # a quarter sol on the restored paused world
-                Wait-MarsTitle 'CO₂ WARP [1-9][0-9]*/[1-9][0-9]*' -regex
+                Wait-MarsTitle 'Физика WARP [1-9][0-9]*/7200' -regex
                 Send-MarsKey 0x78 # restore before comparing the save below
                 Wait-MarsTitle 'Загружено'
-                Wait-MarsTitle 'CO₂ WARP 0/0'
-            } else { Wait-MarsTitle 'CO₂ CPU' }
+                Wait-MarsTitle 'Физика WARP 0/0'
+            } else { Wait-MarsTitle 'Физика CPU' }
             Send-MarsKey 0x30 # planet statistics
             Wait-MarsTitle 'Статистика 1 · 1 · 1'
             Send-MarsKey 0x22

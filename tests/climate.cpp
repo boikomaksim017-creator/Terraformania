@@ -406,6 +406,30 @@ static void checkSol() {
         assert(ground>nearGround && nearGround>upper);
     }
 }
+// Two independent trajectories, with identical calendar steps. Keep this
+// error separate from the much larger Y vs. hourly integration error.
+static void compareSeason(const World& cpu,const World& hybrid) {
+    assert(cpu.ticks==hybrid.ticks);
+    double ground=0.,air=0.,dry=0.,water=0.,extreme=0.;
+    for(int i=0;i<cellCount;++i) {
+        const auto& x=cpu.climate.cells[i]; const auto& y=hybrid.climate.cells[i];
+        assert(x.valid() && y.valid());
+        ground=fmax(ground,fabs(x.ground-y.ground));
+        extreme=fmax(extreme,fmax(fabs(x.minGround-y.minGround),fabs(x.maxGround-y.maxGround)));
+        dry=fmax(dry,fabs(x.dry-y.dry));
+        water=fmax(water,fmax(fabs(x.ice-y.ice),fabs(x.bound-y.bound)));
+        for(int j=0;j<layerCount;++j)
+            air=fmax(air,fabs(x.layers[j].temperature-y.layers[j].temperature));
+    }
+    const auto a=cpu.climate.budget(),b=hybrid.climate.budget();
+    const double dp=fabs(a.meanPressure()-b.meanPressure());
+    std::printf("Column Y vs CPU: max ground %.6g K, daily extremes %.6g K, air %.6g K, "
+                "CO2 %.6g kg/m2, H2O %.6g kg/m2, pressure %.6g Pa\n",ground,extreme,air,dry,water,dp);
+    assert(ground<.05 && extreme<.05 && air<.1 && dry<.01 && water<.001 && dp<.001);
+    for(int pole=0;pole<2;++pole)
+        assert(fabs(a.cap[pole]-b.cap[pole])<1.e-6*a.carbon());
+}
+
 int main() {
     assert(atlas.load());
     checkSoil();
@@ -442,7 +466,7 @@ int main() {
     }
     checkLayer(w.climate.cells[cellCount/2]);
     double lowest=initial.meanPressure(),highest=lowest,maxRH=0;
-    World continuous;
+    World continuous,seasonal=w;
     testco2::Device compute;
     assert(compute.init(true)==co2::Status::ready);
     Climate::Hybrid hybrid(compute);
@@ -455,10 +479,14 @@ int main() {
                 auto reference=w;
                 reference.integratePart(remaining,true);
                 w.integratePart(remaining,true,&hybrid);
-                testco2::same(reference,w);
+                testco2::compareColumns(reference,w,true);
             } else w.integratePart(remaining,true,&hybrid);
         }
         assert(hybrid.status==co2::Status::ready && hybrid.batches>0);
+        seasonal.nextSeason();
+        compare(seasonal.climate.budget(),initial);
+        checkAccounts(seasonal);
+        compareSeason(seasonal,w);
         const auto balance=w.climate.budget();
         compare(balance,initial);
         // Replay at the fastest continuous speed (one hour per update) up
@@ -472,7 +500,7 @@ int main() {
                 auto replay=continuous;
                 replay.integratePart(remaining,false,&hybrid);
                 continuous.integratePart(remaining,false);
-                testco2::same(continuous,replay);
+                testco2::compareColumns(continuous,replay,true);
                 assert(hybrid.status==co2::Status::ready);
             } else continuous.integratePart(remaining,false);
         }

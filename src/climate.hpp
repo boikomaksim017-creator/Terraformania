@@ -374,26 +374,102 @@ struct Climate {
         slot.emplace(c,medium,lw,mix,dt,lower,solarFlux,reflected,undergroundIR,openings,incoming);
     }
 
-    static void finish(Column& c,SurfaceStep& state,double moved) {
+    static double waterFactor(const Column& c,const co2::Equation& phase) {
+        return Mixture(c.layers.front().gas).moles*gases[Vapour].molar/(phase.mass*gravity);
+    }
+    static void pack(const Column& c,const SurfaceStep& state,co2::Input& v) {
+        state.phase.pack(v);
+        v.surface=float(c.ground);
+        v.vapour=float(c.layers.front().gas[Vapour]);
+        v.kgPerPa=float(waterFactor(c,state.phase));
+        v.cover=float(c.dryCover());
+        v.frost=float(c.ice); v.sheet=float(c.sheetMass());
+        v.fraction=float(c.fraction); v.bound=float(c.bound);
+        v.extraIR=float(state.undergroundIR);
+        v.conduct=float(state.transport.surface);
+        v.reference=float(state.transport.reference);
+        for(int b=0;b<ir::bands;++b) v.beam[b]=float(state.lw.beam[b]);
+        for(int j=0;j<layerCount;++j) {
+            v.offset[j]=float(state.transport.offset[j]);
+            v.link[j]=float(state.transport.slope[j]);
+            v.capacity[j]=float(c.layers[j].capacity());
+            for(int b=0;b<ir::bands;++b)
+                v.absorb[j*ir::bands+b]=float(state.lw.absorptance[j][b]);
+        }
+    }
+
+    struct Solution {
+        double temperature;
+        vertical::SurfaceWater water;
+    };
+    static Solution surface(const Column& c,const co2::Equation& phase,double moved,
+                            const co2::Result* estimate=nullptr) {
+        const double dryHeat=moved*latentCO2;
+        const double dryT=phase.temperature(estimate ? estimate->dryT : c.ground,dryHeat);
+        const double hint=estimate ? double(estimate->frost)+estimate->bound : NAN;
+        auto water=vertical::surfaceWater(c,c.layers.front().gas[Vapour],waterFactor(c,phase),
+                                        dryT,phase.derivative(dryT),phase.dt,hint);
+        const double energy=dryHeat+water.total()*latentH2O;
+        return {phase.temperature(estimate ? estimate->surface : dryT,energy),water};
+    }
+
+    // Reject the whole prediction for a column before changing any stock.
+    // Residuals are measured in K, kg/m² and W/m². The device never adds
+    // heat directly to a reservoir or accumulates fluxes over time.
+    static bool accept(const Column& c,const SurfaceStep& state,double moved,
+                       const co2::Result& r,Solution& solved,double& space) {
+        const auto& q=state.phase;
+        constexpr double maxK=.00025,maxFlux=.001,maxWater=1.e-7;
+        if(r.dryT<=0 || r.surface<=0 || r.space<0 ||
+           fabs(q.cost(r.dryT)-moved*latentCO2)>maxK*q.derivative(r.dryT) ||
+           fabs(q.cost(r.surface)-moved*latentCO2-(double(r.frost)+r.bound)*latentH2O)>
+               maxK*q.derivative(r.surface)) return false;
+        solved=surface(c,q,moved,&r);
+        const auto& w=solved.water;
+        const double t=solved.temperature;
+        if(!(fabs(t-r.surface)<=maxK && fabs(w.frost-r.frost)<=maxWater &&
+             fabs(w.bound-r.bound)<=maxWater && w.frost>=-c.ice-c.sheetMass() &&
+             w.bound>=-c.bound && w.total()<=c.layers.front().gas[Vapour])) return false;
+        const double outgoing=state.undergroundIR+q.radiating*ir::flux(t);
+        const double sensible=state.transport.surface*(t-state.transport.reference);
+        if(fabs(r.outgoing-outgoing)>maxFlux || fabs(r.sensible-sensible)>maxFlux) return false;
+
+        // Start at the surface and subtract each layer's actual FP64 heat
+        // gain. The remaining beam, including the transparent tail, escapes.
+        // Compare with the independent spectral sum returned by the shader.
+        space=outgoing+(1.-ir::emissivity)*state.lw.down;
+        double air=t;
+        for(int j=0;j<layerCount;++j) {
+            air=state.transport.offset[j]+state.transport.slope[j]*air;
+            const double net=r.heating[j];
+            if(net < -ir::flux(air)-maxFlux || net>space+maxFlux ||
+               air+net*q.dt/c.layers[j].capacity()<=0.) return false;
+            space-=net;
+        }
+        return space>=0. && fabs(space-r.space)<=maxFlux;
+    }
+
+    static bool finish(Column& c,SurfaceStep& state,double moved,const co2::Result* estimate=nullptr) {
         auto& lw=state.lw;
         auto& base=c.layers.front();
         const auto& phase=state.phase;
         const double dt=phase.dt;
-        const Mixture low(base.gas);
-        double next=phase.temperature(c.ground,moved*latentCO2);
-        const double effective=phase.derivative(next);
-
-        // Surface water only contacts the lowest volume.
-        const double factor=low.moles*gases[Vapour].molar/(phase.mass*gravity);
-        const auto waterFlux=vertical::surfaceWater(c,base.gas[Vapour],factor,next,effective,dt);
+        Solution solved{};
+        double space=0.;
+        const bool used=estimate && accept(c,state,moved,*estimate,solved,space);
+        if(!used) solved=surface(c,phase,moved);
+        const auto& waterFlux=solved.water;
+        const double next=solved.temperature;
         const double eroded=fmax(0.,-waterFlux.frost-c.ice);
         const double oldDry=c.dry/densityCO2,oldWater=c.waterDepth();
         const double latent=moved*latentCO2+waterFlux.total()*latentH2O;
-        next=phase.temperature(next,latent);
         state.substrate.finish(c.subsurface,state.ground.finish(c,next));
         state.transport.finish(c.layers,next);
         const auto downHeat=lw.heating;
-        lw.upward(c,state.undergroundIR+phase.radiating*ir::flux(next),dt);
+        if(used) {
+            for(int j=0;j<layerCount;++j) lw.heating[j]+=estimate->heating[j];
+            lw.space=space;
+        } else lw.upward(c,state.undergroundIR+phase.radiating*ir::flux(next),dt);
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
             l.temperature+=dt*(lw.heating[j]-downHeat[j])/l.capacity();
@@ -445,6 +521,7 @@ struct Climate {
         vertical::remap(c.layers);
         vertical::clouds(c,dt);
         vertical::equilibrate(c);
+        return used;
     }
 
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
@@ -464,7 +541,7 @@ struct Climate {
         struct Scratch {
             Slot slots[cellCount];
             co2::Input input[cellCount];
-            uint32_t guesses[cellCount];
+            co2::Result results[cellCount];
         };
         co2::Backend& backend;
         std::unique_ptr<Scratch> work;
@@ -485,23 +562,25 @@ struct Climate {
             auto& w=*work;
             for(auto& slot:w.slots) if(slot.step) {
                 slot.index=active;
-                w.input[active++]=slot.step->phase.pack();
+                pack(cells[&slot-w.slots],*slot.step,w.input[active++]);
             }
             if(!active) return;
-            status=backend.dispatch(w.input,w.guesses,active,times);
+            status=backend.dispatch(w.input,w.results,active,times);
             if(status==co2::Status::ready) {
                 ++batches;
                 for(unsigned j=0;j<active;++j)
-                    if(w.guesses[j]>=co2::bins) { status=co2::Status::invalid; break; }
+                    if(!w.results[j].valid()) { status=co2::Status::invalid; break; }
             }
             // Even on loss after upload, all prepared columns still have
             // their FP64 input. Complete once, without replaying IR or caves.
             auto apply=[&](Column& c) {
                 auto& slot=w.slots[&c-cells.data()];
                 if(!slot.step) return;
-                const auto guess=status==co2::Status::ready ? w.guesses[slot.index] : co2::none;
-                const double moved=slot.step->phase.solve(guess,&slot.used);
-                finish(c,*slot.step,moved);
+                const auto* r=status==co2::Status::ready ? &w.results[slot.index] : nullptr;
+                bool certified=false;
+                const auto& q=slot.step->phase;
+                const double moved=q.solve(r ? r->interval : co2::none,&certified);
+                slot.used=finish(c,*slot.step,moved,(!q.search || certified) ? r : nullptr);
                 c.observe(c.nearAir,slot.reset);
             };
 #ifdef _MSC_VER
@@ -564,9 +643,8 @@ struct Climate {
                 if(batch) {
                     auto& slot=batch->work->slots[i];
                     prepare(slot.step,c,flux,seconds,s.inertia,this,i,time,slopes[i]);
-                    if(slot.step->phase.search) { slot.reset=reset; return; }
-                    finish(c,*slot.step,slot.step->phase.amount);
-                    slot.step.reset();
+                    slot.reset=reset;
+                    return;
                 } else exchange(c,flux,seconds,s.inertia,this,i,time,slopes[i]);
                 c.observe(c.nearAir,reset);
             };

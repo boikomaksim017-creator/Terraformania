@@ -49,10 +49,16 @@ struct Mixture {
 
 // Murphy & Koop (2005), pressure over ice in Pa. Continue above freezing
 // with an approximation over liquid water for warm daytime air.
+namespace saturation {
+constexpr double low=110.,high=374.,freeze=273.15;
+constexpr double wetP=611.21,wetA=17.502,wetB=32.18;
+constexpr double iceA=9.550426,iceB=5723.265,iceC=3.53068,iceD=.00728332;
+}
 inline double saturationPa(double t) {
-    t=clamp(t,110.,374.);
-    if(t>273.15) return 611.21*exp(17.502*(t-273.15)/(t-32.18));
-    return exp(9.550426-5723.265/t+3.53068*log(t)-.00728332*t);
+    using namespace saturation;
+    t=clamp(t,low,high);
+    if(t>freeze) return wetP*exp(wetA*(t-freeze)/(t-wetB));
+    return exp(iceA-iceB/t+iceC*log(t)-iceD*t);
 }
 inline double frostPoint(double p) {
     if(p<=0.) return 0.;

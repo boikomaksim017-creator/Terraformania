@@ -8,6 +8,7 @@
 #include <cassert>
 #ifdef _WIN32
 #include "../src/co2_benchmark.hpp"
+#include <sstream>
 #endif
 
 using namespace mars;
@@ -125,7 +126,10 @@ int main() {
     report<<"\nCPU reference renderer, active grid, moving camera. No presentation or GPU timing.\n";
 #ifdef _WIN32
     // Exercise the real compiled shader even on runners without an adapter.
-    ok &= co2::benchmark(report,true);
+    std::ostringstream columns;
+    ok &= co2::benchmark(columns,true);
+    report<<columns.str();
+    std::printf("%s",columns.str().c_str());
 #endif
     report.close();
     if(!ok || !report || !cache.hits || !sample) return 1;

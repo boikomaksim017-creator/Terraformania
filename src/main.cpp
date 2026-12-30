@@ -194,17 +194,17 @@ void caption(HWND w) {
             const auto local=observed->local(p,info.display);
             swprintf_s(extra,L"  %.1f K  LOD %ls  кэш %.0f%%",local.ground,reduced?L"−":L"1",percent);
         }
-        wchar_t compute[64]=L"CO₂ CPU";
+        wchar_t compute[64]=L"Физика CPU";
         if(hybrid) {
             using mars::co2::Status;
             if(info.status==Status::ready)
-                swprintf_s(compute,L"CO₂ %ls %u/%u",co2Warp ? L"WARP" : L"GPU",info.accepted,info.active);
+                swprintf_s(compute,L"Физика %ls %u/%u",co2Warp ? L"WARP" : L"GPU",info.accepted,info.active);
             else {
                 const wchar_t* reason=info.status==Status::memory ? L"мало памяти" :
                     info.status==Status::shader ? L"ошибка шейдера" :
                     info.status==Status::device ? L"сбой устройства" :
                     info.status==Status::invalid ? L"ошибка результата" : L"GPU недоступен";
-                swprintf_s(compute,L"CO₂ CPU (%ls)",reason);
+                swprintf_s(compute,L"Физика CPU (%ls)",reason);
             }
         }
         swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
@@ -739,7 +739,8 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"На глобусе щёлкните по месту, чтобы открыть его разрез.\n"
                         L"Мышь или стрелки    Перемещение     ·     Колесо    Масштаб\n"
                         L"M    Разметка     ·     F3    Показатели     ·     0    Статистика планеты\n"
-                        L"CO₂    --co2-gpu для видеокарты, --co2-warp для проверки. F3 показывает принятые / отправленные ячейки.\n\n"
+                        L"Обмен CO₂, воды и тепла    --column-gpu для видеокарты, --column-warp для проверки.\n"
+                        L"F3    Принятые / отправленные ячейки     ·     --column-bench    Сравнение CPU и GPU\n\n"
                         L"O    Орбиты и солнечный ветер     ·     P    Фобос / Деймос\n"
                         L"Щелчок по метке приближает спутник. F2 возвращает Марс.\n"
                         L"E    Прохождение Фобоса    ·    Shift+E    Деймоса\n"
@@ -840,9 +841,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
     for(std::string arg;args>>arg;) {
         if(arg=="--cpu") cpuRender=true;
         if(arg=="--warp") warp=true;
-        if(arg=="--co2-bench") benchmark=true;
-        if(arg=="--co2-gpu") co2Gpu=true;
-        if(arg=="--co2-warp") co2Warp=true;
+        if(arg=="--column-bench" || arg=="--co2-bench") benchmark=true;
+        if(arg=="--column-gpu" || arg=="--co2-gpu") co2Gpu=true;
+        if(arg=="--column-warp" || arg=="--co2-warp") co2Warp=true;
     }
     initStorage();
     if(benchmark) {
@@ -852,7 +853,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
         const bool ok=output && mars::co2::benchmark(output,co2Warp);
         output.close();
         const bool complete=ok && bool(output);
-        MessageBoxW(nullptr,path.c_str(),complete ? L"Сравнение CO₂ завершено" : L"Не удалось завершить сравнение CO₂",
+        MessageBoxW(nullptr,path.c_str(),complete ? L"Сравнение расчёта колонок завершено" : L"Не удалось сравнить расчёт колонок",
                     MB_OK|(complete ? MB_ICONINFORMATION : MB_ICONERROR));
         return complete ? 0 : 6;
     }

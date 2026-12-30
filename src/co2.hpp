@@ -1,24 +1,65 @@
 #pragma once
 #include "radiation.hpp"
+#include "vertical.hpp"
 #include <cstdint>
+#include <cmath>
 
 namespace mars::co2 {
-// A GPU proposes the first bits of the same binary search as the CPU.
-// Only these integers cross back. Reservoirs and energy never leave FP64.
+// Wire layout shared with column.hlsl. One packet per completed column,
+// independent of the presence of dry ice. No persistent inventory on GPU.
 constexpr unsigned iterations=22, prefix=14;
 constexpr uint32_t bins=1u<<prefix, none=UINT32_MAX;
+static_assert(layerCount==8 && ir::bands==12 && ir::planckSize==601);
+struct Constants {
+    float molar,gravity,latent,gasConstant;
+    float referenceK,referencePa,sigma,emissivity;
+    float latentWater,bindCapacity,bindTime,waterTime;
+    float tMin,tMax,freeze,wetP;
+    float wetA,wetB,iceA,iceB;
+    float iceC,iceD;
+    uint32_t steps,leading;
+    uint32_t columns,padding[3];
+};
+inline Constants constants(unsigned n) {
+    using namespace saturation;
+    return {float(gases[CO2].molar),float(gravity),float(latentCO2),float(gasConstant),
+            float(dryReferenceK),float(dryReferencePa),float(ir::sigma),float(ir::emissivity),
+            float(latentH2O),float(vertical::bindingCapacity),float(vertical::bindingTime),float(vertical::waterTime),
+            float(low),float(high),float(freeze),float(wetP),float(wetA),float(wetB),
+            float(iceA),float(iceB),float(iceC),float(iceD),iterations,prefix,n,{}};
+}
 struct Input {
     float gas,mass,moles,endpoint; // kg/m², kg/m², mol/m², signed kg/m²
     float dt,slope,radiating,forcing; // s, W/(m² K), emissivity, W/m²
+    float surface,vapour,kgPerPa,cover;
+    float frost,sheet,fraction,bound;
+    float extraIR,conduct,reference; // W/m², W/(m² K), K
+    uint32_t search;
+    float beam[ir::bands]; // downward spectral flux (W/m²)
+    float offset[layerCount],link[layerCount],capacity[layerCount];
+    float absorb[layerCount*ir::bands];
 };
-static_assert(sizeof(Input)==32);
+struct Result {
+    uint32_t interval;
+    float dryT,frost,bound; // K and signed water transfers (kg/m²)
+    float surface,outgoing,sensible,space; // K, W/m²
+    float heating[layerCount]; // upward pass, W/m²
+    bool valid() const {
+        if(interval>=bins || !std::isfinite(dryT) || !std::isfinite(frost) ||
+           !std::isfinite(bound) || !std::isfinite(surface) || !std::isfinite(outgoing) ||
+           !std::isfinite(sensible) || !std::isfinite(space)) return false;
+        for(float v:heating) if(!std::isfinite(v)) return false;
+        return true;
+    }
+};
+static_assert(sizeof(Constants)==112 && sizeof(Input)==608 && sizeof(Result)==64);
 enum class Status { ready, unavailable, memory, shader, device, invalid };
 struct Times {
     double upload=0.,wait=0.,read=0.,compute=-1.; // wall ms, GPU timestamp ms if supported
 };
 struct Backend {
     virtual ~Backend()=default;
-    virtual Status dispatch(const Input* in,uint32_t* out,unsigned count,Times& times) noexcept=0;
+    virtual Status dispatch(const Input* in,Result* out,unsigned count,Times& times) noexcept=0;
 };
 
 struct Equation {
@@ -52,9 +93,10 @@ struct Equation {
         search=amount>0. || (amount<0. && -amount<dry);
         if(amount>0.) amount=fmin(gas,amount);
     }
-    Input pack() const {
-        return {float(gas),float(mass),float(moles),float(amount),float(dt),
-                float(slope),float(radiating),float(forcing)};
+    void pack(Input& v) const {
+        v.gas=float(gas); v.mass=float(mass); v.moles=float(moles); v.endpoint=float(amount);
+        v.dt=float(dt); v.slope=float(slope); v.radiating=float(radiating); v.forcing=float(forcing);
+        v.search=search;
     }
     bool higher(double m) const { return frostCost(m)>m*latentCO2; }
     double solve(uint32_t guess=none,bool* used=nullptr) const {

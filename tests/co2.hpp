@@ -11,22 +11,32 @@ using co2::Status;
 #ifdef _WIN32
 using Device=co2::DirectCompute;
 #else
-// Portable exercise of the batch boundary. CI on Windows runs actual cs_5_0.
-struct Device final : co2::Backend {
+// Run the actual scalar kernel with a host binding on non-Windows builds.
+// Windows must compile and execute cs_5_0 on WARP.
+struct Device final : co2::Backend,co2::Constants {
+    using uint=uint32_t;
+    using Input=co2::Input;
+    using Result=co2::Result;
+    const Input* inputs=nullptr;
+    static float min(float a,float b) { return std::min(a,b); }
+    static float max(float a,float b) { return std::max(a,b); }
+    static float clamp(float a,float lo,float hi) { return std::clamp(a,lo,hi); }
+    static float abs(float a) { return std::abs(a); }
+    static float exp(float a) { return std::exp(a); }
+    static float log(float a) { return std::log(a); }
+    static float weight(uint j) { return float(ir::tables.planck[j/ir::bands][j%ir::bands]); }
+#define CYCLE
+#define EACH
+#define ARG const Input&
+#include "../src/column.hlsl"
+#undef ARG
+#undef EACH
+#undef CYCLE
     Status init(bool) { return Status::ready; }
-    Status dispatch(const co2::Input* in,uint32_t* out,unsigned n,co2::Times&) noexcept override {
-        for(unsigned i=0;i<n;++i) {
-            const auto& c=in[i];
-            co2::Equation eq{c.gas,c.mass,c.moles,c.dt,c.slope,c.radiating,c.forcing};
-            double a=fmin(0.,c.endpoint),b=fmax(0.,c.endpoint);
-            uint32_t path=0;
-            for(unsigned k=0;k<co2::prefix;++k) {
-                double m=.5*(a+b);
-                path<<=1;
-                if(eq.higher(m)) { path|=1; a=m; } else b=m;
-            }
-            out[i]=path;
-        }
+    Status dispatch(const Input* in,Result* out,unsigned n,co2::Times&) noexcept override {
+        static_cast<co2::Constants&>(*this)=co2::constants(n);
+        inputs=in;
+        for(unsigned i=0;i<n;++i) out[i]=columnStep(i);
         return Status::ready;
     }
 };
@@ -34,10 +44,10 @@ struct Device final : co2::Backend {
 struct Fault final : co2::Backend {
     unsigned calls=0;
     Status failure=Status::device;
-    Status dispatch(const co2::Input*,uint32_t* out,unsigned n,co2::Times&) noexcept override {
+    Status dispatch(const co2::Input*,co2::Result* out,unsigned n,co2::Times&) noexcept override {
         ++calls;
-        std::fill_n(out,n,0u);
-        out[n/2]=co2::none;
+        std::fill_n(out,n,co2::Result{});
+        out[n/2].interval=co2::none;
         return failure==Status::invalid ? Status::ready : failure;
     }
 };
@@ -58,6 +68,101 @@ inline void same(const World& a,const World& b) {
         }
     }
 }
+// Accepted FP32 spectral heating can change the last digits of an FP64
+// reservoir. Compare physical fields explicitly. Fault recovery above must
+// still be identical to CPU, including the partially accumulated window.
+inline void compareColumns(const World& a,const World& b,bool single=false) {
+    assert(a.ticks==b.ticks);
+    for(int i=0;i<cellCount;++i) {
+        const auto& x=a.climate.cells[i]; const auto& y=b.climate.cells[i];
+        assert(x.pending==y.pending && x.sunlight==y.sunlight && x.meter.seconds==y.meter.seconds);
+        assert(fabs(x.ground-y.ground)<.001 && fabs(x.minGround-y.minGround)<.001 &&
+               fabs(x.maxGround-y.maxGround)<.001 && fabs(x.minAir-y.minAir)<.002 &&
+               fabs(x.maxAir-y.maxAir)<.002);
+        assert(fabs(x.ice-y.ice)<1.e-6 && fabs(x.bound-y.bound)<1.e-6 &&
+               fabs(x.sheetMass()-y.sheetMass())<1.e-5 && fabs(x.dry-y.dry)<1.e-5);
+        if(single) assert(x.dry==y.dry);
+        for(int j=0;j<gasCount;++j) assert(fabs(x.gas[j]-y.gas[j])<1.e-5);
+        for(int j=0;j<layerCount;++j) {
+            const auto& u=x.layers[j]; const auto& v=y.layers[j];
+            assert(fabs(u.temperature-v.temperature)<.002 && fabs(u.cloud-v.cloud)<1.e-6);
+            for(int k=0;k<gasCount;++k) assert(fabs(u.gas[k]-v.gas[k])<1.e-5);
+        }
+        for(int j=0;j<soil::n;++j) assert(fabs(x.subsurface.t[j]-y.subsurface.t[j])<.001);
+        for(size_t j=0;j<x.frost.co2.t.size();++j)
+            assert(fabs(x.frost.co2.t[j]-y.frost.co2.t[j])<.002);
+        for(size_t j=0;j<x.frost.water.t.size();++j)
+            assert(fabs(x.frost.water.t[j]-y.frost.water.t[j])<.002);
+    }
+}
+
+inline void coupledCases(Device& device,const World& world) {
+    // Exercise the packed layout, nonuniform pressure, exposed ice, a bare
+    // surface, shadow, both directions of water transfer and the IR tail.
+    constexpr int n=193;
+    std::vector<Column> cells;
+    std::vector<Climate::Pending> states(n);
+    std::vector<co2::Input> inputs(n);
+    std::vector<co2::Result> results(n);
+    constexpr double durations[]={6.,120.,3600.,29586.};
+    for(int i=0;i<n;++i) {
+        const int id=(i*839)%cellCount;
+        cells.push_back(world.climate.cells[id]);
+        auto& c=cells.back();
+        if(i%3==0) c.ice=.001;
+        if(i%5==0) c.dry=0.;
+        Climate::prepare(states[i],c,i%2 ? 675. : 0.,durations[(i/2)%4],
+                         grid()[id].inertia,nullptr,id,0.,0.);
+        Climate::pack(c,*states[i],inputs[i]);
+    }
+    co2::Times times;
+    assert(device.dispatch(inputs.data(),results.data(),n,times)==Status::ready);
+    int accepted=0,wet=0,evaporating=0,bare=0;
+    double maxLayer=0.,maxSpace=0.,maxSurface=0.,maxWater=0.;
+    for(int i=0;i<n;++i) {
+        const auto& c=cells[i]; const auto& state=*states[i];
+        const auto& q=state.phase; const auto& r=results[i];
+        assert(r.valid());
+        bool certified=false;
+        const double moved=q.solve(r.interval,&certified);
+        assert(moved==q.solve());
+        if(q.search && !certified) continue;
+        Climate::Solution solved{};
+        double space=0.;
+        if(!Climate::accept(c,state,moved,r,solved,space)) continue;
+        ++accepted;
+        bare+=!q.search;
+        const auto ref=Climate::surface(c,q,moved);
+        wet+=ref.water.frost>0.;
+        evaporating+=ref.water.frost<0.;
+        assert(fabs(ref.water.frost-solved.water.frost)<1.e-8 &&
+               fabs(ref.water.bound-solved.water.bound)<1.e-8);
+        maxWater=fmax(maxWater,fabs(ref.water.frost-r.frost));
+        maxSurface=fmax(maxSurface,fabs(ref.temperature-r.surface));
+        auto target=c;
+        state.transport.finish(target.layers,ref.temperature);
+        auto lw=state.lw;
+        lw.upward(target,state.undergroundIR+q.radiating*ir::flux(ref.temperature),q.dt);
+        maxSpace=fmax(maxSpace,fabs(lw.space-space));
+        for(int j=0;j<layerCount;++j)
+            maxLayer=fmax(maxLayer,fabs(lw.heating[j]-state.lw.heating[j]-r.heating[j]));
+        auto bad=r;
+        bad.heating[3]+=1.f;
+        assert(!Climate::accept(c,state,moved,bad,solved,space));
+        bad=r; bad.frost+=.01f;
+        assert(!Climate::accept(c,state,moved,bad,solved,space));
+        bad=r; bad.sensible+=1.f;
+        assert(!Climate::accept(c,state,moved,bad,solved,space));
+        bad=r; bad.space=NAN;
+        assert(!bad.valid());
+    }
+    std::printf("Column: %d/%d accepted, H2O +%d/-%d, no CO2 search %d, max surface %.3g K, "
+                "water %.3g kg/m2, upward layer %.3g, space %.3g W/m2\n",
+                accepted,n,wet,evaporating,bare,maxSurface,maxWater,maxLayer,maxSpace);
+    assert(accepted>n/2 && wet && evaporating && bare);
+    assert(maxLayer<.001 && maxSpace<.001 && maxSurface<.00025 && maxWater<1.e-7);
+}
+
 inline void boundaryCases(Device& device) {
     // Includes non-multiple-of-64 dispatch, both directions, gas-poor,
     // high-pressure mixtures and a film that sublimes completely.
@@ -79,19 +184,26 @@ inline void boundaryCases(Device& device) {
         }
     }
     std::vector<co2::Input> inputs;
-    for(auto& q:equations) inputs.push_back(q.pack());
-    std::vector<uint32_t> guesses(inputs.size(),co2::none);
+    for(auto& q:equations) {
+        co2::Input v{};
+        q.pack(v);
+        v.surface=160.f;
+        v.kgPerPa=1.e-5f;
+        for(int j=0;j<layerCount;++j) { v.offset[j]=180.f; v.capacity[j]=1000.f; }
+        inputs.push_back(v);
+    }
+    std::vector<co2::Result> guesses(inputs.size());
     co2::Times times;
     assert(device.dispatch(inputs.data(),guesses.data(),unsigned(inputs.size()),times)==Status::ready);
     int accepted=0;
     for(unsigned i=0;i<inputs.size();++i) {
         const auto& q=equations[i];
-        assert(guesses[i]<co2::bins);
+        assert(guesses[i].valid());
         bool used=false;
-        const double moved=q.solve(guesses[i],&used);
+        const double moved=q.solve(guesses[i].interval,&used);
         accepted+=used;
         assert(moved==q.solve() && moved<=q.gas && moved>=-100.);
-        assert(q.solve(guesses[i]^(co2::bins/2))==moved);
+        assert(q.solve(guesses[i].interval^(co2::bins/2))==moved);
         assert(q.solve(co2::bins)==moved);
         assert((moved>0.)==(q.amount>0.));
         const double t=q.temperature(160.,moved*latentCO2);
@@ -107,6 +219,7 @@ inline void check() {
     boundaryCases(device);
     Climate::Hybrid batch(device);
     Save cpu,hybrid;
+    coupledCases(device,cpu.world);
     // Keep an incomplete staggered window in both directions across a save.
     const auto file=std::filesystem::temp_directory_path()/("mars-co2-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".mars");
@@ -115,7 +228,7 @@ inline void check() {
     for(unsigned n:{1u,10u,60u,600u,1u}) {
         cpu.world.integrate(n);
         hybrid.world.integrate(n,false,&batch);
-        same(cpu.world,hybrid.world);
+        compareColumns(cpu.world,hybrid.world);
         assert(batch.status==Status::ready);
     }
     assert(batch.batches>0);
@@ -129,8 +242,8 @@ inline void check() {
     for(int k=0;k<3;++k) {
         cpu.world.integratePart(sixSols,true);
         hybrid.world.integratePart(sixSols,true,&batch);
-        same(cpu.world,hybrid.world);
-        assert(batch.status==Status::ready && batch.accepted>0);
+        compareColumns(cpu.world,hybrid.world);
+        assert(batch.status==Status::ready && batch.active==cellCount && batch.accepted>cellCount/2);
     }
     {
         Simulation sim(&batch);
@@ -161,6 +274,6 @@ inline void check() {
         retry.integrate(1,false,&failed);
         assert(fault.calls==(error==Status::unavailable ? 0u : 1u));
     }
-    std::puts("CO2: CPU/hybrid, short steps, calendar, save exchange and failover passed.");
+    std::puts("Column: CPU/hybrid, short steps, calendar, save exchange and failover passed.");
 }
 } // namespace mars::testco2

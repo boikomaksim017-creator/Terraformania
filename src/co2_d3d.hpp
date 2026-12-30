@@ -11,58 +11,16 @@ namespace mars::co2 {
 using Microsoft::WRL::ComPtr;
 
 // A separate compute context. Never touch the renderer or the swap chain.
-// All physical constants come from the same C++ definitions as Equation.
-inline constexpr char shaderSource[]=R"hlsl(
-cbuffer Physics : register(b0) {
-    float molar,gravity,latent,gasConstant;
-    float referenceK,referencePa,sigma;
-    uint steps;
-    uint count;
-};
-struct Condition {
-    float gas,mass,moles,endpoint;
-    float dt,slope,radiating,forcing;
-};
-StructuredBuffer<Condition> inputs : register(t0);
-RWStructuredBuffer<uint> intervals : register(u0);
-
-[numthreads(64,1,1)]
-void main(uint3 id : SV_DispatchThreadID) {
-    if(id.x>=count) return;
-    Condition c=inputs[id.x];
-    float lo=min(0.0,c.endpoint),hi=max(0.0,c.endpoint);
-    uint index=0;
-    [loop] for(uint j=0;j<steps;++j) {
-        float m=(lo+hi)*0.5;
-        float n=(c.gas-m)/molar;
-        float total=c.moles-m/molar;
-        float p=total>0.0 ? gravity*(c.mass-m)*n/total : 0.0;
-        float t=0.0;
-        if(p>0.0) t=1.0/(1.0/referenceK-gasConstant/(latent*molar)*log(p/referencePa));
-        float energy=c.dt*(c.slope*t+c.radiating*(sigma*t*t*t*t)-c.forcing);
-        index<<=1;
-        if(energy>m*latent) { lo=m; index|=1u; }
-        else hi=m;
-    }
-    intervals[id.x]=index;
-}
-)hlsl";
-
 class DirectCompute final : public Backend {
     using Clock=std::chrono::steady_clock;
     static double elapsed(Clock::time_point startedAt) {
         return std::chrono::duration<double,std::milli>(Clock::now()-startedAt).count();
     }
-    struct Constants {
-        float molar,gravity,latent,gasConstant,referenceK,referencePa,sigma;
-        uint32_t steps,count,padding[3];
-    };
-    static_assert(sizeof(Constants)==48);
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11ComputeShader> shader;
-    ComPtr<ID3D11Buffer> arguments,input,output,staging;
-    ComPtr<ID3D11ShaderResourceView> source;
+    ComPtr<ID3D11Buffer> arguments,input,output,staging,planck;
+    ComPtr<ID3D11ShaderResourceView> source,weights;
     ComPtr<ID3D11UnorderedAccessView> dest;
     ComPtr<ID3D11Query> disjoint,first,last;
     bool timing=false;
@@ -82,7 +40,8 @@ class DirectCompute final : public Backend {
     }
 public:
     wchar_t adapter[128]{};
-    static constexpr unsigned bufferBytes=sizeof(Constants)+cellCount*(sizeof(Input)+2*sizeof(uint32_t));
+    static constexpr unsigned entries=ir::planckSize*ir::bands;
+    static constexpr unsigned bufferBytes=sizeof(Constants)+entries*sizeof(float)+cellCount*(sizeof(Input)+2*sizeof(Result));
     Status init(bool warp=false) {
         const D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
         if(FAILED(D3D11CreateDevice(nullptr,warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
@@ -94,7 +53,10 @@ public:
         if(SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(card.GetAddressOf())) &&
            SUCCEEDED(card->GetDesc(&desc))) wcscpy_s(adapter,desc.Description);
         ComPtr<ID3DBlob> code,errors;
-        if(FAILED(D3DCompile(shaderSource,sizeof(shaderSource)-1,"co2",nullptr,nullptr,"main","cs_5_0",
+        auto res=FindResourceW(nullptr,MAKEINTRESOURCEW(105),MAKEINTRESOURCEW(10));
+        if(!res) return Status::shader;
+        const void* script=LockResource(LoadResource(nullptr,res));
+        if(!script || FAILED(D3DCompile(script,SizeofResource(nullptr,res),"column.hlsl",nullptr,nullptr,"main","cs_5_0",
                              D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,
                              code.GetAddressOf(),errors.GetAddressOf()))) {
             if(errors) std::fwrite(errors->GetBufferPointer(),1,errors->GetBufferSize(),stderr);
@@ -104,8 +66,9 @@ public:
                                             nullptr,shader.GetAddressOf()))) return Status::shader;
         if(FAILED(buffer(sizeof(Constants),0,D3D11_BIND_CONSTANT_BUFFER,arguments)) ||
            FAILED(buffer(cellCount*sizeof(Input),sizeof(Input),D3D11_BIND_SHADER_RESOURCE,input)) ||
-           FAILED(buffer(cellCount*4,4,D3D11_BIND_UNORDERED_ACCESS,output)) ||
-           FAILED(buffer(cellCount*4,0,0,staging))) return Status::memory;
+           FAILED(buffer(cellCount*sizeof(Result),sizeof(Result),D3D11_BIND_UNORDERED_ACCESS,output)) ||
+           FAILED(buffer(entries*sizeof(float),sizeof(float),D3D11_BIND_SHADER_RESOURCE,planck)) ||
+           FAILED(buffer(cellCount*sizeof(Result),0,0,staging))) return Status::memory;
         D3D11_SHADER_RESOURCE_VIEW_DESC s{};
         s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
         s.Buffer.NumElements=cellCount;
@@ -114,6 +77,12 @@ public:
         u.Buffer.NumElements=cellCount;
         if(FAILED(device->CreateShaderResourceView(input.Get(),&s,source.GetAddressOf())) ||
            FAILED(device->CreateUnorderedAccessView(output.Get(),&u,dest.GetAddressOf()))) return Status::memory;
+        s.Buffer.NumElements=entries;
+        if(FAILED(device->CreateShaderResourceView(planck.Get(),&s,weights.GetAddressOf()))) return Status::memory;
+        float table[entries];
+        for(unsigned j=0;j<entries;++j) table[j]=float(ir::tables.planck[j/ir::bands][j%ir::bands]);
+        ctx->UpdateSubresource(planck.Get(),0,nullptr,table,0,0);
+        ctx->CSSetShaderResources(1,1,weights.GetAddressOf());
         ctx->CSSetShader(shader.Get(),nullptr,0);
         ctx->CSSetConstantBuffers(0,1,arguments.GetAddressOf());
         ctx->CSSetShaderResources(0,1,source.GetAddressOf());
@@ -122,10 +91,9 @@ public:
                query(D3D11_QUERY_TIMESTAMP,first) && query(D3D11_QUERY_TIMESTAMP,last);
         return Status::ready;
     }
-    Status dispatch(const Input* in,uint32_t* out,unsigned n,Times& times) noexcept override {
+    Status dispatch(const Input* in,Result* out,unsigned n,Times& times) noexcept override {
         if(!ctx || !dest || !n || n>cellCount) return Status::unavailable;
-        const Constants data{float(gases[CO2].molar),float(gravity),float(latentCO2),float(gasConstant),
-                             float(dryReferenceK),float(dryReferencePa),float(ir::sigma),prefix,n,{}};
+        const auto data=constants(n);
         D3D11_BOX region{0,0,0,n*UINT(sizeof(Input)),1,1};
         auto startedAt=Clock::now();
         ctx->UpdateSubresource(arguments.Get(),0,nullptr,&data,0,0);
@@ -135,14 +103,14 @@ public:
         if(timing) { ctx->Begin(disjoint.Get()); ctx->End(first.Get()); }
         ctx->Dispatch((n+63)/64,1,1);
         if(timing) { ctx->End(last.Get()); ctx->End(disjoint.Get()); }
-        region.right=n*4;
+        region.right=n*UINT(sizeof(Result));
         ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,output.Get(),0,&region);
         D3D11_MAPPED_SUBRESOURCE read{};
         const HRESULT hr=ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&read);
         if(FAILED(hr)) return hr==E_OUTOFMEMORY ? Status::memory : Status::device;
         times.wait=elapsed(startedAt);
         startedAt=Clock::now();
-        std::memcpy(out,read.pData,n*sizeof(uint32_t));
+        std::memcpy(out,read.pData,n*sizeof(Result));
         ctx->Unmap(staging.Get(),0);
         times.read=elapsed(startedAt);
         if(FAILED(device->GetDeviceRemovedReason())) return Status::device;

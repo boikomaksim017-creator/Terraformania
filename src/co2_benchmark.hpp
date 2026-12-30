@@ -26,7 +26,7 @@ inline bool benchmark(std::ostream& report,bool warp) {
         return false;
     char name[512]{};
     WideCharToMultiByte(CP_UTF8,0,gpu.adapter,-1,name,sizeof(name),nullptr,nullptr);
-    report<<"\n### Обмен CO₂ · "<<(warp ? "WARP, программная проверка" : "аппаратный DirectCompute")
+    report<<"\n### CO₂, вода, ИК-излучение и теплообмен · "<<(warp ? "WARP, программная проверка" : "аппаратный DirectCompute")
           <<"\n\n"<<name<<" · логических процессоров "<<std::thread::hardware_concurrency()
           <<" · "<<cellCount<<" ячеек · шаг 3600 с · FP64, на устройстве FP32 с проверкой на CPU.\n\n"
           <<"Буферы Direct3D со staging, байт — "<<DirectCompute::bufferBytes
@@ -36,6 +36,7 @@ inline bool benchmark(std::ostream& report,bool warp) {
           <<"| Режим | Измерение | Медиана | P95 |\n|---|---|---:|---:|\n";
     Surface frame;
     Orbit view;
+    double maxGround=0.,maxAir=0.,maxDry=0.,maxIce=0.,maxGas=0.;
     for(bool draw:{false,true}) {
         World cpu,hybrid;
         cpu.speed=hybrid.speed=3;
@@ -70,17 +71,26 @@ inline bool benchmark(std::ostream& report,bool warp) {
                     s.wait.push_back(batch.times.wait);
                     s.read.push_back(batch.times.read);
                     if(batch.times.compute>=0.) s.compute.push_back(batch.times.compute);
-                    s.bytes.push_back(48.+batch.active*(sizeof(Input)+sizeof(uint32_t)));
+                    s.bytes.push_back(double(sizeof(Constants)+batch.active*(sizeof(Input)+sizeof(Result))));
                     s.accepted.push_back(100.*batch.accepted/batch.active);
                 }
             }
             for(int n=0;n<cellCount;++n) {
                 const auto& a=cpu.climate.cells[n]; const auto& b=hybrid.climate.cells[n];
-                if(a.dry!=b.dry || a.gas!=b.gas || a.ground!=b.ground || a.ice!=b.ice)
-                    return false;
+                auto track=[](double& peak,double diff) {
+                    if(!std::isfinite(diff)) return false;
+                    peak=fmax(peak,fabs(diff));
+                    return true;
+                };
+                if(!track(maxGround,a.ground-b.ground) || !track(maxIce,a.ice-b.ice) ||
+                   !track(maxIce,a.bound-b.bound) || !track(maxDry,a.dry-b.dry)) return false;
+                for(int l=0;l<layerCount;++l)
+                    if(!track(maxAir,a.layers[l].temperature-b.layers[l].temperature)) return false;
+                for(int g=0;g<gasCount;++g)
+                    if(!track(maxGas,a.gas[g]-b.gas[g])) return false;
             }
         }
-        if(series[1].accepted.empty()) return false;
+        if(series[1].accepted.empty() || !batch.accepted) return false;
         for(int k=0;k<2;++k) {
             auto line=[&](const char* label,std::vector<double>& v) {
                 if(v.empty()) return;
@@ -94,10 +104,14 @@ inline bool benchmark(std::ostream& report,bool warp) {
             line("Полный шаг, мс",s.step); line("Кадр, мс",s.frame);
             line("Подача данных, мс",s.upload); line("Запуск и ожидание, мс",s.wait);
             line("Копирование в RAM, мс",s.read); line("Шейдер, мс",s.compute);
-            line("Передано, байт",s.bytes); line("Подтверждённые интервалы, %",s.accepted);
+            line("Передано, байт",s.bytes); line("Принятые колонки, %",s.accepted);
         }
     }
-    report<<"\nПроверка массы газов, льда и температуры поверхности пройдена на каждом шаге.\n";
-    return bool(report);
+    const bool match=maxGround<.001 && maxAir<.002 && maxDry<1.e-5 && maxIce<1.e-6 && maxGas<1.e-5;
+    report<<"\nМаксимумы расхождений с CPU за все шаги. Поверхность "<<maxGround
+          <<" К, воздух "<<maxAir<<" К, сухой лёд "<<maxDry<<" кг/м², водяной иней и связанная вода "
+          <<maxIce<<" кг/м², газы "<<maxGas<<" кг/м². "
+          <<(match ? "Проверка пройдена." : "Допуск превышен.")<<"\n";
+    return match && bool(report);
 }
 } // namespace mars::co2
