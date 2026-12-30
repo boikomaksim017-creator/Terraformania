@@ -85,6 +85,17 @@ struct Stratum {
     double cloud=0.,drops=0.;   // suspended H2O, liquid subset in kg/m²
     double capacity() const { return Mixture(gas).capacity+cloud*soil::waterCp+drops*water::extra; }
     double heat() const { return capacity()*temperature; }
+    double gasHeat() const { return Mixture(gas).capacity*temperature; }
+
+    // Only gas is redistributed by horizontal pressure-level mixing.
+    // The local condensate keeps its sensible and latent energy.
+    void mixGas(double fraction,const Inventory& incoming,double weight,double energy) {
+        const double retained=((1.-fraction)*Mixture(gas).capacity+
+                               cloud*soil::waterCp+drops*water::extra)*temperature;
+        for(int k=0;k<gasCount;++k)
+            gas[k]=(1.-fraction)*gas[k]+weight*incoming[k];
+        temperature=(retained+weight*energy)/capacity();
+    }
 };
 using Profile=std::array<Stratum,layerCount>;
 

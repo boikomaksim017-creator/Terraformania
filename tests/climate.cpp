@@ -326,7 +326,8 @@ static void checkSites(const World& scene,Vec point) {
         double lo=500.,hi=0.;
         for(int i=0;i<720;++i) {
             const Sun sun(scene.seconds()+(i+.5)*solSeconds/240.);
-            Climate::exchange(c,sun.flux*fmax(0.,point.dot(sun.dir)),solSeconds/240.,inertia);
+            const double mu=fmax(0.,point.dot(sun.dir));
+            Climate::exchange(c,sun.flux*mu,solSeconds/240.,inertia,nullptr,0,sun.time,0.,nullptr,nullptr,mu);
             if(i>=480) { lo=fmin(lo,c.ground); hi=fmax(hi,c.ground); }
         }
         return hi-lo;

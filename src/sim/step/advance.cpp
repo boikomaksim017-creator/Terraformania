@@ -188,7 +188,7 @@ void Climate::advance(double mid,double dt,bool grouped,Hybrid* hybrid) {
         areaSum+=s.area*weight[i];
         for(int j=0;j<layerCount;++j) {
             const auto& l=c.layers[j];
-            energy[j]+=s.area*l.heat();
+            energy[j]+=s.area*l.gasHeat();
             for(int k=0;k<gasCount;++k) global[j].gas[k]+=s.area*l.gas[k];
         }
     }
@@ -203,11 +203,7 @@ void Climate::advance(double mid,double dt,bool grouped,Hybrid* hybrid) {
     auto circulate=[&](Column& c) {
         const int i=int(&c-cells.data());
         for(int j=0;j<layerCount;++j) {
-            auto& l=c.layers[j];
-            const double retained=l.heat()*(1.-rate);
-            for(int k=0;k<gasCount;++k)
-                l.gas[k]=(1.-rate)*l.gas[k]+weight[i]*global[j].gas[k];
-            l.temperature=(retained+weight[i]*incoming[j])/l.capacity();
+            c.layers[j].mixGas(rate,global[j].gas,weight[i],incoming[j]);
         }
         double& top=c.layers.back().gas[O2];
         const double previous=top;
