@@ -199,12 +199,10 @@ int main(int argc,char** argv) try {
         mars::co2::DirectCompute device;
         const auto status=device.init(warp);
         if(status!=mars::co2::Status::ready) {
-            std::fprintf(stderr,"%s недоступен. DirectCompute, код %d. Результат CPU сохранён.\n",
-                         warp ? "WARP" : "Аппаратный GPU",int(status));
-            return 3;
-        }
-        if(!warp && device.softwareAdapter) {
-            std::fprintf(stderr,"Вместо аппаратного GPU доступен только программный адаптер.\n");
+            std::fprintf(stderr,"%s unavailable adapter=%s status=%d\n",
+                         warp ? "WARP" : "GPU",mars::bench::utf8(device.adapter).c_str(),int(status));
+            std::fprintf(stderr,"%s недоступен. Результат CPU сохранён.\n",
+                         warp ? "WARP" : "Аппаратный GPU");
             return 3;
         }
         mars::Climate::Hybrid batch(device);

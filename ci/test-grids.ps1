@@ -69,8 +69,12 @@ try {
     if ($hardware -cnotmatch 'CPU step_ms n=20' -or $hardware -cmatch 'WARP step_ms') {
         throw 'Missing CPU result or implicit WARP fallback'
     }
-    if ($hardware -cnotmatch 'RESULT 120x60 CPU_ms=[0-9.]+ GPU_ms=' -and
-        $hardware -cnotmatch 'Код 3\b') { throw 'Unexpected hardware benchmark status' }
+    if ($hardware -match 'Microsoft Basic Render Driver|GPU unavailable') {
+        if ($hardware -cnotmatch 'GPU unavailable' -or $hardware -cnotmatch 'Код 3\b' -or
+            $hardware -cmatch 'GPU step_ms|GPU_ms=') { throw 'Software adapter timed as physical GPU' }
+    } elseif ($hardware -cnotmatch 'RESULT 120x60 CPU_ms=[0-9.]+ GPU_ms=') {
+        throw 'Missing hardware timing'
+    }
     if ((Get-FileHash -LiteralPath $all).Hash -ne $hash) { throw 'Original benchmark report overwritten' }
     Copy-Item -LiteralPath $all -Destination "$build/Mars-WARP.txt"
 } finally {
