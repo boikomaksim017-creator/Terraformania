@@ -15,7 +15,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.20.0";
+constexpr wchar_t title[]=L"Марс · v0.21.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 mars::co2::DirectCompute co2Device;
 std::unique_ptr<mars::Climate::Hybrid> hybrid;
@@ -64,8 +64,9 @@ mars::Vec centerPoint(double time) {
                            mars::Track(mars::activeSection.longitude).at(camera.x);
 }
 mars::Simulation::Sample refreshFields() {
-    if(sim->readFrame(*frame) || mars::fields.chart!=chart || (orbit.enabled && !mars::fields.globeReady))
-        mars::fields.update(frame->climate(),chart,frame->info().seconds,orbit.enabled);
+    if(sim->readFrame(*frame) || mars::fields.chart!=chart || (orbit.enabled && !mars::fields.globeReady) ||
+       (chart==mars::Chart::wind && mars::fields.windLayer!=selectedLayer))
+        mars::fields.update(frame->climate(),chart,frame->info().seconds,orbit.enabled,selectedLayer);
     else mars::fields.updateTrack();
     return frame->info();
 }
@@ -74,7 +75,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     if(msg==WM_CLOSE) { ShowWindow(w,SW_HIDE); return 0; }
     if(msg==WM_KEYDOWN || msg==WM_SYSKEYDOWN) {
         if(key==VK_ESCAPE || key=='0' || (key>='5' && key<='9') || key=='N' || key=='Q' || key=='Z' || key=='H' || key=='X' || key=='F' || key==VK_F12 || key=='V' || key=='K' || key=='L' || key=='R' || key=='I' || key=='U' || key=='T' || key=='Y' || key=='C' || key=='G' || key=='O' || key=='P' || key=='B' || key=='J' || key=='E' || key==VK_OEM_PERIOD ||
-           key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
+           key==VK_OEM_COMMA || key==VK_PRIOR || key==VK_NEXT || (key>=VK_F2 && key<=VK_F11) || key==VK_SPACE) {
             PostMessageW(GetWindow(w,GW_OWNER),msg,key,data);
             return 0;
         }
@@ -88,7 +89,7 @@ LRESULT CALLBACK panelProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
     auto previousBitmap=SelectObject(buffer,imageBuffer);
     const auto sample=refreshFields();
     const int cave=soilView && !orbit.enabled && camera.span<18000. ? mars::cavityAt(camera.x).id : -1;
-    const bool showChart=orbit.enabled || chart==mars::Chart::clouds || chart==mars::Chart::balance;
+    const bool showChart=orbit.enabled || chart==mars::Chart::clouds || chart==mars::Chart::balance || chart==mars::Chart::wind;
     mars::drawPanel(buffer,frame->climate(),centerPoint(sample.display),selectedLayer,showChart?chart:mars::Chart::natural,sample.seconds,
                     soilView ? selectedDepth : -1,caveView ? inspected : cave,geologyView ? bedIndex : -1,
                     caveView ? selectedRoom : -1,planetView ? &statistics : nullptr);
@@ -143,8 +144,11 @@ void caption(HWND w) {
         swprintf_s(section,L"Разрез · %ls · %ls",mars::probe::metrics[int(field)].name,
                    cursor.adaptive?L"авто":L"фикс.");
     }
+    if(orbit.enabled && chart==mars::Chart::wind)
+        swprintf_s(section,L"Ветер · слой %d / %d · 0 … %.0f м/с · лог.",selectedLayer+1,mars::layerCount,mars::windMax);
     const auto mode=orbit.enabled && orbit.target ? mars::moons[orbit.target-1].name :
                     orbit.enabled && chart==mars::Chart::natural && orbit.zoom<.55 ? L"Орбиты" :
+                    chart==mars::Chart::wind ? section :
                     orbit.enabled ? (chart==mars::Chart::natural?L"Глобус":mars::legends[int(chart)]) : section;
     const mars::Sun sun(info.display);
     const auto p=centerPoint(info.display);
@@ -660,7 +664,10 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         bedIndex=std::clamp(bedIndex+(key==VK_NEXT?1:-1),0,mars::soil::beds-1);
                     else if(soilView)
                         selectedDepth=int(mars::clamp(selectedDepth+(key==VK_NEXT?1:-1),0.,mars::soil::n));
-                    else selectedLayer=(selectedLayer+(key==VK_PRIOR?1:7))%8;
+                    else {
+                        selectedLayer=(selectedLayer+(key==VK_PRIOR?1:mars::layerCount-1))%mars::layerCount;
+                        if(chart==mars::Chart::wind) invalidate(w);
+                    }
                     if(panel) InvalidateRect(panel,nullptr,FALSE);
                 }
                 caption(w);
@@ -690,13 +697,13 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                     notify(w,cursor.lines?L"Изолинии температуры и высоты":L"Изолинии скрыты");
                 } else {
                     cursor.arrows=!cursor.arrows;
-                    notify(w,cursor.arrows?L"Стрелки теплопереноса вглубь и вверх":L"Стрелки скрыты");
+                    notify(w,cursor.arrows?L"Стрелки теплопереноса вглубь и вверх":L"Стрелки теплопереноса скрыты");
                 }
                 caption(w);
                 invalidate(w);
                 return 0;
             }
-            if(key=='5' || key=='6' || key=='K' || key==VK_F2 || key==VK_F4 || key==VK_F6 || key==VK_F7 ||
+            if(key=='5' || key=='6' || key=='7' || key==VK_OEM_COMMA || key=='K' || key==VK_F2 || key==VK_F4 || key==VK_F6 || key==VK_F7 ||
                key==VK_F8 || key==VK_F10 || key==VK_F11) {
                 if(data & (1L<<30)) return 0;
                 cursor.extra=mars::probe::Field::none;
@@ -707,6 +714,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                 }
                 using mars::Chart;
                 chart=key=='5' ? Chart::clouds : key=='6' ? Chart::balance :
+                      (key=='7' || key==VK_OEM_COMMA) ? Chart::wind :
                       key=='K' ? Chart::buried : key==VK_F4 ? Chart::temperature : key==VK_F6 ? Chart::pressure :
                       key==VK_F7 ? Chart::humidity : key==VK_F8 ? Chart::soil :
                       key==VK_F10 ? Chart::water : key==VK_F11 ? Chart::dry : Chart::natural;
@@ -744,7 +752,8 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"I    Профиль атмосферы и полярные шапки    PgUp / PgDn    Слой\n"
                         L"F2    Рельеф     F4    Температура     F6    Давление\n"
                         L"F7    Влажность     F8    Связанная вода     F10 / F11    Лёд H₂O / CO₂\n"
-                        L"5    Оптическая толщина облаков     6    Радиационный баланс\n\n"
+                        L"5    Облака     6    Радиационный баланс     7 или запятая    Ветер\n"
+                        L"I и PgUp / PgDn    Слой ветра на глобусе. В статистике 7 меняет показатель.\n\n"
                         L"Наведение    Измерить     Shift    Подробности     ПКМ    Закрепить / снять\n"
                         L"F12    Скрыть / вернуть курсор     Tab    Глобус / разрез с картой\n"
                         L"В разрезе    N / Shift+N    Поля, включая жидкую воду     X    Вещество\n"

@@ -19,25 +19,6 @@ inline void checkClouds() {
             assert(fabs(mixed.t+mixed.r+mixed.loss-1.)<1.e-12);
         }
     }
-    // With equal initial temperatures, mixing gas cannot create a
-    // temperature difference just because one cell carries a cloud.
-    for(double t:{205.,250.}) {
-        Stratum a,b;
-        a.gas[CO2]=.04;
-        b.gas[N2]=.13;
-        a.cloud=.005; a.drops=.002;
-        b.temperature=t;
-        const double initialHeat=a.heat()+b.heat();
-        Inventory incoming{};
-        for(int k=0;k<gasCount;++k) incoming[k]=.25*(a.gas[k]+b.gas[k]);
-        const double energy=.25*(a.gasHeat()+b.gasHeat());
-        a.mixGas(.5,incoming,1.,energy);
-        b.mixGas(.5,incoming,1.,energy);
-        assert(a.cloud==.005 && a.drops==.002 && b.cloud==0. && b.drops==0.);
-        assert(fabs(initialHeat-a.heat()-b.heat())<1.e-9);
-        if(t==205.) assert(fabs(a.temperature-b.temperature)<1.e-10);
-        else assert(a.temperature>205. && b.temperature<250.);
-    }
     Column clear;
     clear.ground=260.;
     clear.nearAir=clear.air=205.;

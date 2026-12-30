@@ -85,22 +85,18 @@ struct Stratum {
     double cloud=0.,drops=0.;   // suspended H2O, liquid subset in kg/m²
     double capacity() const { return Mixture(gas).capacity+cloud*soil::waterCp+drops*water::extra; }
     double heat() const { return capacity()*temperature; }
-    double gasHeat() const { return Mixture(gas).capacity*temperature; }
-
-    // Only gas is redistributed by horizontal pressure-level mixing.
-    // The local condensate keeps its sensible and latent energy.
-    void mixGas(double fraction,const Inventory& incoming,double weight,double energy) {
-        const double retained=((1.-fraction)*Mixture(gas).capacity+
-                               cloud*soil::waterCp+drops*water::extra)*temperature;
-        for(int k=0;k<gasCount;++k)
-            gas[k]=(1.-fraction)*gas[k]+weight*incoming[k];
-        temperature=(retained+weight*energy)/capacity();
-    }
 };
 using Profile=std::array<Stratum,layerCount>;
 
+struct Wind {
+    double east=0.,north=0.; // local tangent plane, m/s
+    double squared() const { return east*east+north*north; }
+    double speed() const { return sqrt(squared()); }
+};
+
 struct Column {
     Profile layers{};
+    std::array<Wind,layerCount> wind{};
     // Cached totals for budgets and old saves. Only layers evolve.
     double pending=0.,sunlight=0.; // seconds and J/m² since last vertical solve
     Inventory gas{}; // kg/m² in the entire atmospheric column
@@ -188,6 +184,7 @@ struct Column {
             dust>=0 && dust<1000;
     }
     bool valid() const {
+        for(const auto& w:wind) if(!std::isfinite(w.squared())) return false;
         if(!validBase() || !strata.valid() || !(pending>=0. && pending<120. && sunlight>=0. && std::isfinite(sunlight) && (pending>0. || sunlight==0.))) return false;
         Inventory sum{};
         double energy=0.,cloud=0.,drops=0.;

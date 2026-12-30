@@ -82,7 +82,10 @@ inline double energy(const Column& c,double* bodies=nullptr) {
     const double blocks=c.stones.energy(c.strata.exposure,c.composition);
     if(bodies) *bodies=blocks;
     double u=thermal::iceEnergy(c)+blocks+c.liquid*(water::cp*c.poolT+water::offset(0.));
-    for(const auto& l:c.layers) u+=l.heat()+water::offset(0.)*l.drops;
+    for(int j=0;j<layerCount;++j) {
+        const auto& l=c.layers[j];
+        u+=l.heat()+water::offset(0.)*l.drops+.5*(Mixture(l.gas).mass+l.cloud)*c.wind[j].squared();
+    }
     u+=latentCO2*c.gas[CO2]+latentH2O*c.gas[Vapour]+c.bound*soil::waterCp*c.boundT;
     for(int j=0;j<soil::beds;++j) {
         const auto& b=c.strata.bed[j];

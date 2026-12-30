@@ -6,6 +6,7 @@
 #include <chrono>
 #include <fstream>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 using namespace mars;
@@ -159,9 +160,46 @@ void checkSpace() {
     fields.updateTrack();
 }
 
+static void checkWindSave(const std::filesystem::path& path) {
+    Save live,loaded;
+    live.world.integrate(7);
+    auto& cells=live.world.climate.cells;
+    cells.front().wind.front()={3.75,-1.25};
+    cells.back().wind.back()={-.125,.5};
+    live.world.climate.windPotential=-12345.25;
+    assert(storage::write(path,live) && storage::read(path,loaded));
+    auto& saved=loaded.world.climate.cells;
+    assert(loaded.world.climate.windPotential==-12345.25);
+    assert(saved.front().wind.front().east==3.75 && saved.front().wind.front().north==-1.25);
+    assert(saved.back().wind.back().east==-.125 && saved.back().wind.back().north==.5);
+    // Both velocity and potential must be finite even with a valid checksum.
+    // The failed load cannot replace any part of the destination.
+    std::vector<char> image;
+    const double invalid=std::numeric_limits<double>::quiet_NaN();
+    loaded.meridian=1.;
+    for(size_t fromEnd:{1u,2u}) {
+        assert(storage::encode(live,image));
+        memcpy(image.data()+image.size()-4-fromEnd*sizeof(double),&invalid,sizeof(double));
+        const auto hash=storage::checksum(image);
+        memcpy(image.data()+image.size()-4,&hash,4);
+        assert(!storage::decode(image,loaded) && loaded.meridian==1.);
+    }
+    assert(saved.back().wind.back().north==.5);
+    loaded.meridian=live.meridian;
+    saved.back().wind.back().north=std::numeric_limits<double>::infinity();
+    assert(!storage::write(path,loaded));
+    assert(storage::read(path,loaded));
+    live.world.integrate(600);
+    loaded.world.integrate(600);
+    std::vector<char> resumed;
+    assert(storage::encode(live,image) && storage::encode(loaded,resumed));
+    assert(image==resumed);
+}
+
 void checkSave() {
     auto path=std::filesystem::temp_directory_path()/("mars6-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".mars");
+    checkWindSave(path);
     Save src,dst;
     src.orbit={true,2.,-.8,1.75};
     src.world.speed=2;
@@ -179,8 +217,8 @@ void checkSave() {
     assert(dst.world.climate.cells[47].gas==src.world.climate.cells[47].gas);
     dst.world.climate.history.escaped=-1.;
     assert(!storage::write(path,dst));
-    for(uint32_t version:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u}) {
-        // Recreate the packed v0.5 through v0.19.0 layouts, including the checksum.
+    for(uint32_t version=1;version<storage::version;++version) {
+        // Recreate the packed v0.5 through v0.20.0 layouts, including the checksum.
         std::vector<char> old;
         auto put=[&](auto v){
             const auto p=reinterpret_cast<const char*>(&v);
@@ -233,6 +271,7 @@ void checkSave() {
             if(version<15) assert(old.size()==storage::v13Bytes-4);
             if(version>=14) storage::walls(src.world.climate,put);
             if(version>=15) storage::phases(src.world.climate,put);
+            if(version>=16) for(const auto& c:src.world.climate.cells) put(c.meter.solarAir);
         }
         put(uint32_t(0));
         const auto hash=storage::checksum(old);
@@ -242,6 +281,11 @@ void checkSave() {
         out.close();
         assert(storage::read(path,dst) && dst.orbit.enabled==(version>=2));
         assert(dst.world.ticks==src.world.ticks);
+        assert(dst.world.climate.windPotential==0.);
+        for(const auto& cell:dst.world.climate.cells)
+            for(const auto& w:cell.wind) assert(w.east==0. && w.north==0.);
+        if(version==16) for(int i=0;i<cellCount;++i)
+            assert(dst.world.climate.cells[i].meter.solarAir==src.world.climate.cells[i].meter.solarAir);
         if(version>=6) {
             assert(dst.orbit.target==src.orbit.target);
             assert(dst.world.climate.history.escaped==src.world.climate.history.escaped);
@@ -296,7 +340,17 @@ void checkSave() {
             resumed.world.integrate(600); dst.world.integrate(600);
             assert(resumed.world.climate.cells[0].subsurface.t==dst.world.climate.cells[0].subsurface.t);
         }
-        auto backup=path; backup+=(version==15 ? ".pre-0.20" : version==14 ? ".pre-0.19" : version==13 ? ".pre-0.18" : version==12 ? ".pre-0.17" : version==11 ? ".pre-0.15" : version==10 ? ".pre-0.14" : version==9 ? ".pre-0.13" : version==8 ? ".pre-0.12" : version==7 ? ".pre-0.11" : version==6 ? ".pre-0.10" : version==5 ? ".pre-0.9" : version==4 ? ".pre-0.8.1" : version==3 ? ".pre-0.8" : ".pre-0.7");
+        constexpr const char* suffixes[]={nullptr,".pre-0.7",".pre-0.7",".pre-0.8",".pre-0.8.1",
+            ".pre-0.9",".pre-0.10",".pre-0.11",".pre-0.12",".pre-0.13",".pre-0.14",".pre-0.15",
+            ".pre-0.17",".pre-0.18",".pre-0.19",".pre-0.20",".pre-0.21"};
+        static_assert(sizeof(suffixes)/sizeof(*suffixes)==storage::version);
+        auto backup=path;
+        backup+=suffixes[version];
+        if(version==16) {
+            std::ifstream copy(backup,std::ios::binary);
+            std::vector<char> bytes(old.size());
+            assert(copy.read(bytes.data(),std::streamsize(bytes.size())) && bytes==old);
+        }
         assert(std::filesystem::file_size(backup)==old.size() && std::filesystem::remove(backup));
     }
     assert(std::filesystem::remove(path));
@@ -307,5 +361,5 @@ int main() {
     checkGeography();
     checkSpace();
     checkSave();
-    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.19.0 saves passed.");
+    std::puts("MOLA, globe picking, solar day, orbit, seasons, transits, impacts, solar wind, v0.5 to v0.20.0 saves and wind restore passed.");
 }

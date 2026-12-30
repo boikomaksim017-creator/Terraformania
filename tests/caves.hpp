@@ -4,8 +4,105 @@
 #include <cstdio>
 
 namespace mars {
+inline void checkCaveWind() {
+    using namespace cave;
+    // Equal-height pressure taps isolate the wind term from buoyancy.
+    // Keep the areas and real azimuth of the first simulated cavity.
+    auto plan=plans()[0];
+    for(auto& room:plan.room) room.centre=0.;
+    for(auto& link:plan.passage) link.level=0.;
+    const Site site{{},3.*plan.area,plan.elevation,1.,207.};
+    for(const Gas species:{CO2,N2}) for(double p:{610.,6000.,100000.}) {
+        Column c;
+        c.gas[species]=p/gravity;
+        c.air=c.nearAir=220.;
+        c.stratify();
+        CaveState initial;
+        for(int j=0;j<rooms;++j) {
+            auto& air=initial.zone[j].air;
+            air.t=c.nearAir;
+            air.gas[species]=p*plan.room[j].volume*gases[species].molar/(gasConstant*air.t);
+        }
+        auto run=[&](double along,double across,Ports ports) {
+            c.wind[0]={along*plan.east+across*plan.north,along*plan.north-across*plan.east};
+            c.wind[1]={-100.,100.}; // only the layer at the mouth drives the vents
+            Outside env(c,site,plan.elevation);
+            auto s=initial;
+            auto total=[&]() {
+                double kg=env.air.gas[species],energy=env.air.heat();
+                for(const auto& z:s.zone) {
+                    kg+=z.air.gas[species];
+                    energy+=z.air.heat();
+                }
+                return std::array<double,2>{kg,energy};
+            };
+            const auto before=total();
+            s.ventilate(plan,env,60.,ports);
+            s.ventilate(plan,env,60.,ports,true);
+            const auto after=total();
+            for(int j=0;j<2;++j) assert(fabs(after[j]/before[j]-1.)<1.e-13);
+            assert(fabs(s.wind-hypot(along,across))<1.e-12 && env.p==s.outside);
+            return s;
+        };
+        const auto calm=run(0.,0.,{}),crosswind=run(0.,20.,{});
+        // Buoyant counterflow uses sqrt(delta density). Tiny rounding
+        // differences in density scale with the initial pressure.
+        assert(fabs(calm.entry.net)<1.e-7 && calm.entry.both<1.e-6*crosswind.entry.both);
+        for(int i=0;i<2;++i)
+            assert(fabs(calm.leak[i].net)<1.e-7 && calm.leak[i].both<1.e-6*crosswind.leak[i].both);
+        const auto forward=run(20.,0.,{0.,1.}),reverse=run(-20.,0.,{0.,1.});
+        assert(forward.leak[0].net>0. && forward.leak[1].net<0.);
+        assert(reverse.leak[0].net<0. && reverse.leak[1].net>0.);
+        assert(crosswind.entry.both>calm.entry.both && fabs(crosswind.entry.net)<1.e-7);
+        for(auto f:crosswind.leak) assert(f.both>0. && fabs(f.net)<1.e-7);
+        const auto closed=run(20.,0.,{0.,0.});
+        assert(closed.entry.net==0. && closed.entry.both==0.);
+        for(auto f:closed.leak) assert(f.net==0. && f.both==0.);
+        // Follow a finite tracer and a temperature anomaly for one hour.
+        // Commit each exchange into the lower layer, including the
+        // periods after the wind reverses and then stops.
+        auto trace=[&](double speed) {
+            auto column=c;
+            auto s=initial;
+            auto& hub=s.zone[1].air;
+            hub.gas[CH4]=.1;
+            hub.t+=5.;
+            auto inventory=[&]() {
+                const auto& layer=column.layers[0];
+                std::array<double,3> sum={site.area*layer.gas[species],site.area*layer.gas[CH4],
+                                          site.area*layer.heat()};
+                for(const auto& z:s.zone) {
+                    sum[0]+=z.air.gas[species];
+                    sum[1]+=z.air.gas[CH4];
+                    sum[2]+=z.air.heat();
+                }
+                return sum;
+            };
+            const auto first=inventory();
+            for(int step=0;step<60;++step) {
+                column.wind[0]={step<20 ? speed : step<40 ? -speed : 0.,0.};
+                Outside env(column,site,plan.elevation);
+                s.ventilate(plan,env,60.);
+                s.ventilate(plan,env,60.,{},true);
+                env.commit(column);
+                assert(s.wind==fabs(column.wind[0].east));
+                const auto current=inventory();
+                for(int j=0;j<3;++j) assert(fabs(current[j]/first[j]-1.)<1.e-12);
+            }
+            return column.layers[0].gas[CH4]*site.area;
+        };
+        const double passive=trace(0.),forced=trace(20.);
+        assert(forced>passive && passive>=0. && forced<=.1);
+        if(species==CO2) std::printf("Cave wind %.0f Pa, cracks +/-20 m/s: %.7g %.7g / %.7g %.7g kg/s; "
+            "shaft counterflow %.7g kg/s, tracer calm/wind %.7g/%.7g kg\n",p,
+            forward.leak[0].net,forward.leak[1].net,reverse.leak[0].net,reverse.leak[1].net,
+            crosswind.entry.both,passive,forced);
+    }
+}
+
 inline void checkCaveExchange(World& w) {
     using namespace cave;
+    checkCaveWind();
     for(int id=0;id<caveCount;++id) {
         const auto& g=plans()[id];
         double sky=0.;
@@ -73,7 +170,7 @@ inline void checkCaveExchange(World& w) {
         const double heat=a.heat()+b.heat(),nitrogen=a.gas[N2];
         const Passage opening{.13,0.,.5};
         auto still=a,lower=b;
-        assert(connect(still,2.,0.,lower,2.,0.,opening,60.,0.,true).both==0.);
+        assert(connect(still,2.,0.,lower,2.,0.,opening,60.,{},true).both==0.);
         const auto f=connect(a,2.,0.,b,2.,0.,opening,60.);
         assert(f.both>0. && a.gas[CO2]>0. && b.gas[N2]>0.);
         assert(fabs((a.heat()+b.heat())/heat-1.)<1.e-13);
@@ -92,7 +189,8 @@ inline void checkCaveExchange(World& w) {
         Column c=base;
         auto local=site;
         local.area=plan.area*3.;
-        Outside ext(c,local,plan.elevation,.0001,2.*geom.mouth);
+        c.wind.front()={6.,-8.};
+        Outside ext(c,local,plan.elevation);
         const auto before=ext.air;
         const double initial=ext.p;
         auto s=sample;
@@ -148,7 +246,7 @@ inline void checkCaveExchange(World& w) {
     auto test=[&](bool pulse) {
         auto c=base;
         auto s=w.climate.caves[0];
-        Outside env(c,site,plan.elevation,0.,2.*geom.mouth);
+        Outside env(c,site,plan.elevation);
         for(int i=0;i<4;++i)
             s.exchange(plan,c,env,!i && pulse ? noon : LightBudget{},0.,600.,c.medium(site.inertia));
         return s.zone[1].skin[Floor].t;

@@ -16,7 +16,7 @@ struct Save {
 };
 
 namespace storage {
-constexpr uint32_t version=16;
+constexpr uint32_t version=17;
 constexpr uint32_t magic=0x5352414d; // MARS, little endian
 constexpr size_t legacyBytes=6*sizeof(uint32_t)+sizeof(uint64_t)+(count+3)*sizeof(double);
 constexpr size_t v2Bytes=legacyBytes+2*sizeof(uint32_t)+4*sizeof(double);
@@ -41,7 +41,8 @@ constexpr size_t v15Bytes=v14Bytes+sizeof(double)*(1+
     cellCount*(3+soil::beds+layerCount)+caveCount*cave::rooms*(cave::faces+1)
     +(1024+680+512)*(stats::Fields-stats::LegacyFields));
 
-constexpr size_t bytes=v15Bytes+cellCount*sizeof(double);
+constexpr size_t v16Bytes=v15Bytes+cellCount*sizeof(double);
+constexpr size_t bytes=v16Bytes+(2*cellCount*layerCount+1)*sizeof(double);
 
 // Indexed by the serialized version. An unknown layout is rejected before
 // allocation. Backup suffixes follow the first release that replaced it.
@@ -51,7 +52,8 @@ constexpr Layout layouts[]={
     {v4Bytes,".pre-0.8.1"},{v5Bytes,".pre-0.9"},{v6Bytes,".pre-0.10"},
     {v7Bytes,".pre-0.11"},{v8Bytes,".pre-0.12"},{v9Bytes,".pre-0.13"},
     {v10Bytes,".pre-0.14"},{v11Bytes,".pre-0.15"},{v12Bytes,".pre-0.17"},
-    {v13Bytes,".pre-0.18"},{v14Bytes,".pre-0.19"},{v15Bytes,".pre-0.20"},{bytes,nullptr}
+    {v13Bytes,".pre-0.18"},{v14Bytes,".pre-0.19"},{v15Bytes,".pre-0.20"},
+    {v16Bytes,".pre-0.21"},{bytes,nullptr}
 };
 static_assert(sizeof(layouts)/sizeof(Layout)==version+1);
 inline const Layout* identify(uintmax_t size) {
@@ -59,6 +61,12 @@ inline const Layout* identify(uintmax_t size) {
     return nullptr;
 }
 
+template<class C,class IO> inline void winds(C& climate,IO io) {
+    for(auto& c:climate.cells) for(auto& w:c.wind) {
+        io(w.east); io(w.north);
+    }
+    io(climate.windPotential);
+}
 template<class C,class IO> inline void phases(C& climate,IO io) {
     io(climate.illumination);
     for(auto& c:climate.cells) {

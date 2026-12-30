@@ -51,6 +51,9 @@ struct Card {
         const auto f=s.env.field;
         const auto& c=s.c;
         heading=(pinned?L"◆   ":L"")+title(q);
+        const bool exterior=q.part==Part::air || q.part==Part::surface;
+        if(f==Field::wind && exterior)
+            heading=(pinned?L"◆   ":L"")+format(L"Ветер   /   слой %d",s.windLayer()+1);
         source=q.chamber()?L"Модель полости":q.globe?L"MOLA   ·   климат 3° × 3°":
                q.frozen()?L"Толщина сглажена   ·   профиль 3° × 3°":
                q.part==Part::rock?L"Геометрия разреза":L"Ячейка 3° × 3°";
@@ -59,6 +62,7 @@ struct Card {
             if(q.globe && f==Field::buried) m.name=L"Лёд до 500 м";
             if(f==Field::clouds) m.name=q.part==Part::air?L"τ облаков в слое":L"τ облаков в столбе";
             if(f==Field::balance) m.name=q.globe?L"Баланс столба":q.part==Part::air?L"Баланс слоя":L"Баланс поверхности";
+            if(f==Field::wind) m.name=L"Скорость";
             double v=s.value(f);
             if(q.globe && f==Field::dry) v=c.dry/densityCO2;
             if(q.globe && f==Field::water) v=c.ice/densityIce+polarSample(fields.glacier,q.p);
@@ -74,6 +78,30 @@ struct Card {
             if(f==Field::buried && !q.globe) metric(L"Всего до 500 м",c.strata.ice()/densityIce,L"м");
         }
         if(q.globe || q.part==Part::surface || more || pinned) row(L"Место",place(q.p),muted);
+        if(exterior && f==Field::wind) {
+            const int j=s.windLayer();
+            const auto v=c.wind[j];
+            const auto& layer=s.profile.air[j];
+            if(v.speed()>0.) row(L"Куда дует",format(L"%ls   %.1f°",windDirection(v),windBearing(v)),teal);
+            else row(L"Куда дует",L"Штиль",teal);
+            metric(L"Середина слоя",layer.centre,L"м");
+            if(more) {
+                metric(L"На восток",v.east,L"м/с");
+                metric(L"На север",v.north,L"м/с");
+                if(!q.globe) {
+                    const Track track(activeSection.longitude);
+                    const double along=atan2(q.p.dot(track.b),q.p.dot(track.a))*radius;
+                    metric(L"Вдоль профиля",windVector(q.p,v).dot(track.tangentAt(along)),L"м/с");
+                }
+                metric(L"Температура слоя",layer.temperature-273.15,L"°C",orange);
+                metric(L"Давление в слое",layer.pressure,L"Па");
+                metric(L"Плотность",1000.*layer.density,L"г/м³");
+                metric(L"Влажность",layer.relative,L"%");
+                metric(L"τ облаков в слое",optics::depth(c.layers[j]),L"");
+            }
+            source=L"Азимут от севера по часовой стрелке";
+            return;
+        }
         if((q.part==Part::air || q.part==Part::surface) && (f==Field::clouds || f==Field::balance)) {
             const bool layer=q.part==Part::air;
             if(f!=Field::clouds)
@@ -234,6 +262,25 @@ struct HUD {
             box(x+i*7-2,y,5,1,accent); box(x,y+i*7-2,1,5,accent);
         }
     }
+    // One antialiased glyph shared by the CPU and D3D overlays. The dark
+    // outline keeps direction visible at either end of the colour scale.
+    void arrow(int x,int y,double u,double v) {
+        const double speed=hypot(u,v);
+        if(!(speed>0.)) return;
+        u/=speed; v/=speed;
+        const double half=5.5+7.*saturate(windScale(speed));
+        const int reach=int(ceil(half))+2;
+        for(int j=-reach;j<=reach;++j) for(int i=-reach;i<=reach;++i) {
+            const double a=i*u+j*v,b=fabs(j*u-i*v);
+            const double d=fmax(0.,fabs(a)-half);
+            const double t=saturate(((half-a)*5.+b*3.5)/37.25);
+            const double da=half-a-5.*t,db=b-3.5*t;
+            const double r2=fmin(d*d+b*b,da*da+db*db);
+            if(r2>=4.) continue;
+            const double r=sqrt(r2);
+            box(x+i,y+j,1,1,mix(paper,ink,saturate(1.45-r)),unsigned(228.*saturate(2.-r)));
+        }
+    }
     int card(const Card& card,const Controls& ui,bool pinned,int avoid) {
         const int width=std::min(w-16,310);
         const int count=std::min(int(card.rows.size()),std::max(1,(h-84)/20));
@@ -259,12 +306,13 @@ struct HUD {
     }
     void legend(const Context& env,const Scale& scale,const Controls& ui,double value,bool data) {
         const int width=161,x=w-width-10,y=10;
-        const int height=std::min(338,h-20),length=height-119;
+        const bool wind=scale.field==Field::wind;
+        const int height=std::min(338,h-20),length=height-(wind?139:119);
         if(length<60) return;
         panel(x,y,width,height,teal);
         auto m=env.metric();
         const int right=w-16;
-        label(x+pad,y+23,m.name,ink,right,true,true);
+        label(x+pad,y+23,wind?L"Скорость ветра":m.name,ink,right,true,true);
         const auto mode=scale.adaptive?L"авто":scale.logarithmic()?L"лог.":scale.field==Field::balance?L"asinh":L"фикс.";
         label(x+pad,y+44,Text(*m.unit?m.unit:L"безразм.")+L"   ·   "+mode,teal,right);
         int top=y+61;
@@ -282,7 +330,11 @@ struct HUD {
             box(x+8,row-2,22,5,paper); box(x+8,row-1,22,3,orange);
             read=(t>1.?L"↑ ":t<0.?L"↓ ":L"")+number(value)+L" "+m.unit;
         } else if(data && ui.x<0) read=L"Наведите курсор";
-        label(x+pad,y+height-28,read,orange,right);
+        label(x+pad,y+height-(wind?48:28),read,orange,right);
+        if(wind) {
+            arrow(x+pad+11,y+height-33,10.,0.);
+            label(x+pad+28,y+height-28,L"вдоль разреза",muted,right);
+        }
         label(x+pad,y+height-9,L"Q шкала   Z слой",muted,right);
     }
 };
@@ -299,6 +351,48 @@ struct Instruments {
                          Field,int,bool,bool,int>;
     Key previous{};
     bool cached=false;
+
+    bool nearCursor(int x,int y) const {
+        return ui.visible && ui.x>=0 && ui.y>=0 && hypot(x-ui.x,y-ui.y)<25.;
+    }
+    void globeWind(HUD& hud,const Climate& state,const GlobeView& view) {
+        // Project true east and north on the visible disk, including at the
+        // seam. Uniform screen sampling avoids an unreadable polar cluster.
+        const int spacing=std::max(34,std::min(hud.w,hud.h)/21);
+        for(int y=spacing/2;y<hud.h-14;y+=spacing) {
+            const int start=(y/spacing)%2 ? spacing : spacing/2;
+            for(int x=start;x<hud.w-14;x+=spacing) {
+                Vec p{};
+                if(nearCursor(x,y) || hypot(x+.5-view.cx,y+.5-view.cy)>view.r-15. ||
+                   !view.pick(x+.5,y+.5,p)) continue;
+                const Vec velocity=windVector(p,state.at(p).wind[fields.windLayer]);
+                hud.arrow(x,y,velocity.dot(view.right),-velocity.dot(view.up));
+            }
+        }
+    }
+    void sectionWind(HUD& hud,const Context& env,const Camera& cam) {
+        // Project onto the tangent of this particular cut. The model has
+        // horizontal velocities only. Do not invent a vertical component.
+        const Track track(activeSection.longitude);
+        for(int x=36;x<hud.w-18;x+=72) {
+            if(section.mesh.edge[x].bottom<=section.mesh.edge[x].top) continue;
+            const Slice s(section.mesh,section.view,cam,x,false);
+            const auto& pr=section.profile(env.state,s.p);
+            for(int j=0;j<layerCount;++j) {
+                const auto& air=pr.air[j];
+                const double top=j==layerCount-1?air.centre:air.top;
+                const double a=fmax(0.,s.screen(-top)),b=fmin(hud.h,s.screen(-air.base));
+                if(b-a<20.) continue;
+                const int y=int((a+b)*.5);
+                if(nearCursor(x,y)) continue;
+                const Vec velocity=windVector(s.p,pr.c.wind[j]);
+                const double along=velocity.dot(track.tangentAt(s.x));
+                if(fabs(along)<=1.e-12*pr.c.wind[j].speed()) continue;
+                const double angle=(s.x-cam.x)/radius;
+                hud.arrow(x,y,along*cos(angle),along*sin(angle));
+            }
+        }
+    }
 
     void arrows(HUD& hud,const Context& env,const Camera& cam) {
         // The diffusion solver only resolves vertical transport. Arrows are
@@ -356,11 +450,12 @@ struct Instruments {
         if(orbit.target || w<2 || h<2) return;
         const bool point=ui.visible && ui.x>=0 && ui.y>=0 && ui.x<w && ui.y<h;
         const bool layer=!orbit.enabled && f!=Field::none;
-        if(!point && !ui.pin.valid() && !layer) return;
+        if(!point && !ui.pin.valid() && !layer && f!=Field::wind) return;
         const Context env(state,seconds,f,ui.species);
         HUD hud{canvas,w,h};
         if(orbit.enabled) {
             const GlobeView view(orbit,display,w,h);
+            if(f==Field::wind) globeWind(hud,state,view);
             Vec p{};
             if(point && view.pick(ui.x+.5,ui.y+.5,p) &&
                 (fields.chart!=Chart::natural || !pickMoon(view,Sky(Sun(display)),ui.x+.5,ui.y+.5)))
@@ -379,6 +474,7 @@ struct Instruments {
         if(layer) {
             if(ui.adaptive) scale.fit(section.minimum,section.maximum);
             if(rebuild) section.colour(canvas,scale,ui);
+            if(f==Field::wind) sectionWind(hud,env,cam);
             if(ui.arrows) arrows(hud,env,cam);
         }
         marker(hud,orbit,cam,display);

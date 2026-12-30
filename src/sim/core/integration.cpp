@@ -9,7 +9,7 @@ DriveResult World::apply(DriveCommand command) {
     // Close only the accumulated interval before changing the load.
     if(c.pending>0.) {
         Climate::exchange(c,c.sunlight/c.pending,c.pending,grid()[i].inertia,&climate,i,
-                          seconds()-.5*c.pending,climate.gradient(i));
+                          seconds()-.5*c.pending);
         c.observe(c.nearAir,false);
         c.pending=c.sunlight=0.;
     }

@@ -58,7 +58,7 @@ inline void checkMemory(const World& world) {
         constexpr double budget=400.*3617.; // exhaustion is inside a time step
         assert(z.install(room,power,budget) && !z.install(room,power,budget));
         assert(fabs(rock-z.rockHeat(room))<.01 && fabs(state.ice()-ice)<1.e-10);
-        Outside env(c,site,plan.elevation,.0001,2.*geom.mouth);
+        Outside env(c,site,plan.elevation);
         const auto exterior=env.air;
         const auto base=c;
         const auto initial=state;

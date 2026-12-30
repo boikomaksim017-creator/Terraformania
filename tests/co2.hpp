@@ -85,6 +85,7 @@ inline void compareColumns(const World& a,const World& b,bool single=false) {
         if(single) assert(x.dry==y.dry);
         for(int j=0;j<gasCount;++j) assert(fabs(x.gas[j]-y.gas[j])<1.e-5);
         for(int j=0;j<layerCount;++j) {
+            assert(hypot(x.wind[j].east-y.wind[j].east,x.wind[j].north-y.wind[j].north)<.001);
             const auto& u=x.layers[j]; const auto& v=y.layers[j];
             assert(fabs(u.temperature-v.temperature)<.002 && fabs(u.cloud-v.cloud)<1.e-6 &&
                    fabs(u.drops-v.drops)<1.e-6);
@@ -114,7 +115,7 @@ inline void coupledCases(Device& device,const World& world) {
         if(i%3==0) c.ice=.001;
         if(i%5==0) c.dry=0.;
         Climate::prepare(states[i],c,i%2 ? 675. : 0.,durations[(i/2)%4],
-                         grid()[id].inertia,nullptr,id,0.,0.);
+                         grid()[id].inertia,nullptr,id,0.);
         Climate::pack(c,*states[i],inputs[i]);
     }
     co2::Times times;
@@ -191,7 +192,7 @@ inline void cloudCases(Device& device,const World& world) {
         cloud.drops=cloud.cloud*(phase==0 ? 0. : phase==1 ? 1. : .4);
         const double ice=cloud.cloud-cloud.drops,drops=cloud.drops;
         c.collectAir();
-        Climate::prepare(states[i],c,i/3%2 ? 540. : 0.,120.,grid()[id].inertia,nullptr,id,0.,0.);
+        Climate::prepare(states[i],c,i/3%2 ? 540. : 0.,120.,grid()[id].inertia,nullptr,id,0.);
         Climate::pack(c,*states[i],inputs[i]);
         assert(inputs[i].cloudIce[level]==float(ice) && inputs[i].cloudDrops[level]==float(drops));
     }

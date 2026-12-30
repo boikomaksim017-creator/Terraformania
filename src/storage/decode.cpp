@@ -13,7 +13,8 @@ bool valid(const Save& s) {
          fabs(s.orbit.latitude)<=tau*.25 && s.orbit.zoom>=Orbit::minZoom && s.orbit.zoom<=Orbit::maxZoom)) return false;
     if(s.orbit.target<0 || s.orbit.target>2 ||
        (s.orbit.target && (!s.orbit.enabled || s.orbit.zoom<.25 || s.orbit.zoom>2.5))) return false;
-    if(!(s.world.climate.illumination>0. && std::isfinite(s.world.climate.illumination))) return false;
+    if(!(s.world.climate.illumination>0. && std::isfinite(s.world.climate.illumination)) ||
+       !std::isfinite(s.world.climate.windPotential)) return false;
     const auto& history=s.world.climate.history;
     if(!(history.escaped>=0 && history.escaped<=s.world.seconds() &&
          history.start<=history.impacts && history.impacts==Impact::countAt(s.world.ticks))) return false;
@@ -186,6 +187,13 @@ bool decode(const std::vector<char>& data,Save& dest) {
         s.world.climate.initCaves(oldCaves);
     }
     auto& climate=s.world.climate;
+    // Older layouts had no horizontal momentum. Reset the wind even
+    // after reconstructing the season of a legacy transect, before
+    // computing the energy origin for a world without saved statistics.
+    if(format<17) {
+        for(auto& c:climate.cells) c.wind={};
+        climate.windPotential=0.;
+    }
     if(format<14) {
         // Preserve the heat and frost of each formerly uniform slab.
         for(auto& state:climate.caves) for(auto& z:state.zone)
@@ -218,6 +226,7 @@ bool decode(const std::vector<char>& data,Save& dest) {
         if(format>=16) get(c.meter.solarAir);
         else c.meter.solarAir=.07*c.meter.solar;
     }
+    if(format>=17) winds(climate,get);
     if(!complete || off!=data.size()-4 || !valid(s)) return false;
     dest=std::move(s);
     return true;

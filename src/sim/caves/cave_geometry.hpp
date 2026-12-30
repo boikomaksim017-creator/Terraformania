@@ -24,8 +24,9 @@ struct Plan {
     std::array<Chamber,rooms> room{};
     std::array<Passage,2> passage{};
     double area=0.,mouth=0.,elevation=0.;
+    double east,north; // unit axis from gallery 0 to gallery 2
     std::array<std::array<std::array<float,patches>,sectors>,rings> rays{};
-    explicit Plan(const Cavern& c):mouth(c.aperture()) {
+    explicit Plan(const Cavern& c):mouth(c.aperture()),east(sin(c.azimuth)),north(cos(c.azimuth)) {
         elevation=atlas().elevation(c.site.longitude(),c.site.latitude());
         constexpr int nx=72,ny=36;
         constexpr double du=2./nx,dv=2./ny;

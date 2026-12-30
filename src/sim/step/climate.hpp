@@ -4,6 +4,7 @@
 #include "../caves/cave_heat.hpp"
 #include "../core/space.hpp"
 #include "../atmosphere/vertical.hpp"
+#include "../atmosphere/wind.hpp"
 #include "../soil/pores.hpp"
 #include "../water/hydrology.hpp"
 #include "co2.hpp"
@@ -57,6 +58,7 @@ struct Climate {
     // Bolometric forcing for reproducible experiments. The orbit, apparent
     // solar radius and wind history still use the unmodified Sun.
     double illumination=1.;
+    double windPotential=0.; // J, change in gravitational energy carried over terrain
     SpaceHistory history;
     stats::Archive archive;
     std::vector<Column> cells;
@@ -79,10 +81,6 @@ struct Climate {
     // substep of Y. Rates use each cell's actual integration time.
     void log(double time,bool reset=false);
 
-    // Horizontal pressure gradient (Pa/m) projected to the same elevation
-    // before differencing. Sample before any worker changes the atmosphere.
-    double gradient(int i) const;
-
     // The state below lives only inside one vertical solve. The GPU gets
     // neither a Column nor access to the reservoirs being updated.
     struct SurfaceStep {
@@ -91,6 +89,7 @@ struct Climate {
         thermal::IceStep ground;
         vertical::Transport transport;
         double solarFlux,reflected,undergroundIR,heat,solarAir=0.;
+        wind::Masses airMass{};
         bool separate;
         double share;
         co2::Equation phase;
@@ -101,7 +100,8 @@ struct Climate {
             :lw(light),substrate(medium,c.subsurface,dt),ground(c,substrate,dt,isolated),
              transport(c.layers,dt,c.ground,lower),solarFlux(flux),reflected(reflection),
              undergroundIR(interior),heat(medium.heat[0]),separate(isolated),share(area) {
-            transport.solve(c.layers,dt,lower);
+            transport.solve(c.layers,dt,lower,c.wind.data());
+            airMass=wind::masses(c);
             const double conduct=transport.surface;
             const double storage=heat/dt,film=isolated ? 0. : c.liquid*water::cp/dt;
             const double forcing=incoming+ground.source+conduct*transport.reference+storage*c.ground+film*c.poolT;
@@ -117,10 +117,10 @@ struct Climate {
 
     // Conservative IR sweeps and implicit surface / lower air conduction.
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
-                         Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.,PhaseTrace* trace=nullptr,
+                         Climate* planet=nullptr,int column=0,double time=0.,PhaseTrace* trace=nullptr,
                          Pending* finalStep=nullptr,double cosZenith=1.);
     static void prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
-                           Climate* planet,int column,double time,double gradientPa,
+                           Climate* planet,int column,double time,
                            const optics::Sunlight* lighting=nullptr);
 
     static double waterFactor(const Column& c,const co2::Equation& phase);

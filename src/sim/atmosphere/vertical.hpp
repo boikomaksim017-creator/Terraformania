@@ -5,9 +5,19 @@ namespace mars::vertical {
 
 // Advection during pressure-coordinate remapping. A donor passes its own
 // composition, ice and enthalpy. No temperature profile is imposed.
-inline void move(Stratum& src,Stratum& dst,double mass) {
+inline void move(Stratum& src,Stratum& dst,double mass,const Wind* donor=nullptr,Wind* receiver=nullptr) {
     const Mixture a(src.gas),b(dst.gas);
     const double part=mass/a.mass;
+    double dissipation=0.;
+    if(donor) {
+        const double received=part*(a.mass+src.cloud);
+        const double original=b.mass+dst.cloud;
+        const double f=received/(original+received);
+        const double du=donor->east-receiver->east,dv=donor->north-receiver->north;
+        dissipation=.5*original*f*(du*du+dv*dv);
+        receiver->east+=f*du;
+        receiver->north+=f*dv;
+    }
     for(int k=0;k<gasCount;++k) {
         const double sent=part*src.gas[k];
         src.gas[k]-=sent;
@@ -18,9 +28,12 @@ inline void move(Stratum& src,Stratum& dst,double mass) {
     src.cloud-=ice;
     dst.cloud+=ice;
     const double added=part*a.capacity+ice*soil::waterCp+drops*water::extra;
-    dst.temperature+=(src.temperature-dst.temperature)*added/(b.capacity+dst.cloud*soil::waterCp+dst.drops*water::extra+part*a.capacity);
+    dst.temperature+=((src.temperature-dst.temperature)*added+dissipation)/(b.capacity+dst.cloud*soil::waterCp+dst.drops*water::extra+part*a.capacity);
 }
-inline void remap(Profile& layers) {
+inline void remap(Profile& layers,Wind* winds=nullptr) {
+    auto transfer=[&](int from,int to,double amount) {
+        move(layers[from],layers[to],amount,winds ? winds+from : nullptr,winds ? winds+to : nullptr);
+    };
     double mass[layerCount],sum=0.;
     for(int j=0;j<layerCount;++j) sum+=mass[j]=Mixture(layers[j].gas).mass;
     // Sweep surplus up, then supply deficits from above. Work in
@@ -33,9 +46,9 @@ inline void remap(Profile& layers) {
     // A flux may cross more than one thin layer in a single long step.
     // Inward flows precede outward flows at a local maximum of divergence.
     for(int j=0;j<layerCount-1;++j)
-        if(fluxes[j]>0.) move(layers[j],layers[j+1],fluxes[j]);
+        if(fluxes[j]>0.) transfer(j,j+1,fluxes[j]);
     for(int j=layerCount-2;j>=0;--j)
-        if(fluxes[j]<0.) move(layers[j+1],layers[j],-fluxes[j]);
+        if(fluxes[j]<0.) transfer(j+1,j,-fluxes[j]);
 }
 
 // Poisson law T2/T1 for a reversible displacement of a dry parcel.
@@ -80,7 +93,10 @@ struct Transport {
             flow[j]=dt*(background+convective)*density/dz;
         }
     }
-    void solve(Profile& p,double dt,double contact) {
+    void solve(Profile& p,double dt,double contact,Wind* winds=nullptr) {
+        // Use the gas transport matrix for both components of momentum
+        // and for kinetic energy. The variance lost on mixing heats the gas.
+        double motion[layerCount][3];
         // Solve for mass fractions of all gases and cloud ice using one
         // factorisation. Incoming and outgoing fluxes cancel at every face.
         double energy[layerCount],link[layerCount],above=0.;
@@ -89,6 +105,16 @@ struct Transport {
             energy[j]=mass[j]*cp[j]*l.temperature;
             const double d=mass[j]+above+flow[j];
             link[j]=flow[j]/d;
+            if(winds) {
+                const double amount=mass[j]+l.cloud;
+                motion[j][0]=amount*winds[j].east;
+                motion[j][1]=amount*winds[j].north;
+                motion[j][2]=.5*amount*winds[j].squared();
+                for(int k=0;k<3;++k) {
+                    if(j+1<layerCount) motion[j][k]+=flow[j+1]*motion[j+1][k];
+                    motion[j][k]/=d;
+                }
+            }
             for(int k=0;k<gasCount;++k) {
                 if(j+1<layerCount) l.gas[k]+=flow[j+1]*p[j+1].gas[k];
                 l.gas[k]/=d;
@@ -102,6 +128,7 @@ struct Transport {
         for(int j=0;j<layerCount;++j) {
             if(j) {
                 for(int k=0;k<gasCount;++k) p[j].gas[k]+=link[j]*p[j-1].gas[k];
+                if(winds) for(int k=0;k<3;++k) motion[j][k]+=link[j]*motion[j-1][k];
                 p[j].cloud+=link[j]*p[j-1].cloud;
                 p[j].drops+=link[j]*p[j-1].drops;
             }
@@ -114,6 +141,11 @@ struct Transport {
             auto& l=p[j];
             for(double& v:l.gas) v*=mass[j];
             l.cloud*=mass[j]; l.drops*=mass[j];
+            if(winds) {
+                const double load=mass[j]+l.cloud;
+                winds[j]={mass[j]*motion[j][0]/load,mass[j]*motion[j][1]/load};
+                energy[j]+=mass[j]*motion[j][2]-.5*load*winds[j].squared();
+            }
             capacity[j]=l.capacity();
             cp[j]=capacity[j]/mass[j];
         }
@@ -265,11 +297,20 @@ inline double condense(Stratum& l,double pressure) {
 inline void clouds(Column& c,double dt) {
     const double surface=Mixture(c.gas).pressure();
     double fall=0.,rain=0.,sourceT=0.;
+    Wind falling{};
     // Settling is a downward flux, not instantaneous deposition from space.
     for(int j=layerCount-1;j>=0;--j) {
         auto& l=c.layers[j];
         l.cloud+=fall; l.drops+=rain;
-        if(fall>0.) l.temperature+=(fall*soil::waterCp+rain*water::extra)*(sourceT-l.temperature)/l.capacity();
+        if(fall>0.) {
+            const double load=Mixture(l.gas).mass+l.cloud;
+            auto& v=c.wind[j];
+            const double du=falling.east-v.east,dv=falling.north-v.north;
+            const double dissipated=.5*fall*(1.-fall/load)*(du*du+dv*dv);
+            v.east+=(fall/load)*du;
+            v.north+=(fall/load)*dv;
+            l.temperature+=((fall*soil::waterCp+rain*water::extra)*(sourceT-l.temperature)+dissipated)/l.capacity();
+        }
         condense(l,surface*sigmaGrid.mid[j]);
         const Mixture mix(l.gas);
         const double dz=gasConstant*l.temperature/(gravity*mix.molar())*
@@ -278,9 +319,12 @@ inline void clouds(Column& c,double dt) {
         fall=l.cloud*(dt*settling)/(dz+dt*settling);
         rain=l.cloud>0.?fall*(l.drops/l.cloud):0.;
         sourceT=l.temperature;
+        falling=c.wind[j];
         l.cloud-=fall; l.drops-=rain;
     }
     if(fall>0.) {
+        auto& bottom=c.layers[0];
+        bottom.temperature+=.5*fall*falling.squared()/bottom.capacity();
         const double prior=c.waterDepth();
         if(rain>0.) {
             c.poolT+=(sourceT-c.poolT)*rain/(c.liquid+rain);
@@ -292,9 +336,9 @@ inline void clouds(Column& c,double dt) {
 }
 // Remapping can carry moist air into a colder level. Re-equilibrate
 // supersaturated volumes, including pressure and latent heating.
-inline void equilibrate(Column& c) {
+inline void equilibrate(Column& c,bool transportWind=false) {
     for(int pass=0;pass<6;++pass) {
-        remap(c.layers);
+        remap(c.layers,transportWind ? c.wind.data() : nullptr);
         double pressure=0.;
         for(auto& l:c.layers) pressure+=Mixture(l.gas).pressure();
         bool changed=false;

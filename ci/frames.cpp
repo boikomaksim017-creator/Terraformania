@@ -25,6 +25,24 @@ int main() {
     if(!loadPlanet()) return 10;
     World initial,daily,calendar;
     daily.integrate(uint64_t(solSeconds/6.));
+    const int windLevel=4;
+    const Vec windSite=radial(85.5*deg,43.5*deg);
+    {
+        const probe::Scale scale(probe::Field::wind);
+        for(double speed:{0.,.1,1.,35.,100.,windMax,2.*windMax})
+            if(fabs(scale.label(scale.position(speed))-speed)>1.e-10) return 41;
+        if(fabs(windBearing({1.,0.})-90.)>1.e-10 || fabs(windBearing({0.,-1.})-180.)>1.e-10 ||
+           fabs(windBearing({-1.,0.})-270.)>1.e-10 || fabs(windBearing({0.,1.}))>1.e-10) return 42;
+        if(std::none_of(daily.climate.cells.begin(),daily.climate.cells.end(),
+             [](const Column& c){ return c.wind.front().speed()>0.; })) return 43;
+        for(int j=0;j<layerCount;++j) {
+            fields.update(daily.climate,Chart::wind,daily.seconds(),true,j);
+            for(int i=0;i<cellCount;++i) {
+                const double speed=daily.climate.cells[i].wind[j].speed();
+                if(fabs(fields.sample(grid()[i].normal).value-saturate(scale.position(speed)))>1.e-6) return 46;
+            }
+        }
+    }
     calendar.nextSeason();
     const auto summer=calendar.climate;
     calendar.nextSeason();
@@ -58,6 +76,7 @@ int main() {
         {L"humidity.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::humidity},
         {L"clouds.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::clouds},
         {L"radiation.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::balance},
+        {L"wind.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::wind},
         {L"soil.png",1200,820,0,ScaleMode::hidden,daily.seconds(),12,Chart::soil},
         {L"water.png",1200,820,0,ScaleMode::hidden,seasonTime(90*deg),74,Chart::water},
         {L"buried.png",1200,820,0,ScaleMode::hidden,daily.seconds(),47,Chart::buried},
@@ -104,7 +123,14 @@ int main() {
                 orbit.zoom=Orbit::maxZoom;
             }
             drawGlobe(reference,orbit,scene.time,scene.mode);
-            if(!gpu.globe(scene.width,scene.height,orbit,scene.time,scene.mode)) return 11;
+            probe::Instruments tools;
+            if(scene.chart==Chart::wind) {
+                orbit.enabled=true;
+                tools.prepare(scene.width,scene.height,daily.climate,orbit,camera,scene.time,scene.time);
+                if(tools.canvas.hud.empty()) return 44;
+                tools.canvas.paint(reference,tools.canvas.hud);
+            }
+            if(!gpu.globe(scene.width,scene.height,orbit,scene.time,scene.mode,&tools.canvas)) return 11;
         } else {
             if(scene.lat==90.) { selectSection(0.); camera.x=length*.25; }
             if(scene.lat==81.01 || scene.lat==-85.90) {
@@ -266,35 +292,39 @@ int main() {
     }
     if(!(peak>0.)) return 37;
     const auto cloudSite=grid()[cloudy].normal;
-    for(auto chart:{Chart::clouds,Chart::balance}) {
+    for(auto chart:{Chart::clouds,Chart::balance,Chart::wind}) {
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
             if(!dc) return 38;
-            fields.update(daily.climate,chart,daily.seconds());
-            drawPanel(dc,daily.climate,cloudSite,level,chart,daily.seconds());
+            const int layer=chart==Chart::wind?windLevel:level;
+            fields.update(daily.climate,chart,daily.seconds(),true,layer);
+            drawPanel(dc,daily.climate,chart==Chart::wind?windSite:cloudSite,layer,chart,daily.seconds());
             graphics.ReleaseHDC(dc);
         }
-        if(panel.Save(chart==Chart::clouds?L"cloud-legend.png":L"radiation-legend.png",&png,nullptr)!=Gdiplus::Ok) return 39;
+        if(panel.Save(chart==Chart::wind?L"wind-legend.png":chart==Chart::clouds?L"cloud-legend.png":L"radiation-legend.png",&png,nullptr)!=Gdiplus::Ok) return 39;
     }
     const wchar_t* instrumentsFiles[]={L"probe-cave.png",L"probe-depth.png",L"probe-cap.png",L"probe-globe.png",L"rock-heat.png",L"ice-heat.png",L"liquid.png",
-                                      L"probe-cloud.png",L"probe-radiation.png",L"cloud-section.png",L"radiation-section.png"};
+                                      L"probe-cloud.png",L"probe-radiation.png",L"cloud-section.png",L"radiation-section.png",
+                                      L"probe-wind.png",L"wind-section.png"};
     for(int shot=0;shot<int(std::size(instrumentsFiles));++shot) {
         const int w=1152,h=720;
         if(!reference.resize(w,h)) return 25;
         const auto& c=(shot==2 || shot==5)?winter:daily.climate;
         const double t=(shot==2 || shot==5)?calendar.seconds():daily.seconds();
-        const Vec p=shot>=7?cloudSite:shot==0?caverns()[0].site:(shot==2 || shot==5)?radial(357.82*deg,81.01*deg):
+        const bool wind=shot>=11;
+        const int chosen=wind?windLevel:level;
+        const Vec p=wind?windSite:shot>=7?cloudSite:shot==0?caverns()[0].site:(shot==2 || shot==5)?radial(357.82*deg,81.01*deg):
                     shot==4?radial(105.*deg,46.*deg):radial(85.5*deg,43.5*deg);
         selectSection(p.longitude());
-        fields.update(c,shot>=7?(shot%2?Chart::clouds:Chart::balance):
-                        shot==0 || shot>=4?Chart::temperature:shot==2?Chart::dry:Chart::buried,t);
+        fields.update(c,wind?Chart::wind:shot>=7?(shot%2?Chart::clouds:Chart::balance):
+                        shot==0 || shot>=4?Chart::temperature:shot==2?Chart::dry:Chart::buried,t,true,chosen);
         camera.x=wrap(p.latitude()*radius);
         camera.span=shot==4?1.5:shot==5?2550.:shot==0?caverns()[0].span():shot==2?185.:510.;
         camera.shift=shot==4?0.:shot==5?-.29:shot==0?-.30:-.40;
         Orbit orbit;
-        orbit.enabled=shot==3 || shot==7 || shot==8;
+        orbit.enabled=shot==3 || shot==7 || shot==8 || shot==11;
         orbit.center(p,t);
         probe::Instruments tools;
         auto& ui=tools.ui;
@@ -303,9 +333,9 @@ int main() {
         ui.adaptive=shot==0;
         ui.lines=shot==0;
         ui.expanded=shot<=1 || shot>=4;
-        if(shot>=9) {
-            const double centre=layerAt(c.cells[cloudy],level).centre;
-            camera.span=fmax(100.,2.5*centre);
+        if(shot>=9 && !orbit.enabled) {
+            const double centre=layerAt(c.at(p),chosen).centre;
+            camera.span=fmax(100.,(wind?4.:2.5)*centre);
             camera.shift=.09;
             ui.y=int(h*(.583+camera.shift-centre/camera.span));
         }
@@ -332,7 +362,9 @@ int main() {
         tools.prepare(w,h,c,orbit,camera,t,t);
         auto& ink=tools.canvas;
         if(!tools.hover.valid() || ink.hud.empty() || !std::isfinite(tools.reading)) return 27;
-        if(shot>=9 && (tools.hover.part!=probe::Part::air || tools.hover.index!=level)) return 40;
+        if(shot>=9 && !orbit.enabled && (tools.hover.part!=probe::Part::air || tools.hover.index!=chosen)) return 40;
+        if(wind && (tools.reading!=c.at(p).wind[chosen].speed() ||
+            fabs(fields.sample(p).value-saturate(windScale(tools.reading)))>1.e-6)) return 45;
         if(orbit.enabled) {
             drawGlobe(reference,orbit,t);
             if(!gpu.globe(w,h,orbit,t,ScaleMode::ruler,&ink)) return 28;
@@ -341,8 +373,9 @@ int main() {
             const Sun sun(t);
             drawLandscape(reference,camera,nullptr,1.1,&sun);
             ink.paint(reference,ink.layer);
-            drawScale(reference,camera,ScaleMode::ruler);
-            if(!gpu.render(w,h,camera,ScaleMode::ruler,96,sun,1.1,&ink)) return 30;
+            const auto mode=wind?ScaleMode::grid:ScaleMode::ruler;
+            drawScale(reference,camera,mode);
+            if(!gpu.render(w,h,camera,mode,96,sun,1.1,&ink)) return 30;
         }
         ink.paint(reference,ink.hud);
         if(!gpu.readback(view)) return 31;

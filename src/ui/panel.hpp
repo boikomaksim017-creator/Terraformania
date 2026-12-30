@@ -55,7 +55,8 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         for(auto font:fonts) DeleteObject(font);
         return;
     }
-    const bool skyChart=depth<0 && bed<0 && (chart==Chart::clouds || chart==Chart::balance);
+    const bool windChart=chart==Chart::wind;
+    const bool skyChart=depth<0 && bed<0 && (chart==Chart::clouds || chart==Chart::balance || windChart);
     const auto c=bed>=0 || skyChart ? climate.at(p) : climate.local(p,time);
     const auto a=layerAt(c,layer);
     const auto b=climate.budget();
@@ -333,9 +334,10 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
             {L"0",L"6 мм",L"5 см",L"40 см",L"3 м"},
             {L"0",L"1 см",L"1 м",L"20 м",L"500 м"},
             {L"0",L"0,01",L"0,1",L"1",L"10"},
-            {L"−500",L"−25",L"0",L"+25",L"+500"}
+            {L"−500",L"−25",L"0",L"+25",L"+500"},
+            {L"0",L"1",L"10",L"50",L"300"}
         };
-        static_assert(sizeof labels/sizeof *labels==int(Chart::balance)+1);
+        static_assert(sizeof labels/sizeof *labels==int(Chart::wind)+1);
         for(int x=0;x<=420;++x) {
             Pixel v=legendColour(x/420.,chart==Chart::balance);
             rect(290+x,568,1,9,RGB(v>>16,(v>>8)&255,v&255));
@@ -357,6 +359,9 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
             } else if(chart==Chart::balance) {
                 const double flux[]={-balanceMax,-25.,0.,25.,balanceMax};
                 at=balanceScale(flux[i]);
+            } else if(windChart) {
+                const double speed[]={0.,1.,10.,50.,windMax};
+                at=windScale(speed[i]);
             }
             int x=290+int(round(420.*at));
             rect(x,577,1,4,grey);
@@ -374,13 +379,25 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
             angle[i]=asin(clamp(p.dot(unit(sky.centre[i]+p*(-radius))),-1.,1.))/deg;
         text(24,561,3,cold,false,L"Над горизонтом    Фобос %+.1f°    Деймос %+.1f°",angle[0],angle[1]);
         text(736,561,3,ink,true,L"Солнце закрыто на %.1f %%",100.*(1.-sky.transmission(p)));
-        text(24,583,3,grey,false,L"Ветер ×%.2f    Утечка %.3f кг/с    Потеряно %.1f кг",
+        text(24,583,3,grey,false,L"Солнечный ветер ×%.2f    Утечка %.3f кг/с    Потеряно %.1f кг",
              windFactor(sun),escapeRate(sun),climate.history.escaped);
         text(736,583,3,warm,true,L"Падения  %llu    ·    J   к кратеру",
              (unsigned long long)(climate.history.impacts-climate.history.start));
     }
     rect(24,609,712,1,line);
-    if(skyChart) {
+    if(windChart) {
+        const auto v=c.wind[layer];
+        text(24,618,0,ink,false,L"Скорость в слое %d",layer+1);
+        text(308,618,1,cold,true,L"%.4g м/с",v.speed());
+        text(376,618,0,grey,false,L"Куда дует");
+        if(v.speed()>0.) text(736,618,1,ink,true,L"%ls   %.1f°",windDirection(v),windBearing(v));
+        else text(736,618,1,ink,true,L"Штиль");
+        text(24,645,0,grey,false,L"На восток");
+        text(308,645,1,ink,true,L"%+.4g м/с",v.east);
+        text(376,645,0,grey,false,L"На север");
+        text(736,645,1,ink,true,L"%+.4g м/с",v.north);
+        text(24,672,3,grey,false,L"Азимут от севера по часовой стрелке. Цвет — скорость ветра. Стрелки на разрезе — вдоль профиля.");
+    } else if(skyChart) {
         const Sun sun(time);
         const auto d=radiationAt(climate,cellIndex(p.longitude(),p.latitude()),sun,Sky(sun));
         if(chart==Chart::clouds) {
@@ -437,7 +454,7 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
     text(736,711,1,cold,true,L"Воздух у земли  %.1f … %.1f °C",c.minAir-273.15,c.maxAir-273.15);
     rect(24,743,712,1,line);
     text(24,751,3,grey,false,L"Высота середины слоя по массе");
-    text(736,751,3,grey,true,L"Средняя температура воздуха, °C");
+    text(736,751,3,grey,true,windChart?L"Скорость ветра, м/с":L"Средняя температура воздуха, °C");
     for(int j=0;j<layerCount;++j) {
         const auto z=layerAt(c,j);
         const int x=24+j*89;
@@ -455,7 +472,8 @@ inline void drawPanel(HDC dc,const Climate& climate,Vec p,int layer,Chart chart,
         };
         if(z.centre<1000.) centreText(779,3,j==layer?cold:grey,L"%.0f м",z.centre);
         else centreText(779,3,j==layer?cold:grey,L"%.1f км",.001*z.centre);
-        centreText(801,1,j==layer?cold:ink,L"%+.1f",z.temperature-273.15);
+        if(windChart) centreText(801,1,j==layer?cold:ink,L"%.4g",c.wind[j].speed());
+        else centreText(801,1,j==layer?cold:ink,L"%+.1f",z.temperature-273.15);
     }
     SelectObject(dc,oldFont);
     for(auto font:fonts) DeleteObject(font);

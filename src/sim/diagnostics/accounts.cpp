@@ -69,7 +69,7 @@ void Climate::log(double time,bool reset) {
         p[GasStart+gasCount+i]=100.*mix.fraction(b.gas[i],Gas(i));
         p[GasStart+2*gasCount+i]=p[GasStart+gasCount+i]*p[Pressure]/100.;
     }
-    double u=0.,input=0.;
+    double u=windPotential,input=0.;
     for(int i=0;i<cellCount;++i) {
         const auto& g=grid()[i];
         auto& c=cells[i];

@@ -7,15 +7,16 @@
 #endif
 
 namespace mars {
-enum class Chart { natural,temperature,pressure,humidity,soil,water,dry,buried,clouds,balance };
+enum class Chart { natural,temperature,pressure,humidity,soil,water,dry,buried,clouds,balance,wind };
 constexpr const wchar_t* legends[]={
     L"Рельеф",L"Воздух   −140 … +20 °C", L"Давление   0 … 1 200 Па",
     L"Влажность   0 … 100 %", L"Связанная вода   0 … 0,4 кг/м²",
     L"Лёд H₂O   0 … 4 000 м · лог.", L"Лёд CO₂   0 … 3 м · лог.",
     L"Подземный лёд   0 … 500 м · лог.",
-    L"Облака · τ   0 … 10 · лог.", L"Рад. баланс   ±500 Вт/м²"
+    L"Облака · τ   0 … 10 · лог.", L"Рад. баланс   ±500 Вт/м²",
+    L"Ветер   0 … 300 м/с · лог."
 };
-static_assert(std::size(legends)==int(Chart::balance)+1);
+static_assert(std::size(legends)==int(Chart::wind)+1);
 
 // Evaluate each published climate column at its centre, at simulation time
 // (the camera can be interpolated ahead of that instant).
@@ -30,6 +31,23 @@ constexpr double cloudMax=10.,balanceMax=500.;
 inline double cloudScale(double depth) { return log1p(1000.*depth)/log1p(1000.*cloudMax); }
 inline double balanceScale(double flux) { return .5+.5*asinh(flux/2.)/asinh(balanceMax/2.); }
 inline double balanceFlux(double t) { return 2.*sinh((2.*t-1.)*asinh(balanceMax/2.)); }
+// A logarithmic colour scale leaves room for weak winds. Neither this
+// range nor the length of an arrow affects the measured velocity.
+constexpr double windMax=300.,windReference=.1; // m/s
+inline double windScale(double speed) { return log1p(speed/windReference)/log1p(windMax/windReference); }
+inline double windSpeed(double t) { return windReference*expm1(t*log1p(windMax/windReference)); }
+// Bearing TO which the air moves, clockwise from local north. Callers
+// label calm separately because atan2(0,0) is not a physical bearing.
+inline double windBearing(Wind v) { return positive(atan2(v.east,v.north))/deg; }
+inline const wchar_t* windDirection(Wind v) {
+    constexpr const wchar_t* points[]={L"С",L"СВ",L"В",L"ЮВ",L"Ю",L"ЮЗ",L"З",L"СЗ"};
+    return v.speed()>0. ? points[int(windBearing(v)/45.+.5)%8] : L"Штиль";
+}
+inline Vec windVector(Vec p,Wind v) {
+    const double lon=p.longitude();
+    const Vec east{-sin(lon),cos(lon),0.};
+    return east*v.east+cross(p,east)*v.north;
+}
 inline double humidity(const Column& c,const Mixture& air) {
     const auto& l=c.layers.front();
     return air.pressure()*sigmaGrid.mid[0]*Mixture(l.gas).fraction(l.gas[Vapour],Vapour)/saturationPa(l.temperature);
@@ -54,6 +72,7 @@ struct Deposit { float water,dry; };
 // Coordinates are cell-centred and continuous over the longitude seam.
 struct ClimateMap {
     Chart chart=Chart::natural;
+    int windLayer=0;
     bool globeReady=false;
     unsigned revision=0;
     std::vector<Reading> pixels=std::vector<Reading>(cellCount);
@@ -79,8 +98,9 @@ struct ClimateMap {
         if(changed) ++activeSection.revision;
         trackId=activeSection.revision;
     }
-    void update(const Climate& state,Chart mode,double seconds=0.,bool globe=true) {
+    void update(const Climate& state,Chart mode,double seconds=0.,bool globe=true,int layer=0) {
         chart=mode;
+        windLayer=layer;
         // A section only needs the diagnostic profiles it intersects.
         // Complete the globe on return, even if simulation time is paused.
         globeReady=globe || mode!=Chart::balance;
@@ -110,6 +130,7 @@ struct ClimateMap {
                 case Chart::dry: v=log1p(dry*1000.)/log(3001.); break;
                 case Chart::clouds: v=cloudScale(cloud); break;
                 case Chart::balance: if(globe) v=balanceScale(radiationAt(state,i,sun,sky).net); break;
+                case Chart::wind: v=windScale(c.wind[windLayer].speed()); break;
                 default: break;
             }
             pixel={float(1.-exp(-c.ice/.032)),float(c.dryCover()),float(saturate(v)),

@@ -55,7 +55,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.20.0'
+            Wait-MarsTitle 'v0.21.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -186,7 +186,21 @@ try {
                 Wait-MarsTitle 'Слой 1'
                 Send-MarsKey 0x36
                 Wait-MarsTitle 'Рад. баланс   ±500'
+                Send-MarsKey 0x37 # 7 outside the statistics panel
+                Wait-MarsTitle 'Ветер · слой 1 / 8'
+                Send-MarsKey 0x21
+                Wait-MarsTitle 'Ветер · слой 2 / 8'
+                Send-MarsKey 0x22
+                Wait-MarsTitle 'Ветер · слой 1 / 8'
                 Send-MarsKey 0x49
+                Send-MarsKey 0x09 # Tab keeps the diagnostic selection
+                Wait-MarsTitle 'Разрез · Ветер'
+                Send-MarsKey 0x71
+                Wait-MarsTitle 'Разрез  '
+                Send-MarsKey 0xBC # comma
+                Wait-MarsTitle 'Разрез · Ветер'
+                Send-MarsKey 0x09
+                Wait-MarsTitle 'Ветер · слой 1 / 8'
                 Send-MarsKey 0x71
                 Wait-MarsTitle 'Глобус'
                 Send-MarsKey 0x45 # E
@@ -206,7 +220,7 @@ try {
                 # The first season spans ~4,800 hours. With liquid present
                 # the calendar uses full hourly steps (100 ms median budget).
                 # Allow time for this integration only, including UI polling.
-                Wait-MarsTitle 'Ls 90' 600
+                Wait-MarsTitle 'Ls 90' 1200
                 Send-MarsKey 0x33 # speed 3
                 Wait-MarsTitle '×3600'
                 Send-MarsKey 0x54 # T, quarter sol

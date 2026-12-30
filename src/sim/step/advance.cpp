@@ -100,11 +100,6 @@ void Climate::advance(double mid,double dt,bool grouped,Hybrid* hybrid) {
     const uint64_t lastTick=firstTick+uint64_t(round(dt/6.));
     // Accumulate exact incident energy at 6 s resolution. Integrate
     // short steps in staggered 120 s windows. Close at local midnight.
-    double slopes[cellCount]{};
-    for(int i:caveColumns()) {
-        const uint64_t offset=(i*37+i/gridW)%20;
-        if(midnight[i%gridW] || (firstTick+offset)/20!=(lastTick+offset)/20) slopes[i]=gradient(i);
-    }
     // A substep ending at local midnight has already reset its
     // column. Horizontal circulation must preserve later extrema.
     bool refined[cellCount]{};
@@ -118,10 +113,10 @@ void Climate::advance(double mid,double dt,bool grouped,Hybrid* hybrid) {
         auto last=[&](double flux,double seconds,double time,bool reset) {
             if(batch) {
                 auto& slot=batch->work->slots[i];
-                exchange(c,flux,seconds,s.inertia,this,i,time,slopes[i],nullptr,&slot.step);
+                exchange(c,flux,seconds,s.inertia,this,i,time,nullptr,&slot.step);
                 slot.reset=reset;
                 return;
-            } else exchange(c,flux,seconds,s.inertia,this,i,time,slopes[i]);
+            } else exchange(c,flux,seconds,s.inertia,this,i,time);
             c.observe(c.nearAir,reset);
         };
         double light=0.;
@@ -145,7 +140,7 @@ void Climate::advance(double mid,double dt,bool grouped,Hybrid* hybrid) {
         if(refined[i]) {
             if(c.pending>0.) {
                 exchange(c,c.sunlight/c.pending,c.pending,s.inertia,this,i,
-                         begin-.5*c.pending,slopes[i]);
+                         begin-.5*c.pending);
                 c.sunlight=c.pending=0.;
             }
             const double noon=(i%gridW+.5)*tau/gridW+tau*.5;
@@ -157,7 +152,7 @@ void Climate::advance(double mid,double dt,bool grouped,Hybrid* hybrid) {
                 const double irradiance=illumination*fmax(0.,flux-shadow[j*cellCount+i]);
                 if(j+1==parts) last(irradiance,interval,sub.time,j==rollover);
                 else {
-                    exchange(c,irradiance,interval,s.inertia,this,i,sub.time,slopes[i]);
+                    exchange(c,irradiance,interval,s.inertia,this,i,sub.time);
                     c.observe(c.nearAir,j==rollover);
                 }
             }
@@ -172,50 +167,32 @@ void Climate::advance(double mid,double dt,bool grouped,Hybrid* hybrid) {
     };
     eachColumn(cells,solve);
     if(batch) batch->complete(cells);
-    // Horizontal circulation mixes corresponding pressure levels only.
-    // Keep reductions in fixed order independently of worker scheduling.
+    // Absolute tick boundaries retain the unfinished part of the 600 s
+    // exchange window even across saves and changes of simulation speed.
     constexpr uint64_t cadence=100;
     if(lastTick/cadence==firstTick/cadence) return;
     const double elapsed=6.*cadence*double(lastTick/cadence-firstTick/cadence);
-    const double rate=-expm1(-elapsed/(solSeconds*2.5));
-    double weight[cellCount]{},areaSum=0.;
-    Profile global{};
-    double energy[layerCount]{},incoming[layerCount]{};
-    for(int i=0;i<cellCount;++i) {
-        const auto& s=sites[i];
-        const auto& c=cells[i];
-        weight[i]=exp(-gravity*s.elevation*Mixture(c.gas).molar()/(gasConstant*c.air));
-        areaSum+=s.area*weight[i];
-        for(int j=0;j<layerCount;++j) {
-            const auto& l=c.layers[j];
-            energy[j]+=s.area*l.gasHeat();
-            for(int k=0;k<gasCount;++k) global[j].gas[k]+=s.area*l.gas[k];
-        }
-    }
-    // Remove the O2 equivalent of the escaping flux at the top.
-    const double oxygen=global[layerCount-1].gas[O2];
+    const int steps=int(ceil(elapsed/3600.));
+    for(int k=0;k<steps;++k) windPotential+=wind::advance(cells,sites,elapsed/steps);
+
+    // Keep the previous oxygen-equivalent escape law as a separate
+    // boundary sink. Departing gas carries its kinetic energy as well.
+    double oxygen=0.;
+    for(int i=0;i<cellCount;++i)
+        oxygen+=sites[i].area*cells[i].layers.back().gas[O2];
     const double escape=oxygen>0. ? fmin(1.,escapeRate(sun)*elapsed/oxygen) : 0.;
-    for(int j=0;j<layerCount;++j) {
-        incoming[j]=energy[j]*rate/areaSum;
-        for(double& v:global[j].gas) v*=rate/areaSum;
-    }
-    double escaped[cellCount]{};
-    auto circulate=[&](Column& c) {
-        const int i=int(&c-cells.data());
-        for(int j=0;j<layerCount;++j) {
-            c.layers[j].mixGas(rate,global[j].gas,weight[i],incoming[j]);
-        }
-        double& top=c.layers.back().gas[O2];
-        const double previous=top;
-        top-=previous*escape;
-        escaped[i]=(previous-top)*sites[i].area;
-        c.meter.escape+=(previous-top)*gases[O2].cp*c.layers.back().temperature;
-        vertical::equilibrate(c);
-        c.observe(c.nearAir,midnight[i%gridW] && !refined[i]);
-    };
-    eachColumn(cells,circulate);
     double removed=0.;
-    for(double amount:escaped) removed+=amount;
+    for(int i=0;i<cellCount;++i) {
+        auto& c=cells[i];
+        auto& l=c.layers.back();
+        const double previous=l.gas[O2];
+        l.gas[O2]-=previous*escape;
+        const double lost=previous-l.gas[O2];
+        removed+=lost*sites[i].area;
+        c.meter.escape+=lost*(gases[O2].cp*l.temperature+.5*c.wind.back().squared());
+        if(lost>0.) c.collectAir();
+        c.observe(c.nearAir,midnight[i%gridW] && !refined[i]);
+    }
     history.escaped+=removed;
 }
 

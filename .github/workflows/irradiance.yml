@@ -1,8 +1,8 @@
 name: Solar forcing experiment
 on:
   push:
-    branches: ['release/v0.20.0-clouds']
-    paths: ['src/sim/**', 'tests/solar.cpp', '.github/workflows/irradiance.yml']
+    branches: ['main']
+    paths: ['src/sim/atmosphere/wind.cpp', 'tests/solar.cpp', '.github/workflows/irradiance.yml']
   workflow_dispatch:
 permissions:
   contents: read

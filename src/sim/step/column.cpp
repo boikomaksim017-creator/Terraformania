@@ -2,7 +2,7 @@
 
 namespace mars {
 void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
-                     Climate* planet,int column,double time,double gradientPa,PhaseTrace* trace,
+                     Climate* planet,int column,double time,PhaseTrace* trace,
                      Pending* finalStep,double cosZenith) {
     // The pending incident energy can span sunrise/sunset. Grouped
     // columns use the projected mean; eclipse loss changes flux only.
@@ -59,11 +59,11 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
         // phases must be committed before estimating the next duration.
         const double mid=time+elapsed+.5*(step-dt);
         if(finalStep && !trace && step==left) {
-            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,gradientPa,&sw);
+            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,&sw);
             return;
         }
         Pending one;
-        prepare(one,c,solarFlux,step,inertia,planet,column,mid,gradientPa,&sw);
+        prepare(one,c,solarFlux,step,inertia,planet,column,mid,&sw);
         finish(c,*one,one->phase.solve());
         elapsed+=step;
         if(trace) {
@@ -75,7 +75,8 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
 }
 
 void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
-                       Climate* planet,int column,double time,double gradientPa,const optics::Sunlight* lighting) {
+                       Climate* planet,int column,double time,const optics::Sunlight* lighting) {
+    const auto airMass=wind::masses(c);
     Mixture mix(c.gas);
     ir::Radiation lw(c,mix);
     const auto rocks=c.footprint();
@@ -100,7 +101,7 @@ void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double 
         for(int id:caveCells()[column]) {
             const auto& geom=caverns()[id];
             const auto& plan=cave::plans()[id];
-            cave::Outside env(c,cell,plan.elevation,gradientPa,2.*geom.mouth);
+            cave::Outside env(c,cell,plan.elevation);
             cave::LightBudget beam(plan,geom,sun,sky,solarFlux>0. && shortwave>0. ?
                 planet->illumination*(sw.direct/solarFlux)*(absorbed/shortwave) : 0.);
             // The illuminated portion of this cell cannot supply more
@@ -132,6 +133,7 @@ void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double 
     if(separate)
         undergroundIR+=hydro::glacier(c,patch,iceLight+patch*lw.toGround(),lower,medium.heat[0],dt);
     const double incoming=bare*lw.toGround()+light-iceLight;
+    wind::couple(c,airMass);
     slot.emplace(c,medium,lw,mix,dt,lower*(1.-share),solarFlux,reflected,
                  undergroundIR,bare,incoming,separate,share);
     slot->solarAir=sw.air;
@@ -293,9 +295,10 @@ bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result
         *std::max_element(c.frost.water.t.begin(),c.frost.water.t.end())>=water::melt(pressure))))
         hydro::surface(c,dt,state.heat,separate);
     soil::diffuse(c,Mixture(c.gas).pressure(),dt);
-    vertical::remap(c.layers);
+    wind::couple(c,state.airMass);
+    vertical::remap(c.layers,c.wind.data());
     vertical::clouds(c,dt);
-    vertical::equilibrate(c);
+    vertical::equilibrate(c,true);
     return used;
 }
 

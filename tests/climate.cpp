@@ -327,7 +327,7 @@ static void checkSites(const World& scene,Vec point) {
         for(int i=0;i<720;++i) {
             const Sun sun(scene.seconds()+(i+.5)*solSeconds/240.);
             const double mu=fmax(0.,point.dot(sun.dir));
-            Climate::exchange(c,sun.flux*mu,solSeconds/240.,inertia,nullptr,0,sun.time,0.,nullptr,nullptr,mu);
+            Climate::exchange(c,sun.flux*mu,solSeconds/240.,inertia,nullptr,0,sun.time,nullptr,nullptr,mu);
             if(i>=480) { lo=fmin(lo,c.ground); hi=fmax(hi,c.ground); }
         }
         return hi-lo;
@@ -414,7 +414,7 @@ static void checkSol() {
 // error separate from the much larger Y vs. hourly integration error.
 static void compareSeason(const World& cpu,const World& hybrid) {
     assert(cpu.ticks==hybrid.ticks);
-    double cloud=0.,drops=0.,optical=0.;
+    double cloud=0.,drops=0.,optical=0.,velocity=0.;
     double ground=0.,air=0.,dry=0.,water=0.,extreme=0.;
     for(int i=0;i<cellCount;++i) {
         const auto& x=cpu.climate.cells[i]; const auto& y=hybrid.climate.cells[i];
@@ -425,6 +425,7 @@ static void compareSeason(const World& cpu,const World& hybrid) {
         water=fmax(water,fmax(fabs(x.ice-y.ice),fabs(x.bound-y.bound)));
         optical=fmax(optical,fabs(optics::depth(x)-optics::depth(y)));
         for(int j=0;j<layerCount;++j) {
+            velocity=fmax(velocity,hypot(x.wind[j].east-y.wind[j].east,x.wind[j].north-y.wind[j].north));
             cloud=fmax(cloud,fabs(x.layers[j].cloud-y.layers[j].cloud));
             drops=fmax(drops,fabs(x.layers[j].drops-y.layers[j].drops));
             air=fmax(air,fabs(x.layers[j].temperature-y.layers[j].temperature));
@@ -438,7 +439,9 @@ static void compareSeason(const World& cpu,const World& hybrid) {
                 cloud,drops,optical);
     // 10 mg/m2 of ice is about 0.0074 visible depth. Separately bound
     // the change in direct vertical transmittance of the whole column.
+    std::printf("Wind Y vs CPU: max velocity error %.8g m/s\n",velocity);
     std::fflush(stdout);
+    assert(velocity<.001);
     assert(cloud<1.e-5 && drops<1.e-5 && optical<.01);
     assert(ground<.05 && extreme<.05 && air<.1 && dry<.01 && water<.001 && dp<.001);
     for(int pole=0;pole<2;++pole)
@@ -610,7 +613,8 @@ int main() {
         const auto& a=src.world.climate.cells[i];
         const auto& b=dst.world.climate.cells[i];
         for(int j=0;j<layerCount;++j) {
-            assert(a.layers[j].gas==b.layers[j].gas && a.layers[j].temperature==b.layers[j].temperature &&
+            assert(a.wind[j].east==b.wind[j].east && a.wind[j].north==b.wind[j].north &&
+                   a.layers[j].gas==b.layers[j].gas && a.layers[j].temperature==b.layers[j].temperature &&
                    a.layers[j].cloud==b.layers[j].cloud);
         }
         assert(a.gas==b.gas && a.air==b.air && a.ground==b.ground && a.dry==b.dry &&

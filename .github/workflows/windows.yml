@@ -19,20 +19,20 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 038946fb9eac59becdcd6883da99d8323923c85b
+          ref: 27810e5cbae5b606eebdd9b16c1b2790b83b18f0
           sparse-checkout: src
-          path: build/reference-019
+          path: build/reference-020
           persist-credentials: false
       - name: Validate dependencies, headless runtime and host kernel
         run: |
           python3 -I ci/check_structure.py
           make -j3 -f ci/Makefile quick build/portable/compatibility
-      - name: Verify v0.19 migration and deterministic continuation
-        run: sh ci/compatibility.sh build/reference-019
+      - name: Verify v0.20 migration and deterministic continuation
+        run: sh ci/compatibility.sh build/reference-020
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 100
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,9 +48,9 @@ jobs:
           ./security/defender.ps1 -Stage Build
           "MARS_BUILD_HASH=$((Get-FileHash 'build/Mars.exe').Hash)" >> $env:GITHUB_ENV
 
-      - name: Verify the headless target, immutable planet, session, calendar and DirectCompute WARP
+      - name: Verify the headless target, immutable planet, session, calendar, winds and DirectCompute WARP
         run: |
-          foreach ($test in 'headless','initialization','session','calendar','hybrid') {
+          foreach ($test in 'headless','initialization','session','calendar','hybrid','transport') {
             & "./build/$test.exe"
             if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
           }

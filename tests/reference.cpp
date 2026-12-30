@@ -1,4 +1,4 @@
-// Save format-16 checkpoints at three different step boundaries.
+// Save format-17 checkpoints at three different step boundaries.
 #include "../src/platform/resources.hpp"
 #include "../src/storage/save.hpp"
 #include <cassert>

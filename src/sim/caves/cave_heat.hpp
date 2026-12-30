@@ -146,7 +146,12 @@ struct CaveState {
 
     void ventilate(const cave::Plan& plan,cave::Outside& env,double dt,cave::Ports ports={},bool driftOnly=false) {
         using namespace cave;
-        wind=env.wind; outside=env.p; outsideT=env.air.t;
+        const auto v=env.velocity;
+        wind=v.speed(); outside=env.p; outsideT=env.air.t;
+        // Horizontal wind is tangent to the circular skylight. Model
+        // the fracture vents as facing opposite ends of the tube.
+        const double along=v.east*plan.east+v.north*plan.north;
+        const double across=v.east*plan.north-v.north*plan.east;
         auto& mid=zone[1]; const auto& hub=plan.room[1];
         const double radiusM=sqrt(plan.mouth/(.5*tau));
         // A final pressure sweep after heating accounts for expansion
@@ -159,16 +164,16 @@ struct CaveState {
         dt*=driftOnly ? .5/passes : .5;
         for(int pass=0;pass<(driftOnly?passes:1);++pass) {
             record(entry,connect(env.air,env.volume(),0.,mid.air,mid.space(hub),hub.centre,
-                          {plan.mouth*ports.shaft,0.,2.*radiusM},dt,wind,true,driftOnly));
+                          {plan.mouth*ports.shaft,0.,2.*radiusM},dt,{0.,wind},true,driftOnly));
             for(int side=0;side<2;++side) {
                 const int j=2*side;
                 auto& gallery=zone[j]; const auto& r=plan.room[j];
                 record(duct[side],connect(mid.air,mid.space(hub),hub.centre,gallery.air,gallery.space(r),
-                                   r.centre,plan.passage[side],dt,0.,false,driftOnly));
+                                   r.centre,plan.passage[side],dt,{},false,driftOnly));
                 const auto& roof=r.part[Ceiling];
                 const double gap=2.e-6*roof.area*ports.cracks/sqrt(1.+roof.depth/skinDepth);
                 record(leak[side],connect(env.air,env.volume(),0.,gallery.air,gallery.space(r),r.centre,
-                                   {gap,0.,.002},dt,-wind,true,driftOnly));
+                                   {gap,0.,.002},dt,{side ? -along : along,across},true,driftOnly));
             }
         }
     }

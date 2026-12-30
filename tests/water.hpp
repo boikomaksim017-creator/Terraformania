@@ -128,7 +128,7 @@ inline void checkWater(const World& world) {
         const double startEnergy=stats::energy(c);
         Climate::PhaseTrace trace;
         for(int s=0;s<21600;s+=dt) {
-            Climate::exchange(c,s<10800 ? 450.*factor : 0.,dt,207.,nullptr,0,0.,0.,&trace);
+            Climate::exchange(c,s<10800 ? 450.*factor : 0.,dt,207.,nullptr,0,0.,&trace);
             assert(c.valid() && !c.sheetMass() && fabs(mass(c)-2.)<1.e-9);
             if(c.ice>0. && c.frost.water.t[0]>273.161) printf("Warm ice x%d dt %d s %d ice %.16g water %.16g K %.10g pool %.10g P %.12g\n",factor,dt,s,c.ice,c.liquid,c.frost.water.t[0],c.poolT,Mixture(c.gas).pressure());
             if(c.ice>0.) assert(c.frost.water.t[0]<=water::triple+.001);

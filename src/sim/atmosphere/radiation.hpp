@@ -176,9 +176,14 @@ struct Radiation {
         bool valid=true;
         if(prediction) {
             const double trial=prediction[j];
-            const double correction=(rhs-d*trial)/d;
-            valid=fabs(correction)<=.001; // W/m² per layer
-            net=valid ? trial+correction : rhs/d;
+            // Correct the predicted heat budget before dividing. A
+            // different last bit in the committed flux can change
+            // transport at a phase boundary thousands of steps later.
+            const double budget=d*trial;
+            const double defect=rhs-budget;
+            valid=fabs(defect)<=.001*d; // W/m² per layer
+            const double corrected=budget+defect;
+            net=(valid && corrected==rhs ? corrected : rhs)/d;
         } else net=rhs/d;
         const double source=power*(1.+response*net);
         for(int b=0;b<bands;++b) beam[b]+=a[b]*(source*f[b]-beam[b]);

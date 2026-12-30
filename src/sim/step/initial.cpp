@@ -82,24 +82,12 @@ Column Climate::local(Vec point,double seconds) const {
         const Sun sun(initialTime+(i+.5)*dt);
         const double cosZenith=fmax(0.,point.dot(sun.dir));
         const double light=illumination*cosZenith*sun.flux*Sky(sun).transmission(point);
-        exchange(c,light,dt,ti>0. ? ti : cell.inertia,nullptr,0,sun.time,0.,nullptr,nullptr,cosZenith);
+        exchange(c,light,dt,ti>0. ? ti : cell.inertia,nullptr,0,sun.time,nullptr,nullptr,cosZenith);
         double nextHour=Sun(initialTime+(i+1)*dt).hour(lon);
         c.observe(surfaceAir(c,Mixture(c.gas)),nextHour<hour);
         hour=nextHour;
     }
     return c;
-}
-
-double Climate::gradient(int i) const {
-    const int row=i/gridW,x=i%gridW;
-    const double spacing=length/gridW;
-    auto atHeight=[&](int k) {
-        return cave::sitePressure(cells[k],grid()[i].elevation-grid()[k].elevation);
-    };
-    const double east=(atHeight(row*gridW+(x+1)%gridW)-atHeight(row*gridW+(x+gridW-1)%gridW))/
-                      (2.*spacing*cos(grid()[i].normal.latitude()));
-    const int a=row?i-gridW:i,b=row<gridH-1?i+gridW:i;
-    return hypot(east,(atHeight(a)-atHeight(b))/(spacing*((b-a)/gridW)));
 }
 
 } // namespace mars
