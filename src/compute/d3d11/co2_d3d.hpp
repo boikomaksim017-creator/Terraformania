@@ -208,6 +208,7 @@ class DirectCompute final : public Backend {
     }
 public:
     wchar_t adapter[128]{};
+    bool softwareAdapter=false;
     static constexpr unsigned entries=ir::planckSize*ir::bands;
     // Simulation buffers. Only standalone diagnostics allocate the additional
     // legacy shader, input, output, staging buffer and host mirror on demand.
@@ -225,6 +226,10 @@ public:
         DXGI_ADAPTER_DESC desc{};
         if(SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(card.GetAddressOf())) &&
            SUCCEEDED(card->GetDesc(&desc))) wcscpy_s(adapter,desc.Description);
+        ComPtr<IDXGIAdapter1> info;
+        DXGI_ADAPTER_DESC1 details{};
+        softwareAdapter=warp || (card && SUCCEEDED(card.As(&info)) &&
+            SUCCEEDED(info->GetDesc1(&details)) && (details.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)!=0);
         Status status=create(downward,106,"downward.hlsl",false,true);
         if(status==Status::ready) status=create(heat,107,"thermal.hlsl");
         if(status==Status::ready) status=create(upward,105,"column.hlsl",true);

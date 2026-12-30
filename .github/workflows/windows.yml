@@ -55,12 +55,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
           }
 
-      - name: Compare CPU and WARP at 240x120, 480x240 and 960x480
-        run: |
-          foreach ($scale in 2,4,8) {
-            & "./build/grid-$scale.exe" --column-warp
-            if ($LASTEXITCODE -ne 0) { throw "Grid scale $scale failed with exit code $LASTEXITCODE" }
-          }
+      - name: Test full CPU and WARP benchmark, standalone reports and partial failures
+        run: ./ci/test-grids.ps1 -Source build
+
+      - name: Upload the software benchmark report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/Mars-WARP.txt
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Measure Full HD frames and simulation step
         run: |
@@ -143,6 +147,18 @@ jobs:
 
       - name: Scan ZIP, extracted files and source bundle before smoke tests
         run: ./security/defender.ps1 -Stage Package
+
+      - name: Verify the four extracted executables and the benchmark launcher
+        run: |
+          foreach ($name in 'Benchmark','120x60','240x120','480x240','960x480') {
+            $file = "Mars-$name.exe"
+            if ((Get-FileHash "build/$file").Hash -ne (Get-FileHash "build/verified/$file").Hash) {
+              throw "Unexpected benchmark binary $file"
+            }
+            if ($name -eq 'Benchmark') { continue }
+            & "./build/verified/$file" --column-warp
+            if ($LASTEXITCODE -ne 0) { throw "$file failed after extraction" }
+          }
 
       - name: Test packaged Mars.exe, Direct3D, CPU fallback, layers, maps and save recovery
         run: ./ci/smoke.ps1

@@ -32,9 +32,10 @@ for %%t in (initialization session calendar hybrid reference compatibility relie
     cl %FLAGS% /UNDEBUG ..\tests\%%t.cpp %APP% gdi32.lib user32.lib %GRAPHICS% /Fe:%%t.exe || exit /b 1
 )
 cl %FLAGS% ..\ci\frames.cpp %CORE% gdiplus.lib gdi32.lib user32.lib %GRAPHICS% /Fe:frames.exe || exit /b 1
+rem Ready-to-run benchmark programs, including the native grid.
+cl %FLAGS% ..\src\tools\grid_suite.cpp /Fe:Mars-Benchmark.exe || exit /b 1
+cl %FLAGS% /UNDEBUG ..\src\tools\grid.cpp %CORE% %GRAPHICS% /Fe:Mars-120x60.exe || exit /b 1
 cd ..
-if defined GITHUB_ACTIONS (
-    for %%s in (2 4 8) do (
-        call ci\grid.cmd %%s --build-only || exit /b 1
-    )
+for %%s in (2 4 8) do (
+    call ci\grid.cmd %%s --build-only || exit /b 1
 )
