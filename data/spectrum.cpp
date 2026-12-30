@@ -7,7 +7,11 @@
 #include <cstdio>
 #include <vector>
 
+#ifdef SOLAR
+constexpr int size=1<<24, samples=15000000;
+#else
 constexpr int size=1<<21, samples=1250000;
+#endif
 constexpr double step=.002, pi=3.141592653589793;
 std::vector<double> tree(2*size);
 void add(int a,int b,double value) {
@@ -25,7 +29,12 @@ int main() {
     while(scanf("%lf%lf%lf%lf%lf",&wn,&strength,&energy,&width,&exponent)==5)
         lines.push_back({wn,strength,energy,width,exponent});
     if(lines.empty()) return 2;
+#ifdef SOLAR
+    for(auto ref:{std::pair<double,double>{220.,300.},{280.,50000.}}) {
+        const double t=ref.first,p=ref.second;
+#else
     for(double t:{120.,170.,220.,270.,330.,420.}) for(double p:{1.,20.,200.,2000.,20000.,200000.}) {
+#endif
         std::fill(tree.begin(),tree.end(),0.);
         for(auto l:lines) {
             // HITRAN line strength with rigid rotor partition function ratio.
