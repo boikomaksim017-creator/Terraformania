@@ -223,7 +223,7 @@ bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result
     const double dt=phase.dt;
     Solution solved{};
     double space=0.;
-    const bool used=estimate && accept(c,state,moved,*estimate,solved,space);
+    bool used=estimate && accept(c,state,moved,*estimate,solved,space);
     bool phases=false;
     const bool separate=state.separate;
     const double pressure=phase.mass*gravity-gravity*moved;
@@ -236,10 +236,10 @@ bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result
     state.substrate.finish(c.subsurface,state.ground.finish(c,next));
     state.transport.finish(c.layers,next);
     const auto downHeat=lw.heating;
-    if(used) {
-        for(int j=0;j<layerCount;++j) lw.heating[j]+=estimate->heating[j];
-        lw.space=space;
-    } else lw.upward(c,state.undergroundIR+phase.radiating*ir::flux(next),dt);
+    // A small error in the sum of the fluxes does not bound the heat
+    // of a thin layer. Correct each layer before it emits into the next.
+    used=lw.upward(c,state.undergroundIR+phase.radiating*ir::flux(next),dt,
+                   used ? estimate->heating : nullptr);
     for(int j=0;j<layerCount;++j) {
         auto& l=c.layers[j];
         l.temperature+=dt*(lw.heating[j]-downHeat[j])/l.capacity();

@@ -214,6 +214,22 @@ inline void cloudCases(Device& device,const World& world) {
         state.transport.finish(target.layers,solved.temperature);
         auto lw=state.lw;
         lw.upward(target,state.undergroundIR+state.phase.radiating*ir::flux(solved.temperature),state.phase.dt);
+        auto corrected=state.lw;
+        const double outgoing=state.undergroundIR+state.phase.radiating*ir::flux(solved.temperature);
+        assert(corrected.upward(target,outgoing,state.phase.dt,r.heating));
+        assert(fabs(corrected.space-lw.space)<1.e-10);
+        auto biased=r;
+        // A pair of compensating errors escapes a check of only the
+        // outgoing sum. Reject it locally and complete the sweep once.
+        biased.heating[2]+=.01f;
+        biased.heating[3]-=.01f;
+        auto fallback=state.lw;
+        assert(!fallback.upward(target,outgoing,state.phase.dt,biased.heating));
+        assert(fabs(fallback.space-lw.space)<1.e-10);
+        for(int j=0;j<layerCount;++j) {
+            assert(fabs(corrected.heating[j]-lw.heating[j])<1.e-10);
+            assert(fabs(fallback.heating[j]-lw.heating[j])<1.e-10);
+        }
         maxSpace=fmax(maxSpace,fabs(lw.space-r.space));
         for(int j=0;j<layerCount;++j)
             maxLayer=fmax(maxLayer,fabs(lw.heating[j]-state.lw.heating[j]-r.heating[j]));

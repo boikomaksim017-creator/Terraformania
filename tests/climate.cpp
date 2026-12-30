@@ -438,6 +438,7 @@ static void compareSeason(const World& cpu,const World& hybrid) {
                 cloud,drops,optical);
     // 10 mg/m2 of ice is about 0.0074 visible depth. Separately bound
     // the change in direct vertical transmittance of the whole column.
+    std::fflush(stdout);
     assert(cloud<1.e-5 && drops<1.e-5 && optical<.01);
     assert(ground<.05 && extreme<.05 && air<.1 && dry<.01 && water<.001 && dp<.001);
     for(int pole=0;pole<2;++pole)
@@ -445,6 +446,7 @@ static void compareSeason(const World& cpu,const World& hybrid) {
 }
 
 int main() {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     assert(loadPlanet());
     checkSoil();
     checkGeology();

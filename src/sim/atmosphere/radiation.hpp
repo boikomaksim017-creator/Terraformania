@@ -153,7 +153,7 @@ struct Radiation {
             }
         }
     }
-    void pass(const Stratum& l,int j,double dt,double solar=0.) {
+    bool pass(const Stratum& l,int j,double dt,double solar=0.,const float* prediction=nullptr) {
         const double t=l.temperature;
         const auto f=fractions(t);
         const auto& a=absorptance[j];
@@ -167,26 +167,41 @@ struct Radiation {
         const double response=dt ? 4.*dt/(t*l.capacity()) : 0.;
         // The same temperature increment supplies shortwave heating
         // and the change in thermal emission, even in a thin high cloud.
-        const double net=(solar+receive-emit)/(1.+response*emit);
+        // The beam at the lower interface already includes the FP64
+        // corrections to all earlier layers. Solve the local linear
+        // balance for the remaining defect of the FP32 prediction.
+        const double rhs=solar+receive-emit;
+        const double d=1.+response*emit;
+        double net;
+        bool valid=true;
+        if(prediction) {
+            const double trial=prediction[j];
+            const double correction=(rhs-d*trial)/d;
+            valid=fabs(correction)<=.001; // W/m² per layer
+            net=valid ? trial+correction : rhs/d;
+        } else net=rhs/d;
         const double source=power*(1.+response*net);
         for(int b=0;b<bands;++b) beam[b]+=a[b]*(source*f[b]-beam[b]);
         heating[j]+=net-solar;
+        return valid;
     }
     Spectrum beam{};
     void downward(const Column& c,double dt,const std::array<double,layerCount>* sw=nullptr) {
         for(int j=layerCount-1;j>=0;--j) pass(c.layers[j],j,dt,sw ? (*sw)[j] : 0.);
         for(double v:beam) down+=v;
     }
-    void upward(const Column& c,double outgoing,double dt) {
+    bool upward(const Column& c,double outgoing,double dt,const float* prediction=nullptr) {
         const auto f=fractions(c.ground);
         double tail=1.;
         for(int b=0;b<bands;++b) {
             beam[b]=(1.-emissivity)*beam[b]+outgoing*f[b];
             tail-=f[b];
         }
-        for(int j=0;j<layerCount;++j) pass(c.layers[j],j,dt);
+        for(int j=0;j<layerCount;++j)
+            if(!pass(c.layers[j],j,dt,0.,prediction)) prediction=nullptr;
         space=tail*outgoing;
         for(double v:beam) space+=v;
+        return prediction!=nullptr;
     }
 };
 inline Radiation transfer(const Column& c,const Mixture& mix) {
