@@ -18,8 +18,9 @@ namespace fs=std::filesystem;
 constexpr wchar_t title[]=L"Марс · v0.19.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 mars::co2::DirectCompute co2Device;
+mars::cuda::Device cudaDevice;
 std::unique_ptr<mars::Climate::Hybrid> hybrid;
-bool co2Warp=false;
+bool co2Warp=false,co2Cuda=false;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
 mars::Detail detail;
@@ -193,13 +194,13 @@ void caption(HWND w) {
         if(hybrid) {
             using mars::co2::Status;
             if(info.status==Status::ready)
-                swprintf_s(compute,L"Физика %ls %u/%u",co2Warp ? L"WARP" : L"GPU",info.accepted,info.active);
+                swprintf_s(compute,L"Физика %ls %u/%u",co2Cuda ? L"CUDA" : co2Warp ? L"WARP" : L"GPU",info.accepted,info.active);
             else {
                 const wchar_t* reason=info.status==Status::memory ? L"мало памяти" :
                     info.status==Status::shader ? L"ошибка шейдера" :
                     info.status==Status::device ? L"сбой устройства" :
                     info.status==Status::invalid ? L"ошибка результата" : L"GPU недоступен";
-                swprintf_s(compute,L"Физика CPU (%ls)",reason);
+                swprintf_s(compute,L"Физика CPU (%ls%ls)",co2Cuda ? L"CUDA, " : L"",reason);
             }
         }
         swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
@@ -721,7 +722,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"На глобусе щёлкните по месту, чтобы открыть его разрез.\n"
                         L"Мышь или стрелки    Перемещение     ·     Колесо    Масштаб\n"
                         L"M    Разметка     ·     F3    Показатели     ·     0    Статистика планеты\n"
-                        L"Обмен CO₂, воды и тепла    --column-gpu для видеокарты, --column-warp для проверки.\n"
+                        L"Физика    --column-gpu DirectCompute, --column-cuda NVIDIA, --column-warp проверка.\n"
                         L"F3    Принятые / отправленные ячейки     ·     --column-bench    Сравнение CPU и GPU\n\n"
                         L"O    Орбиты и солнечный ветер     ·     P    Фобос / Деймос\n"
                         L"Щелчок по метке приближает спутник. F2 возвращает Марс.\n"
@@ -824,22 +825,25 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
         if(arg=="--cpu") cpuRender=true;
         if(arg=="--warp") warp=true;
         if(arg=="--column-bench" || arg=="--co2-bench") benchmark=true;
+        if(arg=="--column-cuda") co2Cuda=true;
         if(arg=="--column-gpu" || arg=="--co2-gpu") co2Gpu=true;
         if(arg=="--column-warp" || arg=="--co2-warp") co2Warp=true;
     }
+    if(co2Warp) co2Cuda=false;
     initStorage();
     if(benchmark) {
         if(slot.empty()) return 5;
         const auto path=slot.parent_path()/L"co2-benchmark.md";
         std::ofstream output(path);
-        const bool ok=output && mars::co2::benchmark(output,co2Warp);
+        const bool ok=output && mars::co2::benchmark(output,co2Warp,co2Cuda);
         output.close();
         const bool complete=ok && bool(output);
         MessageBoxW(nullptr,path.c_str(),complete ? L"Сравнение расчёта колонок завершено" : L"Не удалось сравнить расчёт колонок",
                     MB_OK|(complete ? MB_ICONINFORMATION : MB_ICONERROR));
         return complete ? 0 : 6;
     }
-    if(co2Gpu || co2Warp)
+    if(co2Cuda) hybrid=std::make_unique<mars::Climate::Hybrid>(cudaDevice,cudaDevice.init());
+    else if(co2Gpu || co2Warp)
         hybrid=std::make_unique<mars::Climate::Hybrid>(co2Device,co2Device.init(co2Warp));
     sim=std::make_unique<mars::Simulation>(hybrid.get());
     sim->speed(1);

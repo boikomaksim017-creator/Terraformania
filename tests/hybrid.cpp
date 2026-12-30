@@ -1,5 +1,5 @@
 #include "../src/platform/resources.hpp"
-#include "co2.hpp"
+#include "cuda.hpp"
 #include <cassert>
 #include <atomic>
 #include <future>
@@ -55,5 +55,6 @@ static void interruptDispatch() {
 int main() {
     assert(mars::loadPlanet());
     mars::testco2::check();
+    mars::testco2::checkCuda();
     interruptDispatch();
 }

@@ -8,6 +8,7 @@
 #include "../water/hydrology.hpp"
 #include "co2.hpp"
 #include "downward.hpp"
+#include "spectral.hpp"
 #include "horizontal.hpp"
 #include "thermal_gpu.hpp"
 #include <memory>
@@ -148,29 +149,56 @@ struct Climate {
     static bool accept(const Column& c,const SurfaceStep& state,double moved,
                        const co2::Result& r,Solution& solved,double& space);
 
-    static bool finish(Column& c,SurfaceStep& state,double moved,const co2::Result* estimate=nullptr);
+    static bool finish(Column& c,SurfaceStep& state,double moved,const co2::Result* estimate=nullptr,
+                       const Column* originalOptics=nullptr);
 
     // One workspace per simulation, outside World, saves and snapshots.
     struct Hybrid {
-        static constexpr unsigned limit=co2::tileCapacity;
+        const unsigned limit;
         struct Slot {
             Deferred last;
             Pending step;
             std::optional<ir::Radiation> light;
             std::optional<soil::Medium> bed;
             unsigned index=0;
-            bool used=false,reset=false,trial=false,optics=false;
+            bool used=false,reset=false,trial=false,optics=false,traces=false;
         };
         struct Scratch {
-            Slot slots[limit];
-            Column trial[limit];
-            co2::Input input[limit];
-            co2::Result results[limit];
-            down::Input atmosphere[limit];
-            down::Result light[limit];
-            thermalgpu::Input material[limit];
-            thermalgpu::Result heat[limit];
-            horizontal::Input donor[limit];
+            std::unique_ptr<Slot[]> slots;
+            std::unique_ptr<Column[]> trial;
+            std::unique_ptr<co2::Input[]> input;
+            std::unique_ptr<co2::Result[]> results;
+            std::unique_ptr<down::Input[]> atmosphere;
+            std::unique_ptr<spectral::Input[]> composition;
+            std::unique_ptr<spectral::Trace[]> trace;
+            std::unique_ptr<down::Result[]> light;
+            std::unique_ptr<thermalgpu::Input[]> material;
+            std::unique_ptr<thermalgpu::Result[]> heat;
+            std::unique_ptr<horizontal::Input[]> donor;
+            std::unique_ptr<double[]> temperatures,saturation;
+            size_t bytes=0;
+            template<class T> void allocate(std::unique_ptr<T[]>& array,unsigned n) {
+                array.reset(new T[n]);
+                bytes+=n*sizeof(T);
+            }
+            Scratch(unsigned n,const co2::Backend& device) {
+                allocate(slots,n);
+                allocate(trial,n);
+                allocate(input,n);
+                allocate(results,n);
+                if(device.spectraOnDevice()) {
+                    allocate(composition,n);
+                    allocate(trace,n);
+                } else allocate(atmosphere,n);
+                allocate(light,n);
+                allocate(material,n);
+                allocate(heat,n);
+                allocate(donor,n);
+                if(device.saturationOnDevice()) {
+                    allocate(temperatures,n*layerCount);
+                    allocate(saturation,n*layerCount);
+                }
+            }
         };
         std::unique_ptr<horizontal::Result[]> winds;
         co2::Backend& backend;
@@ -180,10 +208,14 @@ struct Climate {
         unsigned active=0,accepted=0;
         uint64_t batches=0;
         explicit Hybrid(co2::Backend& device,co2::Status initial=co2::Status::ready)
-            :backend(device),status(initial) {
+            :limit(std::min(unsigned(cellCount),device.capacity())),backend(device),status(initial) {
             if(status==co2::Status::ready) {
-                work.reset(new(std::nothrow) Scratch);
-                if(!work) status=co2::Status::memory;
+                if(!limit || (device.spectraOnDevice() && !(device.pipeline() && device.resident()))) {
+                    status=co2::Status::invalid;
+                    return;
+                }
+                try { work=std::make_unique<Scratch>(limit,device); }
+                catch(const std::bad_alloc&) { status=co2::Status::memory; }
             }
         }
         void complete(Climate& planet,unsigned base,unsigned size);

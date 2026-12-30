@@ -195,7 +195,8 @@ bool Climate::accept(const Column& c,const SurfaceStep& state,double moved,
     return space>=0. && fabs(space-r.space)<=maxFlux;
 }
 
-bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result* estimate) {
+bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result* estimate,
+                     const Column* originalOptics) {
     auto& lw=state.lw;
     auto& base=c.layers.front();
     const auto& phase=state.phase;
@@ -206,7 +207,13 @@ bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result
     bool phases=false;
     const bool separate=state.separate;
     const double pressure=phase.mass*gravity-gravity*moved;
-    if(!used) solved=surface(c,phase,moved,separate,state.share,&phases);
+    if(!used) {
+        // A rejected resident prediction has no CPU copy of the spectrum.
+        // Use the unmodified column, before soil and atmospheric transport.
+        if(originalOptics)
+            lw.absorptance=ir::Radiation(*originalOptics,Mixture(originalOptics->gas)).absorptance;
+        solved=surface(c,phase,moved,separate,state.share,&phases);
+    }
     const auto& waterFlux=solved.water;
     const double next=solved.temperature;
     const double eroded=fmax(0.,-waterFlux.frost-c.ice);

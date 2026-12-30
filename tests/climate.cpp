@@ -3,6 +3,7 @@
 #include "../src/view/maps.hpp"
 #include "geology.hpp"
 #include "co2.hpp"
+#include "cuda_driver.hpp"
 #include "thermal.hpp"
 #include <cassert>
 #include <chrono>
@@ -473,6 +474,9 @@ int main() {
     testco2::Device compute;
     assert(compute.init(true)==co2::Status::ready);
     Climate::Hybrid hybrid(compute);
+    cuda::Pipeline<cuda::HostDriver> cudaHost;
+    Climate::Hybrid cudaBatch(cudaHost,cudaHost.init());
+    World cudaSeason=w;
     for(int season=0;season<4;++season) {
         w.nextSeason();
         accelerated.nextSeason(&hybrid);
@@ -480,6 +484,12 @@ int main() {
         compare(accelerated.climate.budget(),initial);
         checkAccounts(accelerated);
         compareSeason(w,accelerated);
+        cudaSeason.nextSeason(&cudaBatch);
+        assert(cudaBatch.status==co2::Status::ready && cudaBatch.batches);
+        compare(cudaSeason.climate.budget(),initial);
+        checkAccounts(cudaSeason);
+        std::puts("CUDA seasonal kernels on host");
+        compareSeason(w,cudaSeason);
         const auto balance=w.climate.budget();
         compare(balance,initial);
         // Replay at the fastest continuous speed (one hour per update) up
@@ -490,10 +500,13 @@ int main() {
         for(unsigned j=0;continuous.ticks<w.ticks;++j) {
             const auto remaining=w.ticks-continuous.ticks;
             if(j%256==0 || remaining<=600) {
-                auto replay=continuous;
+                auto replay=continuous,cudaReplay=continuous;
+                cudaReplay.integratePart(remaining,false,&cudaBatch);
                 replay.integratePart(remaining,false,&hybrid);
                 continuous.integratePart(remaining,false);
                 testco2::compareColumns(continuous,replay,true);
+                testco2::compareColumns(continuous,cudaReplay,true);
+                assert(cudaBatch.status==co2::Status::ready);
                 assert(hybrid.status==co2::Status::ready);
             } else continuous.integratePart(remaining,false);
         }

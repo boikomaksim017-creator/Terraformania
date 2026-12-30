@@ -314,16 +314,22 @@ inline void clouds(Column& c,double dt) {
 }
 // Remapping can carry moist air into a colder level. Re-equilibrate
 // supersaturated volumes, including pressure and latent heating.
-inline void equilibrate(Column& c) {
+inline void equilibrateRemapped(Column& c,const double* first=nullptr) {
     for(int pass=0;pass<6;++pass) {
-        remap(c.layers);
+        if(pass) remap(c.layers);
         double pressure=0.;
         for(auto& l:c.layers) pressure+=Mixture(l.gas).pressure();
         bool changed=false;
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
             const double p=pressure*sigmaGrid.mid[j];
-            if(p*Mixture(l.gas).fraction(l.gas[Vapour],Vapour)>saturationPa(l.temperature)*(1.+1.e-7)) {
+            const double pv=p*Mixture(l.gas).fraction(l.gas[Vapour],Vapour);
+            // Only the first set of temperatures is current. Resolve the
+            // phase decision on the CPU near the supersaturation boundary.
+            double sat=pass==0 && first ? first[j] : saturationPa(l.temperature);
+            if(pass==0 && first && (!(sat>0.) || !std::isfinite(sat) ||
+                    fabs(pv-sat*(1.+1.e-7))<=1.e-10*sat)) sat=saturationPa(l.temperature);
+            if(pv>sat*(1.+1.e-7)) {
                 condense(l,p);
                 changed=true;
             }
@@ -331,5 +337,9 @@ inline void equilibrate(Column& c) {
         if(!changed) break;
     }
     c.collectAir();
+}
+inline void equilibrate(Column& c) {
+    remap(c.layers);
+    equilibrateRemapped(c);
 }
 } // namespace mars::vertical

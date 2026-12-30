@@ -39,7 +39,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Build Mars and tests with MSVC x64
+      - name: Compile CUDA kernels, build with MSVC x64 and verify embedded PTX
+        env:
+          MARS_CUDA: '1'
         shell: cmd
         run: call ci\build.cmd
 

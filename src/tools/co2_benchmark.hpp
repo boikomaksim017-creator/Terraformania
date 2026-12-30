@@ -1,6 +1,7 @@
 #pragma once
 #include "../sim/core/world.hpp"
 #include "../compute/d3d11/co2_d3d.hpp"
+#include "../compute/cuda/driver.hpp"
 #include "../render/d3d.hpp"
 #include <future>
 #include <thread>
@@ -10,28 +11,33 @@ namespace mars::co2 {
 // Identical initial worlds, MSVC parallel column loop, timed AFTER warm-up.
 // A second pair measures a 1080p offscreen frame concurrently with physics.
 // The frame reads the previous snapshot, never the world being advanced.
-inline bool benchmark(std::ostream& report,bool warp) {
+inline bool benchmark(std::ostream& report,bool warp,bool nvidia=false) {
     using Clock=std::chrono::steady_clock;
     auto elapsed=[](Clock::time_point t) {
         return std::chrono::duration<double,std::milli>(Clock::now()-t).count();
     };
     DirectCompute gpu;
-    const auto status=gpu.init(warp);
+    cuda::Device accelerator;
+    const auto status=nvidia ? accelerator.init() : gpu.init(warp);
     if(status!=Status::ready) {
-        report<<"DirectCompute недоступен. Код состояния "<<int(status)<<".\n";
+        report<<(nvidia ? "CUDA" : "DirectCompute")<<" недоступен. Код состояния "<<int(status)<<".\n";
+        if(nvidia) report<<accelerator.driver.operation<<" "<<accelerator.driver.error<<"\n";
         return false;
     }
-    Climate::Hybrid batch(gpu);
+    Backend& backend=nvidia ? static_cast<Backend&>(accelerator) : static_cast<Backend&>(gpu);
+    Climate::Hybrid batch(backend);
     DirectRenderer renderer;
     if(!batch.work || !renderer.init(nullptr,warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE))
         return false;
     char name[512]{};
     WideCharToMultiByte(CP_UTF8,0,gpu.adapter,-1,name,sizeof(name),nullptr,nullptr);
-    report<<"\n### Колонки атмосферы, грунт, лёд и горизонтальный перенос · "<<(warp ? "WARP, программная проверка" : "аппаратный DirectCompute")
-          <<"\n\n"<<name<<" · логических процессоров "<<std::thread::hardware_concurrency()
-          <<" · "<<cellCount<<" ячеек · шаг 3600 с · FP64, на устройстве FP32 с проверкой на CPU.\n\n"
-          <<"Буферы Direct3D со staging, байт — "<<DirectCompute::bufferBytes
-          <<". Рабочая память CPU, байт — "<<(sizeof(Climate::Hybrid::Scratch)+cellCount*sizeof(horizontal::Result)+DirectCompute::mirrorBytes)<<".\n\n"
+    const auto memory=nvidia ? accelerator.bufferBytes : gpu.bufferBytes;
+    const auto mirror=nvidia ? accelerator.mirrorBytes : gpu.mirrorBytes;
+    report<<"\n### Колонки атмосферы, грунт, лёд и горизонтальный перенос · "<<(nvidia ? "CUDA" : warp ? "WARP, программная проверка" : "аппаратный DirectCompute")
+          <<"\n\n"<<(nvidia ? accelerator.driver.adapter : name)<<" · логических процессоров "<<std::thread::hardware_concurrency()
+          <<" · "<<cellCount<<" ячеек · шаг 3600 с · балансы FP64, локальные прогнозы с проверкой на CPU.\n\n"
+          <<"Буферы устройства, байт — "<<memory
+          <<". Рабочая память CPU, байт — "<<(sizeof(*batch.work)+batch.work->bytes+cellCount*sizeof(horizontal::Result)+mirror)<<".\n\n"
           <<"По 20 шагов после трёх разогревочных. Кадр 1920 × 1080 включает чтение изображения без вывода на экран. "
           <<"Время шейдеров по меткам устройства может перекрываться с подготовкой грунта на CPU. Ожидание учитывает блокировку при чтении результатов.\n\n"
           <<"| Режим | Измерение | Медиана | P95 |\n|---|---|---:|---:|\n";
@@ -101,14 +107,14 @@ inline bool benchmark(std::ostream& report,bool warp) {
                 if(v.empty()) return;
                 std::sort(v.begin(),v.end());
                 const size_t n=v.size();
-                report<<"| "<<(k ? (warp ? "CPU + WARP" : "CPU + GPU") : "CPU")
+                report<<"| "<<(k ? (nvidia ? "CPU + CUDA" : warp ? "CPU + WARP" : "CPU + GPU") : "CPU")
                       <<(draw ? ", с кадром" : ", без кадра")<<" | "<<label<<" | "
                       <<(v[(n-1)/2]+v[n/2])*.5<<" | "<<v[(95*n+99)/100-1]<<" |\n";
             };
             auto& s=series[k];
             line("Полный шаг, мс",s.step); line("Кадр, мс",s.frame);
             line("Подача данных, мс",s.upload); line("Ожидание, мс",s.wait);
-            line("Копирование в RAM, мс",s.read); line("Шейдер, мс",s.compute);
+            line("Копирование в RAM, мс",s.read); line("Вычисления на устройстве, мс",s.compute);
             line("Проходы",s.passes);
             line("На устройство, байт",s.uploadBytes); line("С устройства, байт",s.download);
             line("Пропущено неизменённых данных, байт",s.skipped);

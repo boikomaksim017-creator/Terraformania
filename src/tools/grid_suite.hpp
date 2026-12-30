@@ -82,7 +82,7 @@ struct Log {
 
 // Only one world in memory at a time. Capture output from the actual
 // standalone binary, including all diagnostics before a possible failure.
-inline DWORD measure(const fs::path& image,bool warp,Log& log) {
+inline DWORD measure(const fs::path& image,bool warp,bool cudaOnly,Log& log) {
     SECURITY_ATTRIBUTES inheritable{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};
     Handle input(CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
                               &inheritable,OPEN_EXISTING,0,nullptr));
@@ -96,7 +96,7 @@ inline DWORD measure(const fs::path& image,bool warp,Log& log) {
     start.hStdInput=input.value;
     start.hStdOutput=start.hStdError=writer.value;
     PROCESS_INFORMATION process{};
-    auto cmd=L"\""+image.wstring()+L"\" --bench "+(warp ? L"--column-warp" : L"--column-gpu");
+    auto cmd=L"\""+image.wstring()+L"\" --bench "+(warp ? L"--column-warp" : cudaOnly ? L"--column-cuda" : L"--column-all");
     if(!CreateProcessW(image.c_str(),cmd.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&start,&process)) {
         const DWORD error=GetLastError();
         log.print("Не удалось запустить "+utf8(image.filename().wstring())+
@@ -129,7 +129,7 @@ inline std::string cpu() {
     return model;
 }
 
-inline int suite(bool all,bool warp) try {
+inline int suite(bool all,bool warp,bool cudaOnly) try {
     const auto exe=executable();
     Log log(exe);
     const auto path=utf8(log.path.wstring());
@@ -141,7 +141,8 @@ inline int suite(bool all,bool warp) try {
               "  |  Потоков  "+std::to_string(std::thread::hardware_concurrency())+
               "  |  ОЗУ, МиБ  "+std::to_string(memory.ullTotalPhys/1048576)+"\r\n");
     log.print(warp ? "WARP выполняется программно. Ускорение видеокарты не измеряется.\r\n"
-                   : "Сравнение CPU и CPU + аппаратный GPU (DirectCompute).\r\n");
+                   : cudaOnly ? "Сравнение CPU и CPU + CUDA (NVIDIA).\r\n"
+                   : "Сравнение CPU, CPU + DirectCompute (GPU) и CPU + CUDA (NVIDIA).\r\n");
     log.print("Шаг 1 час. Прогрев 3 шага, замер 20 шагов. Время в мс. Меньше — быстрее.\r\n"
               "В строках RESULT коэффициент ratio равен отношению медиан CPU и гибридного режима.\r\n"
               "Значение выше 1 означает ускорение. Большие сетки могут занять несколько минут.\r\n");
@@ -152,7 +153,7 @@ inline int suite(bool all,bool warp) try {
         const auto image=all ? exe.parent_path()/(std::wstring(L"Mars-")+sizes[i]+L".exe") : exe;
         log.print("\r\n["+std::to_string(i+1)+"/"+std::to_string(total)+"]  "+
                   utf8(image.filename().wstring())+"\r\n");
-        const auto status=measure(image,warp,log);
+        const auto status=measure(image,warp,cudaOnly,log);
         if(!status) ++completed;
         else log.print("Сравнение не завершено. Код "+std::to_string(status)+"\r\n");
     }
@@ -165,10 +166,10 @@ inline int suite(bool all,bool warp) try {
     return 1;
 }
 
-inline int launch(bool all,bool warp,bool interactive) {
+inline int launch(bool all,bool warp,bool interactive,bool cudaOnly=false) {
     const auto codePage=GetConsoleOutputCP();
     if(codePage) SetConsoleOutputCP(CP_UTF8);
-    const int status=suite(all,warp);
+    const int status=suite(all,warp,cudaOnly);
     DWORD processes[2]{};
     DWORD inputMode=0;
     if(interactive && GetConsoleProcessList(processes,2)==1 &&

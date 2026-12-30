@@ -24,6 +24,7 @@ void Climate::Hybrid::complete(Climate& planet,unsigned base,unsigned size) {
     active+=n;
     const auto& sites=grid();
     const bool pipeline=backend.pipeline();
+    const bool spectralPass=backend.spectraOnDevice();
     auto each=[&](auto fn) {
         visit(tile,size,[&](Column& c) {
             const unsigned i=unsigned(&c-tile);
@@ -33,10 +34,19 @@ void Climate::Hybrid::complete(Climate& planet,unsigned base,unsigned size) {
     };
     if(pipeline) {
         each([&](Column& c,Slot& s,unsigned,unsigned j) {
-            s.light.emplace(c,Mixture(c.gas));
-            down::pack(c,*s.light,s.last.seconds,w.atmosphere[j]);
+            if(spectralPass) {
+                s.light.emplace();
+                s.traces=spectral::pack(c,s.last.seconds,w.composition[j],w.trace[j]);
+            } else {
+                s.light.emplace(c,Mixture(c.gas));
+                down::pack(c,*s.light,s.last.seconds,w.atmosphere[j]);
+            }
         });
-        status=backend.beginDown(w.atmosphere,w.light,n,times);
+        if(spectralPass) {
+            const bool extra=std::any_of(w.slots.get(),w.slots.get()+size,
+                [](const Slot& s) { return s.last.seconds && s.traces; });
+            status=backend.beginSpectral(w.composition.get(),extra ? w.trace.get() : nullptr,w.light.get(),n,times);
+        } else status=backend.beginDown(w.atmosphere.get(),w.light.get(),n,times);
         if(status==co2::Status::ready) {
             // The context has queued the copy. Build soil conductances and
             // pack rock and ice state before waiting on the staging buffer.
@@ -62,14 +72,14 @@ void Climate::Hybrid::complete(Climate& planet,unsigned base,unsigned size) {
             });
             for(unsigned i=0;i<size;++i)
                 if(w.slots[i].last.seconds && !w.slots[i].optics) status=co2::Status::invalid;
-            if(status==co2::Status::ready) status=backend.thermal(w.material,w.heat,n,times);
+            if(status==co2::Status::ready) status=backend.thermal(w.material.get(),w.heat.get(),n,times);
         }
     }
     const auto ready=co2::Status::ready;
     auto reference=[&](Column& c,Slot& s,unsigned i) {
         const auto& d=s.last;
-        // Preserve the optical coefficients computed before submission.
-        // Fall back to the FP64 sweep without rebuilding the gas spectrum.
+        // Only a host spectrum can be reused after a failed submission.
+        if(spectralPass) s.light.reset();
         if(s.light) {
             s.light->beam={};
             s.light->heating={};
@@ -97,8 +107,8 @@ void Climate::Hybrid::complete(Climate& planet,unsigned base,unsigned size) {
             if(!s.trial) reference(c,s,i);
             pack(s.trial ? w.trial[j] : c,*s.step,w.input[j],backend.resident());
         });
-        status=pipeline ? backend.columns(w.input,w.results,n,times)
-                        : backend.dispatch(w.input,w.results,n,times);
+        status=pipeline ? backend.columns(w.input.get(),w.results.get(),n,times)
+                        : backend.dispatch(w.input.get(),w.results.get(),n,times);
         if(status==ready) {
             ++batches;
             for(unsigned j=0;j<n;++j)
@@ -114,7 +124,8 @@ void Climate::Hybrid::complete(Climate& planet,unsigned base,unsigned size) {
         const auto& q=s.step->phase;
         const double moved=q.solve(r ? r->interval : co2::none,&certified);
         Column& target=s.trial ? w.trial[j] : c;
-        s.used=finish(target,*s.step,moved,(!q.search || certified) ? r : nullptr);
+        s.used=finish(target,*s.step,moved,(!q.search || certified) ? r : nullptr,
+                      spectralPass && s.trial ? &c : nullptr);
         if(s.trial) c=target;
         c.observe(c.nearAir,s.reset);
     });
@@ -141,7 +152,7 @@ bool Climate::Hybrid::transport(const std::vector<Column>& cells,double rate,dou
             const unsigned i=base+j;
             weights[i]=horizontal::pack(cells[i],sites[i].elevation,rate,work->donor[j]);
         }
-        status=backend.horizontal(work->donor,winds.get()+base,n,times);
+        status=backend.horizontal(work->donor.get(),winds.get()+base,n,times);
         if(status==co2::Status::ready) for(unsigned j=0;j<n;++j)
             if(!winds[base+j].valid()) { status=co2::Status::invalid; break; }
     }
@@ -238,7 +249,7 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         c.sunlight=c.pending=0.;
     };
     while(base<cellCount) {
-        const unsigned tileSize=batch ? std::min(Hybrid::limit,cellCount-base) : cellCount-base;
+        const unsigned tileSize=batch ? std::min(batch->limit,cellCount-base) : cellCount-base;
         visit(cells.data()+base,tileSize,solve);
         if(batch) {
             batch->complete(*this,base,tileSize);
@@ -277,7 +288,12 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         for(double& v:global[j].gas) v*=rate/areaSum;
     }
     std::vector<double> escaped(cellCount);
-    auto circulate=[&](Column& c) {
+    auto balance=[&](Column& c,const double* saturation) {
+        const int i=int(&c-cells.data());
+        vertical::equilibrateRemapped(c,saturation);
+        c.observe(c.nearAir,midnight[i%gridW] && !(average && !caveCells()[i].empty()));
+    };
+    auto circulate=[&](Column& c,double* temperatures) {
         const int i=int(&c-cells.data());
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
@@ -292,10 +308,29 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         top-=previous*escape;
         escaped[i]=(previous-top)*sites[i].area;
         c.meter.escape+=(previous-top)*gases[O2].cp*c.layers.back().temperature;
-        vertical::equilibrate(c);
-        c.observe(c.nearAir,midnight[i%gridW] && !(average && !caveCells()[i].empty()));
+        vertical::remap(c.layers);
+        if(temperatures) {
+            for(int j=0;j<layerCount;++j) temperatures[j]=c.layers[j].temperature;
+        } else balance(c,nullptr);
     };
-    visit(cells.data(),cellCount,circulate);
+    if(winds && batch->backend.saturationOnDevice()) {
+        auto& w=*batch->work;
+        for(unsigned start=0;start<cellCount;start+=batch->limit) {
+            auto* tile=cells.data()+start;
+            const auto count=std::min(batch->limit,cellCount-start);
+            const auto ready=co2::Status::ready;
+            visit(tile,count,[&](Column& c) {
+                circulate(c,batch->status==ready ? w.temperatures.get()+(&c-tile)*layerCount : nullptr);
+            });
+            if(batch->status!=ready) continue;
+            batch->status=batch->backend.equilibrium(w.temperatures.get(),w.saturation.get(),count,batch->times);
+            // Never replay the exchange or escape if the device failed.
+            visit(tile,count,[&](Column& c) {
+                balance(c,batch->status==ready ? w.saturation.get()+(&c-tile)*layerCount : nullptr);
+            });
+        }
+        if(batch->status!=co2::Status::ready) { batch->work.reset(); batch->winds.reset(); }
+    } else visit(cells.data(),cellCount,[&](Column& c) { circulate(c,nullptr); });
     double removed=0.;
     for(double amount:escaped) removed+=amount;
     history.escaped+=removed;

@@ -1,0 +1,2 @@
+# Build only, Windows x64. https://pypi.org/project/nvidia-cuda-nvrtc-cu12/12.4.127/#files
+nvidia-cuda-nvrtc-cu12==12.4.127 --hash=sha256:a961b2f1d5f17b14867c619ceb99ef6fcec12e46612711bcec78eb05068a60ec

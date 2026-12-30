@@ -5,6 +5,7 @@
 #include <cstring>
 
 namespace mars::ir {
+constexpr double diffusivity=1.66, avogadro=6.02214076e23;
 constexpr double sigma=5.670374419e-8, emissivity=.95;
 constexpr int bands=12, points=16, knots=6;
 constexpr double edges[]={0,250,450,550,620,690,760,900,1100,1250,1450,1800,2500};
@@ -86,7 +87,6 @@ const Tables& tables();
 using Slabs=std::array<Spectrum,layerCount>;
 inline Slabs absorption(const Column& c,const Mixture& mix) {
     Slabs depth{};
-    constexpr double diffusivity=1.66, avogadro=6.02214076e23;
     const auto& grid=sigmaGrid;
     for(int i=0;i<8;++i) {
         const Gas id=lineGas[i];
@@ -139,6 +139,8 @@ struct Radiation {
     double down=0.,space=0.;
     std::array<double,layerCount> heating{};
     double toGround() const { return emissivity*down; }
+    // The device may own the optical coefficients until the upward pass.
+    Radiation():absorptance{} {}
     Radiation(const Column& c,const Mixture& mix):absorptance(absorption(c,mix)) {
         for(auto& row:absorptance) for(auto& a:row) a=1.-exp(-a);
     }

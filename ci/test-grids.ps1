@@ -23,7 +23,7 @@ function Invoke-GridBenchmark([string]$name, [string]$option, [switch]$ExpectFai
 function Test-GridReport([string]$path, [string[]]$expected, [int]$total) {
     $utf8 = [Text.UTF8Encoding]::new($false, $true)
     $text = $utf8.GetString([IO.File]::ReadAllBytes($path)).TrimStart([char]0xfeff)
-    if ($text -cmatch 'GPU step_ms|GPU_ms=') { throw "WARP reported as hardware in $path" }
+    if ($text -cmatch 'GPU step_ms|GPU_ms=|CUDA step_ms|CUDA_ms=') { throw "WARP reported as hardware in $path" }
     $number = '[0-9]+(?:\.[0-9]+)?'
     foreach ($mode in 'CPU','WARP') {
         $rows = [regex]::Matches($text, "$mode step_ms n=20 median=($number) p95=($number)\b")
@@ -69,8 +69,15 @@ try {
     if ($hardware -cnotmatch 'CPU step_ms n=20' -or $hardware -cmatch 'WARP step_ms') {
         throw 'Missing CPU result or implicit WARP fallback'
     }
+    if ($hardware -cmatch 'CUDA unavailable') {
+        if ($hardware -cmatch 'CUDA step_ms|CUDA_ms=|operation=PTX') {
+            throw 'False CUDA timing or missing embedded PTX'
+        }
+    } elseif ($hardware -cnotmatch 'RESULT 120x60 CPU_ms=[0-9.]+ CUDA_ms=') {
+        throw 'Missing CUDA result or failure diagnostics'
+    }
     if ($hardware -match 'Microsoft Basic Render Driver|GPU unavailable') {
-        if ($hardware -cnotmatch 'GPU unavailable' -or $hardware -cnotmatch 'Код 3\b' -or
+        if ($hardware -cnotmatch 'GPU unavailable' -or ($hardware -cnotmatch 'Код 3\b' -and $hardware -cmatch 'CUDA unavailable') -or
             $hardware -cmatch 'GPU step_ms|GPU_ms=') { throw 'Software adapter timed as physical GPU' }
     } elseif ($hardware -cnotmatch 'RESULT 120x60 CPU_ms=[0-9.]+ GPU_ms=') {
         throw 'Missing hardware timing'

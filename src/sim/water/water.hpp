@@ -1,32 +1,16 @@
 #pragma once
 #include "../soil/strata.hpp"
+#include "saturation.hpp"
 
 // Pure H2O. All pressures are absolute Pa, temperatures K. The common
 // sensible heat reference of ice and vapour is retained for old worlds.
 // See data/WATER.md for coefficients, applicability and approximations.
 namespace mars::water {
-constexpr double triple=273.16,pt=611.657,critical=647.096,pc=22.064e6;
 constexpr double fusion=333550.,cp=4180.,extra=cp-soil::waterCp,rho=1000.;
 constexpr double sublimation=2834000.;
 inline double melt(double pressure) { return triple-7.42e-8*(pressure-pt); }
 // Enthalpy of liquid above the same mass of ice at t.
 inline double offset(double t) { return fusion+extra*(t-triple); }
-constexpr double coldLimit=110.,iceA=9.550426,iceB=5723.265,iceC=3.53068,iceD=.00728332;
-inline double sat(double t) {
-    if(!(t>0.)) return 0.;
-    if(t<triple) {
-        if(t<coldLimit) { // IAPWS sublimation release
-            const double x=t/triple;
-            return pt*exp((-21.2144006*pow(x,.003333333333)+27.3203819*pow(x,1.20666667)
-                -6.10598130*pow(x,1.70333333))/x);
-        }
-        return exp(iceA-iceB/t+iceC*log(t)-iceD*t);
-    }
-    if(t>=critical) return INFINITY;
-    const double x=1.-t/critical,y=sqrt(x);
-    return pc*exp(critical/t*x*(-7.85951783+1.84408259*y+x*x*(-11.7866497+
-         22.6807411*y+x*(-15.9618719+1.80122502*pow(x,3.5)))));
-}
 inline double boiling(double p) {
     if(p<pt || p>=pc) return NAN;
     double lo=triple,hi=critical;

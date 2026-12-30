@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cmath>
 
+namespace mars::spectral { struct Input; struct Trace; }
 namespace mars::down { struct Input; struct Result; }
 namespace mars::thermalgpu { struct Input; struct Result; }
 namespace mars::horizontal { struct Input; struct Result; }
@@ -64,6 +65,15 @@ struct Times {
 };
 struct Backend {
     virtual ~Backend()=default;
+    virtual unsigned capacity() const noexcept { return tileCapacity; }
+    virtual bool spectraOnDevice() const noexcept { return false; }
+    virtual Status beginSpectral(const spectral::Input*,const spectral::Trace*,down::Result*,unsigned,Times&) noexcept {
+        return Status::unavailable;
+    }
+    virtual bool saturationOnDevice() const noexcept { return false; }
+    virtual Status equilibrium(const double*,double*,unsigned,Times&) noexcept {
+        return Status::unavailable;
+    }
     virtual bool pipeline() const noexcept { return false; }
     // beginDown borrows its output until endDown. No other dispatch may
     // use this device while the readback is outstanding.

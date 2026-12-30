@@ -4,6 +4,7 @@
 #include "../platform/resources.hpp"
 #ifdef _WIN32
 #include "../compute/d3d11/co2_d3d.hpp"
+#include "../compute/cuda/driver.hpp"
 #include "grid_suite.hpp"
 #endif
 #include <chrono>
@@ -112,7 +113,7 @@ Timing run(const char* mode,bool bench,Reference* reference,Climate::Hybrid* hyb
     std::printf("%s  |  Подготовка мира и проверка первого часа\n",mode);
     World world;
     const auto initial=world.climate.budget();
-    constexpr unsigned tiles=(cellCount+Climate::Hybrid::limit-1)/Climate::Hybrid::limit;
+    const unsigned tiles=hybrid ? (cellCount+hybrid->limit-1)/hybrid->limit : 0;
     auto step=[&] {
         const auto before=hybrid ? hybrid->batches : 0;
         world.integrate(600,false,hybrid);
@@ -174,16 +175,20 @@ int main(int argc,char** argv) try {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     bool bench=false,hybrid=false,geometry=false;
 #ifdef _WIN32
-    bool warp=false,cpuOnly=false;
+    bool warp=false,cpuOnly=false,direct=false,nvidia=false;
 #endif
     for(int i=1;i<argc;++i) {
         if(!std::strcmp(argv[i],"--bench")) bench=true;
         else if(!std::strcmp(argv[i],"--geometry")) geometry=true;
 #ifdef _WIN32
         else if(!hybrid && !std::strcmp(argv[i],"--cpu")) cpuOnly=true;
-        else if(!cpuOnly && !hybrid && (!std::strcmp(argv[i],"--column-gpu") || !std::strcmp(argv[i],"--column-warp"))) {
-            hybrid=true;
+        else if(!cpuOnly && !hybrid) {
+            const bool all=!std::strcmp(argv[i],"--column-all");
             warp=!std::strcmp(argv[i],"--column-warp");
+            direct=warp || all || !std::strcmp(argv[i],"--column-gpu");
+            nvidia=all || !std::strcmp(argv[i],"--column-cuda");
+            require(direct || nvidia,"unsupported grid option");
+            hybrid=true;
         }
 #endif
         else throw std::invalid_argument("unsupported grid option");
@@ -196,31 +201,55 @@ int main(int argc,char** argv) try {
     [[maybe_unused]] const auto cpu=run("CPU",bench,hybrid ? &reference : nullptr);
 #ifdef _WIN32
     if(hybrid) {
-        mars::co2::DirectCompute device;
-        const auto status=device.init(warp);
-        if(status!=mars::co2::Status::ready) {
-            std::fprintf(stderr,"%s unavailable adapter=%s status=%d\n",
-                         warp ? "WARP" : "GPU",mars::bench::utf8(device.adapter).c_str(),int(status));
-            std::fprintf(stderr,"%s недоступен. Результат CPU сохранён.\n",
-                         warp ? "WARP" : "Аппаратный GPU");
-            return 3;
+        bool measured=false,failed=false;
+        auto measure=[&](auto& device,const char* mode,const char* adapter) {
+            mars::Climate::Hybrid batch(device);
+            require(bool(batch.work),"no hybrid workspace");
+            std::printf("mode=%s tile_capacity=%u scratch_bytes=%zu mirror_bytes=%zu winds_bytes=%zu "
+                        "device_buffers_bytes=%zu adapter=%s\n",mode,batch.limit,batch.work->bytes+sizeof(*batch.work),
+                        size_t(device.mirrorBytes),mars::cellCount*sizeof(mars::horizontal::Result),
+                        size_t(device.bufferBytes),adapter);
+            const auto accelerated=run(mode,bench,&reference,&batch);
+            if(bench) {
+                const double ratio=cpu.median/accelerated.median;
+                std::printf("RESULT %dx%d CPU_ms=%.3f %s_ms=%.3f ratio=%.4f CPU_p95_ms=%.3f %s_p95_ms=%.3f\n",
+                            mars::gridW,mars::gridH,cpu.median,mode,accelerated.median,ratio,cpu.p95,mode,accelerated.p95);
+                std::printf("Медиана шага CPU %.2f мс, CPU + %s %.2f мс. "
+                            "Время шага изменилось на %+.1f %%\n",
+                            cpu.median,mode,accelerated.median,100.*(1./ratio-1.));
+            }
+            measured=true;
+        };
+        // One accelerator at a time. A failed implementation must not
+        // suppress the independent run or be timed as CPU fallback.
+        if(direct) try {
+            mars::co2::DirectCompute device;
+            const auto status=device.init(warp);
+            const auto adapter=mars::bench::utf8(device.adapter);
+            const auto* mode=warp ? "WARP" : "GPU";
+            if(status==mars::co2::Status::ready) measure(device,mode,adapter.c_str());
+            else std::fprintf(stderr,"%s unavailable adapter=%s status=%d\n",mode,adapter.c_str(),int(status));
+        } catch(const std::exception& e) {
+            failed=true;
+            std::fprintf(stderr,"DirectCompute: %s\n",e.what());
         }
-        mars::Climate::Hybrid batch(device);
-        require(bool(batch.work),"no hybrid workspace");
-        std::printf("tile_capacity=%u scratch_bytes=%zu mirror_bytes=%u winds_bytes=%zu "
-                    "device_buffers_bytes=%u adapter=%s\n",batch.limit,sizeof(*batch.work),
-                    device.mirrorBytes,mars::cellCount*sizeof(mars::horizontal::Result),
-                    device.bufferBytes,mars::bench::utf8(device.adapter).c_str());
-        const auto* mode=warp ? "WARP" : "GPU";
-        const auto accelerated=run(mode,bench,&reference,&batch);
-        if(bench) {
-            const double ratio=cpu.median/accelerated.median;
-            std::printf("RESULT %dx%d CPU_ms=%.3f %s_ms=%.3f ratio=%.4f CPU_p95_ms=%.3f %s_p95_ms=%.3f\n",
-                        mars::gridW,mars::gridH,cpu.median,mode,accelerated.median,ratio,cpu.p95,mode,accelerated.p95);
-            std::printf("Медиана шага CPU %.2f мс, CPU + %s %.2f мс. "
-                        "Время шага изменилось на %+.1f %%\n",
-                        cpu.median,mode,accelerated.median,100.*(1./ratio-1.));
+        if(nvidia) {
+            mars::cuda::Device device;
+            const auto& d=device.driver;
+            try {
+                const auto status=device.init();
+                std::printf("CUDA adapter=%s driver_api=%d compute_capability=%d status=%d\n",
+                            d.adapter,d.version,d.capability,int(status));
+                if(status==mars::co2::Status::ready) measure(device,"CUDA",d.adapter);
+                else std::fprintf(stderr,"CUDA unavailable operation=%s error=%d. Замеры CPU сохранены.\n",
+                                  d.operation,d.error);
+            } catch(const std::exception& e) {
+                failed=true;
+                std::fprintf(stderr,"CUDA: %s operation=%s error=%d\n",e.what(),d.operation,d.error);
+            }
         }
+        if(failed) return 1;
+        if(!measured) return 3;
     }
 #endif
     return 0;

@@ -50,7 +50,7 @@ function Wait-MarsTitle([string]$match, [int]$seconds = 20, [switch]$regex) {
 $prior = $env:LOCALAPPDATA
 try {
     $env:LOCALAPPDATA = $profileRoot
-    foreach ($mode in 'default','--warp','--cpu','--cpu --column-warp') {
+    foreach ($mode in 'default','--warp','--cpu','--cpu --column-warp','--cpu --column-cuda') {
         $params = @{FilePath=$exe; WorkingDirectory=(Split-Path $exe); WindowStyle='Normal'; PassThru=$true}
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
@@ -69,6 +69,8 @@ try {
                 Send-MarsKey 0x78 # restore before comparing the save below
                 Wait-MarsTitle 'Загружено'
                 Wait-MarsTitle 'Физика WARP 0/0'
+            } elseif ($mode -eq '--cpu --column-cuda') {
+                Wait-MarsTitle 'Физика (CPU \(CUDA, |CUDA )' -regex
             } else { Wait-MarsTitle 'Физика CPU' }
             Send-MarsKey 0x30 # planet statistics
             Wait-MarsTitle 'Статистика 1 · 1 · 1'
