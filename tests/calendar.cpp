@@ -24,7 +24,7 @@ static void checkMelt() {
     c.gas={};
     c.gas[N2]=20000./gravity;
     c.stratify();
-    w.climate.illumination=2.;
+    w.climate.illumination=1.5;
     auto control=c;
     for(int j=0;j<4;++j) {
         const double mid=(j+.5)*3600.;
@@ -52,7 +52,7 @@ int main() {
     checkMelt();
     {
         World warm;
-        warm.climate.illumination=4.;
+        warm.climate.illumination=2.;
         assert(warm.integratePart(uint64_t(4.*solSeconds/6.),true)==600);
     }
     World full,polled,split;

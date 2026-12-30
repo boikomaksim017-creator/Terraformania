@@ -30,16 +30,30 @@ static bool hasLiquid(const Climate& climate) {
     return false;
 }
 
+// Integrate max(0, sin(lat) sin(dec) + cos(lat) cos(dec) cos(h))
+// analytically over a rotation. Freeze the orbit at the step midpoint.
+// This upper estimate ignores eclipse, reflection and attenuation.
+// A warm latitude can exchange vapour with other columns even when
+// the global mean flux is small. Only the time mesh depends on it.
+static bool warmLatitude(const Sun& sun,double scale) {
+    const double cosDeclination=cos(sun.declination);
+    const double limit=ir::flux(water::triple);
+    for(int y=0;y<gridH;++y) {
+        const double z=grid()[y*gridW].normal.z;
+        const double a=z*sun.dir.z;
+        const double b=sqrt(1.-z*z)*cosDeclination;
+        const double sunset=acos(clamp(-a/b,-1.,1.));
+        const double mean=scale*sun.flux*(sunset*a+sin(sunset)*b)*2./tau;
+        if(mean>=limit) return true;
+    }
+    return false;
+}
+
 uint64_t World::integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybrid) {
     if(!steps) return 0;
     auto plan=StepPlan::choose(steps,seasonal);
     if(plan.grouped) {
-        // Intercepted beam divided by the area of a sphere. When even
-        // this global mean can support melting on a black surface, a
-        // local warm front may precede the first recorded liquid. Keep
-        // inter-column vapour exchange on the same clock as the surface.
-        const double mean=.25*climate.illumination*Sun(seconds()+3.*plan.ticks).flux;
-        if(mean>=ir::flux(water::triple) || hasLiquid(climate))
+        if(warmLatitude(Sun(seconds()+3.*plan.ticks),climate.illumination) || hasLiquid(climate))
             plan=StepPlan::choose(steps,false);
     }
     const auto n=plan.ticks;

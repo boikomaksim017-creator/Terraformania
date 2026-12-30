@@ -43,6 +43,33 @@ inline void checkClouds() {
     clear.nearAir=clear.air=205.;
     clear.gas[CO2]=610./gravity;
     clear.stratify();
+    // Isolate material exchange from adiabatic work. A mixed column
+    // initially isothermal must stay isothermal in every layer.
+    for(double mass:{.004,.03}) {
+        auto p=clear.layers;
+        p[0].cloud=mass;
+        p[0].drops=.25*mass;
+        p[1].gas[N2]=.5*p[1].gas[CO2];
+        p[1].gas[CO2]*=.5;
+        double before=0.,after=0.,water=0.,liquid=0.;
+        for(auto& l:p) {
+            l.temperature=205.;
+            before+=l.heat();
+        }
+        vertical::Transport transport(p,120.,205.,0.);
+        for(auto& r:transport.ratio) r=1.;
+        transport.solve(p,120.,0.);
+        transport.finish(p,205.);
+        for(const auto& l:p) {
+            assert(fabs(l.temperature-205.)<1.e-10);
+            water+=l.cloud;
+            liquid+=l.drops;
+            after+=l.heat();
+        }
+        assert(p[1].cloud>0. && p[1].drops>0.);
+        assert(fabs(mass-water)<1.e-13 && fabs(liquid-.25*mass)<1.e-13);
+        assert(fabs(after-before)<1.e-6);
+    }
     auto ice=clear;
     ice.layers[4].cloud=.004;
     ice.collectAir();

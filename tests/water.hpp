@@ -148,7 +148,7 @@ inline void checkWater(const World& world) {
     }
     // With cloud radiation the 5 s reference retains part of the old
     // vapour inventory as condensate. Require BOTH phases to converge.
-    assert(sample==5 && fabs(vapour[4]-1.658)<.003 && fabs(cloud[4]-.292)<.003);
+    assert(sample==5 && fabs(vapour[4]-1.73847)<.003 && fabs(cloud[4]-.17539)<.003);
     for(int i=0;i<4;++i) {
         assert(fabs(vapour[i]-vapour[4])<.03 && fabs(cloud[i]-cloud[4])<.03);
         assert(fabs(vapour[i+1]-vapour[4])<fabs(vapour[i]-vapour[4]));

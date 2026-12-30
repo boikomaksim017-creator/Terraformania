@@ -414,6 +414,7 @@ static void checkSol() {
 // error separate from the much larger Y vs. hourly integration error.
 static void compareSeason(const World& cpu,const World& hybrid) {
     assert(cpu.ticks==hybrid.ticks);
+    double cloud=0.,drops=0.,optical=0.;
     double ground=0.,air=0.,dry=0.,water=0.,extreme=0.;
     for(int i=0;i<cellCount;++i) {
         const auto& x=cpu.climate.cells[i]; const auto& y=hybrid.climate.cells[i];
@@ -422,13 +423,22 @@ static void compareSeason(const World& cpu,const World& hybrid) {
         extreme=fmax(extreme,fmax(fabs(x.minGround-y.minGround),fabs(x.maxGround-y.maxGround)));
         dry=fmax(dry,fabs(x.dry-y.dry));
         water=fmax(water,fmax(fabs(x.ice-y.ice),fabs(x.bound-y.bound)));
-        for(int j=0;j<layerCount;++j)
+        optical=fmax(optical,fabs(optics::depth(x)-optics::depth(y)));
+        for(int j=0;j<layerCount;++j) {
+            cloud=fmax(cloud,fabs(x.layers[j].cloud-y.layers[j].cloud));
+            drops=fmax(drops,fabs(x.layers[j].drops-y.layers[j].drops));
             air=fmax(air,fabs(x.layers[j].temperature-y.layers[j].temperature));
+        }
     }
     const auto a=cpu.climate.budget(),b=hybrid.climate.budget();
     const double dp=fabs(a.meanPressure()-b.meanPressure());
     std::printf("Column Y vs CPU: max ground %.6g K, daily extremes %.6g K, air %.6g K, "
                 "CO2 %.6g kg/m2, H2O %.6g kg/m2, pressure %.6g Pa\n",ground,extreme,air,dry,water,dp);
+    std::printf("Cloud Y vs CPU: max condensate %.6g kg/m2, drops %.6g kg/m2, visible depth %.6g\n",
+                cloud,drops,optical);
+    // 10 mg/m2 of ice is about 0.0074 visible depth. Separately bound
+    // the change in direct vertical transmittance of the whole column.
+    assert(cloud<1.e-5 && drops<1.e-5 && optical<.01);
     assert(ground<.05 && extreme<.05 && air<.1 && dry<.01 && water<.001 && dp<.001);
     for(int pole=0;pole<2;++pole)
         assert(fabs(a.cap[pole]-b.cap[pole])<1.e-6*a.carbon());

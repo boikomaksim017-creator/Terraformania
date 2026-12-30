@@ -106,21 +106,30 @@ struct Transport {
                 p[j].drops+=link[j]*p[j-1].drops;
             }
         }
-        // Flux through interface j: G_j (ratio_j T_{j-1} - T_j).
+        // Use the same implicit donor concentrations for mass and heat.
+        // Even at equal temperatures, opposite fluxes carry different
+        // enthalpy when one parcel contains more vapour or condensate.
+        double capacity[layerCount];
+        for(int j=0;j<layerCount;++j) {
+            auto& l=p[j];
+            for(double& v:l.gas) v*=mass[j];
+            l.cloud*=mass[j]; l.drops*=mass[j];
+            capacity[j]=l.capacity();
+            cp[j]=capacity[j]/mass[j];
+        }
+        // Flux through interface j: up * T_{j-1} - down * T_j.
         // T_j = offset_j + slope_j T_{j-1}. For the first layer
         // T_{-1} is the unknown soil temperature.
         double load=0.,source=0.;
         for(int j=layerCount-1;j>=0;--j) {
-            auto& l=p[j];
-            for(double& v:l.gas) v*=mass[j];
-            l.cloud*=mass[j]; l.drops*=mass[j];
-            const double cap=l.capacity();
-            const double coupling=j ? flow[j]*.5*(cp[j-1]+cp[j]) : dt*contact;
-            const double d=cap+load+coupling;
+            const double cap=capacity[j];
+            const double down=j ? flow[j]*cp[j] : dt*contact;
+            const double up=j ? flow[j]*cp[j-1]*ratio[j] : dt*contact;
+            const double d=cap+load+down;
             offset[j]=(energy[j]+source)/d;
-            slope[j]=coupling*ratio[j]/d;
-            source=coupling*offset[j];
-            load=coupling*ratio[j]*(cap+load)/d;
+            slope[j]=up/d;
+            source=down*offset[j];
+            load=up*(cap+load)/d;
         }
         surface=load/dt;
         reference=load>0. ? source/load : 0.;
