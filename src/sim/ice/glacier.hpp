@@ -2,9 +2,17 @@
 #include "../planet/grid.hpp"
 
 namespace mars {
-// Polar finite volumes, 1° longitude by 1/4° latitude. Rows run from
-// each pole towards the equator. Every air cell owns exactly 3 x 12 tiles.
-constexpr double iceStep=deg*.25, iceDy=radius*iceStep;
+// Measured polar pixels cover 1° longitude by 1/4° latitude. Subdivide
+// each source pixel as needed for whole-tile ownership on refined grids.
+// All children start at the same measured thickness, preserving volume.
+constexpr int iceSplitY=gridScale==8 ? 2 : 1;
+constexpr int iceW=radarW*gridScale,iceH=radarH*iceSplitY,iceSize=2*iceW*iceH;
+constexpr int polarRows=7*gridScale;
+static_assert(iceW%gridW==0 && iceH%polarRows==0);
+constexpr double iceLon=deg/gridScale,iceStep=deg*.25/iceSplitY,iceDy=radius*iceStep;
+inline int radarIndex(int i) {
+    return (i/iceW/iceSplitY)*radarW+(i%iceW)/gridScale;
+}
 struct IceSite {
     int cell;
     double area,dx,outer,bed;
@@ -14,15 +22,16 @@ inline int westOf(int i) { return i%iceW==0 ? i-1+iceW : i-1; }
 inline const std::vector<IceSite>& iceGrid() {
     static const std::vector<IceSite> sites=[] {
         std::vector<IceSite> result(iceSize);
+        const auto& terrain=atlas();
         for(int i=0;i<iceSize;++i) {
             const int row=i/iceW%iceH;
             const double a=(row+.5)*iceStep;
-            const double lon=(i%iceW+.5)*deg;
+            const double lon=(i%iceW+.5)*iceLon;
             const double lat=(tau*.25-a)*(i<iceSize/2 ? 1 : -1);
-            const double area=radius*radius*deg*2.*sin(a)*sin(.5*iceStep);
-            const double surface=atlas().elevation(lon,lat);
-            result[i]={cellIndex(lon,lat),area,radius*deg*sin(a),radius*deg*sin(a+.5*iceStep),
-                       surface-atlas().polar[i]};
+            const double area=radius*radius*iceLon*2.*sin(a)*sin(.5*iceStep);
+            const double surface=terrain.elevation(lon,lat);
+            result[i]={cellIndex(lon,lat),area,radius*iceLon*sin(a),radius*iceLon*sin(a+.5*iceStep),
+                       surface-terrain.polar[radarIndex(i)]};
         }
         return result;
     }();
@@ -34,7 +43,7 @@ inline double polarSample(const Array& value,Vec p) {
     if(fabs(p.z)<.93) return 0.;
     const double r=(tau*.25-fabs(p.latitude()))/iceStep;
     if(r>=iceH) return 0.;
-    const double x=p.longitude()/deg-.5,y=clamp(r-.5,0.,iceH-1.);
+    const double x=p.longitude()/iceLon-.5,y=clamp(r-.5,0.,iceH-1.);
     const int u=int(floor(x)),v=int(y),offset=p.z<0 ? iceSize/2 : 0;
     auto row=[&](int j) {
         const int i=offset+j*iceW+(u+iceW)%iceW;
@@ -46,7 +55,10 @@ inline double polarSample(const Array& value,Vec p) {
 struct Glacier {
     // Metres of ice equivalent. Bed = original MOLA surface - radar thickness.
     std::vector<double> h;
-    Glacier():h(atlas().polar.begin(),atlas().polar.end()) {}
+    Glacier():h(iceSize) {
+        const auto& radar=atlas().polar;
+        for(int i=0;i<iceSize;++i) h[i]=radar[radarIndex(i)];
+    }
     void collect(std::vector<Column>& cells) const {
         const auto& sites=iceGrid();
         for(auto& c:cells) c.bulk=c.fraction=0.;
@@ -83,7 +95,7 @@ struct Glacier {
     Motion motion(Vec p,const std::vector<Column>& cells) const {
         const int row=int((tau*.25-fabs(p.latitude()))/iceStep);
         if(row>=iceH) return {};
-        const int i=(p.z<0 ? iceSize/2 : 0)+row*iceW+int(p.longitude()/deg)%iceW;
+        const int i=(p.z<0 ? iceSize/2 : 0)+row*iceW+int(p.longitude()/iceLon)%iceW;
         auto g=gradient(i);
         const double slope=hypot(g.east,g.out);
         const double v=mobility(depth(i,cells),cells[iceGrid()[i].cell].frost.water.t.back())*slope*slope*slope;
@@ -113,7 +125,7 @@ struct Glacier {
         for(int i=0;i<cellCount;++i) {
             auto& c=cells[i];
             c.loss=0.;
-            if(i<gridW*7 || i>=cellCount-gridW*7)
+            if(i<gridW*polarRows || i>=cellCount-gridW*polarRows)
                 c.ice=fmin(c.ice,.5*densityIce);
         }
         std::vector<double> delta(iceSize),factor(iceSize);

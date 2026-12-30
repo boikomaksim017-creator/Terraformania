@@ -23,3 +23,8 @@ quick: headless $(addprefix $(OUT)/,$(QUICK))
 	@set -e; $(OUT)/headless 1; for t in $(QUICK); do echo "$$t"; $(OUT)/$$t; done
 .SECONDARY:
 -include $(app:.o=.d) $(OUT)/src/tools/headless.d $(patsubst %,$(OUT)/tests/%.d,$(TESTS))
+
+SCALE ?= 2
+.PHONY: grid
+grid:
+	bash ci/grid.sh $(SCALE)

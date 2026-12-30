@@ -1,6 +1,8 @@
 #pragma once
 #include "../src/storage/save.hpp"
 #include "../src/runtime/session.hpp"
+#include "horizontal.hpp"
+#include "thermal_gpu.hpp"
 #include <cassert>
 #include <cstdio>
 #ifdef _WIN32
@@ -14,6 +16,17 @@ using Device=co2::DirectCompute;
 #else
 // Run the actual scalar kernel with a host binding on non-Windows builds.
 // Windows must compile and execute cs_5_0 on WARP.
+struct DownKernel : down::Constants {
+    using uint=uint32_t;
+    using Input=down::Input;
+    using Result=down::Result;
+    const Input* inputs;
+    static float clamp(float a,float lo,float hi) { return std::clamp(a,lo,hi); }
+    static float weight(uint j) { return float(ir::tables().planck[j/ir::bands][j%ir::bands]); }
+#define EACH
+#include "../src/compute/d3d11/downward.hlsl"
+#undef EACH
+};
 struct Device final : co2::Backend,co2::Constants {
     using uint=uint32_t;
     using Input=co2::Input;
@@ -34,6 +47,18 @@ struct Device final : co2::Backend,co2::Constants {
 #undef EACH
 #undef CYCLE
     Status init(bool) { return Status::ready; }
+    bool pipeline() const noexcept override { return true; }
+    Status beginDown(const down::Input* in,down::Result* out,unsigned n,co2::Times&) noexcept override {
+        DownKernel k{down::constants(n),in};
+        for(unsigned j=0;j<n;++j) out[j]=k.downwardStep(j);
+        return Status::ready;
+    }
+    Status horizontal(const horizontal::Input* in,horizontal::Result* out,unsigned n,co2::Times& t) noexcept override {
+        return dispatchHorizontal(in,out,n,t);
+    }
+    Status thermal(const thermalgpu::Input* in,thermalgpu::Result* out,unsigned n,co2::Times&) noexcept override {
+        return scalarThermal(in,out,n);
+    }
     Status dispatch(const Input* in,Result* out,unsigned n,co2::Times&) noexcept override {
         static_cast<co2::Constants&>(*this)=co2::constants(n);
         inputs=in;
@@ -214,12 +239,109 @@ inline void boundaryCases(Device& device) {
     std::printf("CO2: %d/%zu certified intervals in boundary test\n",accepted,inputs.size());
 }
 
+inline void downwardCases(Device& device,const World& world) {
+    constexpr unsigned n=131;
+    std::vector<down::Input> inputs(n);
+    std::vector<down::Result> results(n);
+    std::vector<ir::Radiation> light;
+    for(unsigned i=0;i<n;++i) {
+        const auto& c=world.climate.cells[(i*53)%cellCount];
+        light.emplace_back(c,Mixture(c.gas));
+        down::pack(c,light.back(),i%2 ? 120. : 3600.,inputs[i]);
+    }
+    auto sweep=[&]() {
+        co2::Times t;
+        assert(device.beginDown(inputs.data(),results.data(),n,t)==Status::ready);
+#ifdef _WIN32
+        assert(device.beginDown(inputs.data(),results.data(),n,t)==Status::unavailable);
+        assert(t.download==0);
+#endif
+        assert(device.endDown(t)==Status::ready);
+        return t;
+    };
+    sweep();
+    double maxFlux=0.;
+    for(unsigned i=0;i<n;++i) {
+        const auto& c=world.climate.cells[(i*53)%cellCount];
+        const double dt=inputs[i].dt;
+        auto reference=light[i];
+        reference.downward(c,dt);
+        auto bad=results[i];
+        bad.heating[3]+=.2f;
+        assert(!down::accept(c,dt,bad,light[i]));
+        bad=results[i]; bad.beam[0]=NAN;
+        assert(!down::accept(c,dt,bad,light[i]));
+        assert(down::accept(c,dt,results[i],light[i]));
+        double balance=light[i].down;
+        maxFlux=fmax(maxFlux,fabs(reference.down-light[i].down));
+        for(int j=0;j<layerCount;++j) {
+            maxFlux=fmax(maxFlux,fabs(reference.heating[j]-light[i].heating[j]));
+            balance+=light[i].heating[j];
+        }
+        assert(fabs(balance)<1.e-10);
+    }
+    assert(maxFlux<.001);
+    std::printf("Downward IR: %u columns, max layer or surface flux error %.4g W/m2\n",n,maxFlux);
+#ifdef _WIN32
+    auto repeated=sweep();
+    assert(repeated.bytes==0 && repeated.skipped==sizeof(down::Constants)+n*sizeof(down::Input));
+    assert(repeated.download==n*sizeof(down::Result));
+    auto previous=results;
+    inputs[14].t[0]+=10.f;
+    inputs[77].t[0]+=10.f;
+    assert(sweep().bytes==2*sizeof(down::Input));
+    for(unsigned i=0;i<n;++i)
+        assert((previous[i].heating[0]!=results[i].heating[0])==(i==14 || i==77));
+#endif
+}
+
+// Fail just after each transfer. Keep the CPU reference independent of
+// the test device, including all earlier substeps and open cave mouths.
+struct Interrupted final : co2::Backend {
+    Device& device;
+    unsigned fail;
+    Interrupted(Device& d,unsigned phase):device(d),fail(phase) {}
+    bool pipeline() const noexcept override { return true; }
+    Status beginDown(const down::Input* in,down::Result* out,unsigned n,co2::Times& t) noexcept override {
+        return device.beginDown(in,out,n,t);
+    }
+    Status endDown(co2::Times& t) noexcept override {
+        auto status=device.endDown(t);
+        return fail==1 ? Status::device : status;
+    }
+    Status thermal(const thermalgpu::Input* in,thermalgpu::Result* out,unsigned n,co2::Times& t) noexcept override {
+        auto status=device.thermal(in,out,n,t);
+        return fail==2 ? Status::memory : status;
+    }
+    Status dispatch(const co2::Input* in,co2::Result* out,unsigned n,co2::Times& t) noexcept override {
+        auto status=device.dispatch(in,out,n,t);
+        return fail==3 ? Status::device : status;
+    }
+    Status horizontal(const horizontal::Input*,horizontal::Result*,unsigned,co2::Times&) noexcept override {
+        return Status::device;
+    }
+};
+inline void failStages(Device& device,const World& start,const World& expected) {
+    for(unsigned phase=1;phase<=4;++phase) {
+        Interrupted fault(device,phase);
+        Climate::Hybrid job(fault);
+        World actual=start;
+        actual.integrate(600,false,&job);
+        assert(!job.work && job.status==(phase==2 ? Status::memory : Status::device));
+        if(phase<4) same(expected,actual);
+        else compareColumns(expected,actual,true); // vertical solve already committed
+    }
+}
+
 inline void check() {
     Device device;
     assert(device.init(true)==Status::ready);
     boundaryCases(device);
+    horizontalCases(device);
+    thermalCases(device);
     Climate::Hybrid batch(device);
     Save cpu,hybrid;
+    downwardCases(device,cpu.world);
     coupledCases(device,cpu.world);
     // Keep an incomplete staggered window in both directions across a save.
     const auto file=std::filesystem::temp_directory_path()/("mars-co2-"+
@@ -268,6 +390,7 @@ inline void check() {
     }
     const auto beforeFailure=cpu.world;
     cpu.world.integrate(600);
+    failStages(device,beforeFailure,cpu.world);
     for(auto error:{Status::device,Status::invalid,Status::memory,Status::unavailable}) {
         Fault fault;
         fault.failure=error;

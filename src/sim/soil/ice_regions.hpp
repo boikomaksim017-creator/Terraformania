@@ -13,10 +13,12 @@ struct Deposit {
         return .70*coverage*overlap; // assumed ice fraction by volume within a deposit
     }
 };
-static_assert(gridW==120 && gridH==60);
+// Child cells inherit their 3 degree parent mask. Refining the climate
+// does not create additional measured deposit boundaries.
+static_assert(gridW/gridScale==120 && gridH/gridScale==60);
 inline Deposit deposit(Vec normal) {
     const int cell=cellIndex(normal.longitude(),normal.latitude());
-    const int west=3*(cell%gridW),north=90-3*(cell/gridW);
+    const int west=3*((cell%gridW)/gridScale),north=90-3*(cell/gridW/gridScale);
     // Western Utopia, Stuurman et al. (2016). Higher occupancy in the
     // eastern part of the footprint where radar detections cluster.
     if(west>=69 && west<96 && north<=51 && north>36) {

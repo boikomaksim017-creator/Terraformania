@@ -7,6 +7,9 @@
 #include "../soil/pores.hpp"
 #include "../water/hydrology.hpp"
 #include "co2.hpp"
+#include "downward.hpp"
+#include "horizontal.hpp"
+#include "thermal_gpu.hpp"
 #include <memory>
 #include <optional>
 #include <algorithm>
@@ -91,15 +94,17 @@ struct Climate {
         vertical::Transport transport;
         double solarFlux,reflected,undergroundIR,heat;
         bool separate;
-        double share;
+        double share,contact;
         co2::Equation phase;
 
         SurfaceStep(Column& c,const soil::Medium& medium,const ir::Radiation& light,
                     const Mixture& mix,double dt,double lower,double flux,double reflection,
-                    double interior,double bare,double incoming,bool isolated,double area)
-            :lw(light),substrate(medium,c.subsurface,dt),ground(c,substrate,dt,isolated),
-             transport(c.layers,dt,c.ground,lower),solarFlux(flux),reflected(reflection),
-             undergroundIR(interior),heat(medium.heat[0]),separate(isolated),share(area) {
+                    double interior,double bare,double incoming,bool isolated,double area,const thermalgpu::Result* estimate)
+            :lw(light),substrate(medium,c.subsurface,dt,estimate ? estimate->soil : nullptr),
+             ground(c,substrate,dt,isolated,estimate ? estimate->mantle : nullptr),
+             transport(c.layers,dt,c.ground,lower,estimate ? estimate->flow : nullptr),solarFlux(flux),reflected(reflection),
+             undergroundIR(interior),heat(medium.heat[0]),separate(isolated),share(area),
+             contact(estimate ? estimate->water : NAN) {
             transport.solve(c.layers,dt,lower);
             const double conduct=transport.surface;
             const double storage=heat/dt,film=isolated ? 0. : c.liquid*water::cp/dt;
@@ -111,18 +116,23 @@ struct Climate {
     };
     using Pending=std::optional<SurfaceStep>;
 
+    struct Deferred {
+        double flux=0.,seconds=0.,time=0.,gradient=0.;
+    };
     // Optional substep measurements for a column experiment. No state in saves.
     struct PhaseTrace { double seconds=0.,peak=0.,gone=-1.; };
 
     // Conservative IR sweeps and implicit surface / lower air conduction.
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
                          Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.,PhaseTrace* trace=nullptr,
-                         Pending* finalStep=nullptr);
+                         Deferred* finalStep=nullptr);
     static void prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
-                           Climate* planet,int column,double time,double gradientPa);
+                           Climate* planet,int column,double time,double gradientPa,
+                           const ir::Radiation* light=nullptr,const soil::Medium* bed=nullptr,
+                           const thermalgpu::Result* estimate=nullptr);
 
     static double waterFactor(const Column& c,const co2::Equation& phase);
-    static void pack(const Column& c,const SurfaceStep& state,co2::Input& v);
+    static void pack(const Column& c,const SurfaceStep& state,co2::Input& v,bool resident=false);
 
     struct Solution {
         double temperature;
@@ -130,7 +140,7 @@ struct Climate {
     };
     // Mass, pressure, enthalpy and the convergence path remain FP64.
     static Solution surface(const Column& c,const co2::Equation& q,double moved,
-                            bool separate=false,double share=0.,bool* complex=nullptr);
+                            bool separate=false,double share=0.,bool* complex=nullptr,const co2::Result* seed=nullptr);
 
     // Reject the whole prediction for a column before changing any stock.
     // Residuals are measured in K, kg/m² and W/m². The device never adds
@@ -142,16 +152,27 @@ struct Climate {
 
     // One workspace per simulation, outside World, saves and snapshots.
     struct Hybrid {
+        static constexpr unsigned limit=co2::tileCapacity;
         struct Slot {
+            Deferred last;
             Pending step;
+            std::optional<ir::Radiation> light;
+            std::optional<soil::Medium> bed;
             unsigned index=0;
-            bool used=false,reset=false;
+            bool used=false,reset=false,trial=false,optics=false;
         };
         struct Scratch {
-            Slot slots[cellCount];
-            co2::Input input[cellCount];
-            co2::Result results[cellCount];
+            Slot slots[limit];
+            Column trial[limit];
+            co2::Input input[limit];
+            co2::Result results[limit];
+            down::Input atmosphere[limit];
+            down::Result light[limit];
+            thermalgpu::Input material[limit];
+            thermalgpu::Result heat[limit];
+            horizontal::Input donor[limit];
         };
+        std::unique_ptr<horizontal::Result[]> winds;
         co2::Backend& backend;
         std::unique_ptr<Scratch> work;
         co2::Status status;
@@ -165,7 +186,8 @@ struct Climate {
                 if(!work) status=co2::Status::memory;
             }
         }
-        void complete(std::vector<Column>& cells);
+        void complete(Climate& planet,unsigned base,unsigned size);
+        bool transport(const std::vector<Column>& cells,double rate,double* weights);
     };
 
     void advance(double mid,double dt,bool average=false,Hybrid* hybrid=nullptr);

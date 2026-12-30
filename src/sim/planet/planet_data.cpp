@@ -23,10 +23,16 @@ std::vector<Site> makeGrid(const Atlas& data) {
         double a=radius*radius*da*(sin(lat+.5*da)-sin(lat-.5*da));
         double sum=0.,pixels=0.;
         {
-            for(int v=0;v<12;++v) for(int u=0;u<12;++u) {
-                const int j=(i/gridW)*12+v;
-                const double strip=sin((j+.5)*tau/Atlas::w);
-                const auto value=data.inertia[data.idx(12*(i%gridW)+u,j)];
+            // At 960 x 480 a cell spans 1.5 TES pixels. Split each source
+            // pixel into four constant subpixels so shared edges receive
+            // exactly their strip area. Keep the 120 x 60 reduction order.
+            constexpr int split=gridScale==8 ? 2 : 1;
+            constexpr int span=Atlas::w*split/gridW;
+            static_assert(span*gridH==Atlas::h*split);
+            for(int v=0;v<span;++v) for(int u=0;u<span;++u) {
+                const int j=(i/gridW)*span+v;
+                const double strip=sin((j+.5)*tau/(Atlas::w*split));
+                const auto value=data.inertia[data.idx(((i%gridW)*span+u)/split,j/split)];
                 if(value) { sum+=value*strip; pixels+=strip; }
             }
         }
@@ -54,7 +60,7 @@ bool initializePlanet(ReadDataset read) {
     auto raw=std::make_unique<ir::Raw>();
     auto& terrain=data->terrain;
     if(!loadArray(read,Dataset::mola,terrain.samples,Atlas::w*Atlas::h) ||
-       !loadArray(read,Dataset::polar,terrain.polar,iceSize) ||
+       !loadArray(read,Dataset::polar,terrain.polar,radarSize) ||
        !loadArray(read,Dataset::inertia,terrain.inertia,Atlas::w*Atlas::h) ||
        !read(Dataset::spectra,raw.get(),sizeof(*raw))) return false;
     terrain.derive();

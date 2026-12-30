@@ -5,7 +5,15 @@
 #include "../caves/caverns.hpp"
 
 namespace mars {
-constexpr int gridW=120,gridH=60,cellCount=gridW*gridH;
+// One geometry for all translation units of the standalone grid experiment.
+// The application and its saves always keep the original 120 by 60 layout.
+#ifdef MARS_GRID_SCALE
+constexpr int gridScale=MARS_GRID_SCALE;
+#else
+constexpr int gridScale=1;
+#endif
+static_assert(gridScale==1 || gridScale==2 || gridScale==4 || gridScale==8);
+constexpr int gridW=120*gridScale,gridH=60*gridScale,cellCount=gridW*gridH;
 constexpr double planetArea=2.*tau*radius*radius;
 struct Site {
     Vec normal;

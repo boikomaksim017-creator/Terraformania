@@ -50,7 +50,7 @@ struct Change { double t,liquid,added; };
 // sensible heat. Positive q deposits water. Pressure and the actual
 // partial pressure at the new gas inventory are supplied by the caller.
 template<class Gas> inline Change contact(double C,double t,double ice,double liquid,
-        double ta,double vapor,double room,double conductance,Gas gas) {
+        double ta,double vapor,double room,double conductance,Gas gas,double predicted=NAN) {
     const double total=ice+liquid;
     const double E=C*(t-triple)+liquid*offset(t);
     auto trial=[&](double q) {
@@ -70,11 +70,27 @@ template<class Gas> inline Change contact(double C,double t,double ice,double li
     double r=residual(0.,zero);
     if((r<=0. && total==0.) || r==0.) return {zero.t,zero.liquid,0.};
     double lo=r<0.?-total:0.,hi=r>0.?std::min(vapor,room):0.;
-    double x=r<0.?lo:hi;
+    // Bracket against the measured FP64 partial pressure after CO2
+    // exchange and thaw. A valid interior root estimate may replace the
+    // far endpoint only when the two residuals have opposite signs.
+    // A pressure interval spanning the triple point can switch the
+    // condensed branch discontinuously. Retain the original path there.
+    const bool interior=predicted>lo && predicted<hi && conductance>1.e-8 &&
+                        (gas(lo).total<pt || gas(hi).total>pt);
+    double x=interior ? predicted : (r<0.?lo:hi);
     auto a=trial(x);
     double f=residual(x,a);
+    if(interior && ((r<0. && f<0.) || (r>0. && f>0.))) {
+        if(std::abs(f)<std::abs(r)) {
+            if(f<0.) hi=x; else lo=x;
+            r=f;
+        }
+        x=r<0.?lo:hi;
+        a=trial(x);
+        f=residual(x,a);
+    }
     if((r<0. && f<=0.) || (r>0. && f>=0.)) return {a.t,a.liquid,x};
-    double last=0.,prev=r;
+    double last=r<0. ? hi : lo,prev=r;
     for(int it=0;it<52;++it) {
         if(f>0.) lo=x; else hi=x;
         const double sec=x-f*(x-last)/(f-prev);

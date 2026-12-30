@@ -1,0 +1,23 @@
+@echo off
+setlocal
+cd /d "%~dp0.." || exit /b 1
+set "SCALE=%~1"
+if not defined SCALE set "SCALE=2"
+for %%s in (1 2 4 8) do if "%SCALE%"=="%%s" goto build
+echo Usage: ci\grid.cmd [1^|2^|4^|8] [--column-gpu^|--column-warp^|--geometry^|--build-only] [--bench]
+exit /b 2
+
+:build
+set "OUT=build\grid-obj-%SCALE%"
+if not exist "%OUT%" mkdir "%OUT%" || exit /b 1
+cd src || exit /b 1
+rc /nologo /fo ..\%OUT%\atlas.res mars.rc || exit /b 1
+cd ..\%OUT% || exit /b 1
+set "FLAGS=/nologo /std:c++17 /utf-8 /O2 /MT /EHsc /W4 /UNDEBUG /DMARS_GRID_SCALE=%SCALE%"
+set "SIM=..\..\src\sim"
+cl %FLAGS% /MP %SIM%\core\integration.cpp %SIM%\planet\planet_data.cpp %SIM%\step\*.cpp %SIM%\diagnostics\accounts.cpp ^
+    ..\..\src\platform\resources.cpp ..\..\src\tools\grid.cpp atlas.res d3d11.lib dxgi.lib d3dcompiler.lib /Fe:..\grid-%SCALE%.exe || exit /b 1
+cd ..\.. || exit /b 1
+if "%~2"=="--build-only" exit /b 0
+build\grid-%SCALE%.exe %2 %3
+exit /b %errorlevel%

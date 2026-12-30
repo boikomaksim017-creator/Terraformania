@@ -27,13 +27,13 @@ inline bool benchmark(std::ostream& report,bool warp) {
         return false;
     char name[512]{};
     WideCharToMultiByte(CP_UTF8,0,gpu.adapter,-1,name,sizeof(name),nullptr,nullptr);
-    report<<"\n### CO₂, вода, ИК-излучение и теплообмен · "<<(warp ? "WARP, программная проверка" : "аппаратный DirectCompute")
+    report<<"\n### Колонки атмосферы, грунт, лёд и горизонтальный перенос · "<<(warp ? "WARP, программная проверка" : "аппаратный DirectCompute")
           <<"\n\n"<<name<<" · логических процессоров "<<std::thread::hardware_concurrency()
           <<" · "<<cellCount<<" ячеек · шаг 3600 с · FP64, на устройстве FP32 с проверкой на CPU.\n\n"
           <<"Буферы Direct3D со staging, байт — "<<DirectCompute::bufferBytes
-          <<". Рабочая память CPU, байт — "<<sizeof(Climate::Hybrid::Scratch)<<".\n\n"
+          <<". Рабочая память CPU, байт — "<<(sizeof(Climate::Hybrid::Scratch)+cellCount*sizeof(horizontal::Result)+DirectCompute::mirrorBytes)<<".\n\n"
           <<"По 20 шагов после трёх разогревочных. Кадр 1920 × 1080 включает чтение изображения без вывода на экран. "
-          <<"Интервал ожидания включает выполнение шейдера и обратную передачу. Время шейдера по меткам устройства входит в него.\n\n"
+          <<"Время шейдеров по меткам устройства может перекрываться с подготовкой грунта на CPU. Ожидание учитывает блокировку при чтении результатов.\n\n"
           <<"| Режим | Измерение | Медиана | P95 |\n|---|---|---:|---:|\n";
     Surface frame;
     Orbit view;
@@ -41,7 +41,7 @@ inline bool benchmark(std::ostream& report,bool warp) {
     for(bool draw:{false,true}) {
         World cpu,hybrid;
         cpu.speed=hybrid.speed=3;
-        struct Series { std::vector<double> step,frame,upload,wait,read,compute,bytes,accepted; } series[2];
+        struct Series { std::vector<double> step,frame,upload,wait,read,compute,bytes,uploadBytes,download,skipped,passes,accepted; } series[2];
         for(int i=-3;i<20;++i) {
             for(int j=0;j<2;++j) {
                 const int k=(i%2==0) ? j : 1-j;
@@ -72,7 +72,11 @@ inline bool benchmark(std::ostream& report,bool warp) {
                     s.wait.push_back(batch.times.wait);
                     s.read.push_back(batch.times.read);
                     if(batch.times.compute>=0.) s.compute.push_back(batch.times.compute);
-                    s.bytes.push_back(double(sizeof(Constants)+batch.active*(sizeof(Input)+sizeof(Result))));
+                    s.bytes.push_back(double(batch.times.bytes+batch.times.download));
+                    s.uploadBytes.push_back(double(batch.times.bytes));
+                    s.download.push_back(double(batch.times.download));
+                    s.skipped.push_back(double(batch.times.skipped));
+                    s.passes.push_back(batch.times.passes);
                     s.accepted.push_back(100.*batch.accepted/batch.active);
                 }
             }
@@ -103,9 +107,12 @@ inline bool benchmark(std::ostream& report,bool warp) {
             };
             auto& s=series[k];
             line("Полный шаг, мс",s.step); line("Кадр, мс",s.frame);
-            line("Подача данных, мс",s.upload); line("Запуск и ожидание, мс",s.wait);
+            line("Подача данных, мс",s.upload); line("Ожидание, мс",s.wait);
             line("Копирование в RAM, мс",s.read); line("Шейдер, мс",s.compute);
-            line("Передано, байт",s.bytes); line("Принятые колонки, %",s.accepted);
+            line("Проходы",s.passes);
+            line("На устройство, байт",s.uploadBytes); line("С устройства, байт",s.download);
+            line("Пропущено неизменённых данных, байт",s.skipped);
+            line("Суммарный обмен, байт",s.bytes); line("Принятые колонки, %",s.accepted);
         }
     }
     const bool match=maxGround<.001 && maxAir<.002 && maxDry<1.e-5 && maxIce<1.e-6 && maxGas<1.e-5;

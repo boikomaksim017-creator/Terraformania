@@ -6,7 +6,8 @@ namespace mars::hydro {
 // Separate solar, infrared and sensible budgets over the ice sheet.
 // The contact at the base sees finite rock, not an infinite thermostat.
 // Areas are measured per m² of the horizontal climate cell.
-inline double glacier(Column& c,double area,double input,double h,double rockCapacity,double dt) {
+inline double glacier(Column& c,double area,double input,double h,double rockCapacity,double dt,
+                      double predicted=0.,const float* pivots=nullptr) {
     auto& ice=c.frost.water;
     auto& gas=c.layers[0];
     const double height=c.waterDepth();
@@ -20,7 +21,7 @@ inline double glacier(Column& c,double area,double input,double h,double rockCap
         const double dz=thermal::Wet::edge(i+1,height)-thermal::Wet::edge(i,height);
         const double inertia=dz*densityIce*soil::waterCp/dt;
         const double r=dz/(2.4*area*area);
-        slope[i]=1./(1.+r*(inertia+load));
+        slope[i]=soil::reciprocal(1.+r*(inertia+load),pivots,11-i);
         source=(source+inertia*ice.t[i])*slope[i];
         load=(load+inertia)*slope[i];
         offset[i]=source*r;
@@ -29,13 +30,7 @@ inline double glacier(Column& c,double area,double input,double h,double rockCap
     const double rhs=input+source+link*gas.temperature+film*c.poolT;
     const double coeff=load+link+film;
     const double emit=area*ir::emissivity;
-    double t=ice.t.front();
-    for(int j=0;j<20;++j) {
-        const double b=emit*ir::sigma*t*t*t;
-        const double change=((coeff+b)*t-rhs)/(coeff+4.*b);
-        t-=change;
-        if(fabs(change)<1.e-9) break;
-    }
+    double t=thermal::radiativeRoot(coeff,rhs,emit*ir::sigma,ice.t.front(),20,predicted);
     c.poolT=c.glacierT=t;
     gas.temperature+=dt*link*(t-gas.temperature)/gas.capacity();
     const double outgoing=emit*ir::flux(t);
@@ -92,7 +87,7 @@ inline void thaw(Column& c,double pressure,double cover) {
 // Exposed ice within one thermal diffusion length and any liquid share
 // enthalpy with the skin. Outside the sheet include the rock surface
 // control volume. The air receives both the mass and the donor's heat.
-inline void surface(Column& c,double dt,double rockCapacity,bool separate) {
+inline void surface(Column& c,double dt,double rockCapacity,bool separate,double predicted=NAN) {
     auto& gas=c.layers[0];
     const auto mix=Mixture(gas.gas);
     const double pressure=Mixture(c.gas).pressure();
@@ -124,7 +119,7 @@ inline void surface(Column& c,double dt,double rockCapacity,bool separate) {
         vapor,transfer,[&](double q) {
             const double p=pressure-gravity*q;
             return water::Pressure{p,p*(vapor-q)/(mix.moles*mol-q)};
-        });
+        },predicted);
     const double q=change.added;
     const double remaining=(active+c.liquid+q)-change.liquid;
     const double delta=remaining-active;

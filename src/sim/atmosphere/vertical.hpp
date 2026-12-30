@@ -43,6 +43,36 @@ inline double adiabatic(const Mixture& mix,double logPressureRatio) {
     return exp(gasConstant*mix.moles/mix.capacity*logPressureRatio);
 }
 
+constexpr double shear=.2,mixingSlope=.4,mixingLimit=150.; // m/s, dimensionless, m
+
+// The device returns kg/m² for each face. Check against the current
+// buoyancy, using the stable or convective relation in double precision.
+// The convective term is a square root. Two inverse square-root Newton
+// corrections remove FP32 error without dividing by the tiny anomaly
+// at a neutral face. A failed check takes the original CPU expression.
+inline bool refineFlow(double prediction,double frequency2,double mixing,double transfer,double& flow) {
+    if(!(prediction>0. && transfer>0.)) return false;
+    const double base=shear*mixing*transfer;
+    if(frequency2>=0.) {
+        const double denominator=1.+frequency2*mixing*mixing/(shear*shear);
+        const double error=1.-prediction*denominator/base;
+        if(std::abs(error)>1.e-5) return false;
+        const double corrected=prediction*(1.+error)*(1.+error*error);
+        if(!(std::abs(corrected*denominator-base)<=2.e-15*base)) return false;
+        flow=corrected;
+    } else {
+        const double scale=mixing*mixing*transfer,target=-frequency2*scale*scale;
+        double x=prediction-base;
+        if(!(x>0. && std::abs(x*x-target)<1.e-4*target)) return false;
+        const double ratio=x*x/target;
+        const double factor=1.5-.5*ratio;
+        x*=factor*(1.5-.5*ratio*factor*factor);
+        if(!(std::abs(x*x-target)<=2.e-15*target)) return false;
+        flow=base+x;
+    }
+    return true;
+}
+
 // Solve the conservative tridiagonal system from the top down, then
 // back-substitute from the surface. Adjacent volumes exchange an equal
 // mass in each direction. Heat transport uses adiabatic displacement.
@@ -50,7 +80,7 @@ struct Transport {
     double mass[layerCount],cp[layerCount],ratio[layerCount],flow[layerCount]{};
     double offset[layerCount],slope[layerCount];
     double surface=0.,reference=0.;
-    Transport(const Profile& p,double dt,double soil,double contact) {
+    Transport(const Profile& p,double dt,double soil,double contact,const float* prediction=nullptr) {
         double molar[layerCount],t[layerCount],heat[layerCount];
         for(int j=0;j<layerCount;++j) {
             const Mixture a(p[j].gas);
@@ -68,15 +98,15 @@ struct Transport {
             const double h=gasConstant*.5*(t[j-1]/molar[j-1]+t[j]/molar[j])/gravity;
             const double dz=h*sigmaGrid.logStep[j];
             const double height=-h*log(sigmaGrid.edge[j]);
-            const double mixing=.4*height/(1.+.4*height/150.);
+            const double mixing=mixingSlope*height/(1.+mixingSlope*height/mixingLimit);
             // Density contrast at the receiving pressure, including molar mass.
             const double buoyancy=gravity*(ratio[j]*t[j-1]*molar[j]/(t[j]*molar[j-1])-1.);
             const double frequency2=-buoyancy/dz;
-            constexpr double velocity=.2; // assumed unresolved shear velocity, m/s
-            const double background=velocity*mixing/
-                (1.+fmax(0.,frequency2)*mixing*mixing/(velocity*velocity));
-            const double convective=mixing*mixing*sqrt(fmax(0.,-frequency2));
             const double density=mass[j-1]*sigmaGrid.edge[j]/(h*sigmaGrid.part[j-1]);
+            if(prediction && refineFlow(prediction[j-1],frequency2,mixing,dt*density/dz,flow[j])) continue;
+            const double background=shear*mixing/
+                (1.+fmax(0.,frequency2)*mixing*mixing/(shear*shear));
+            const double convective=mixing*mixing*sqrt(fmax(0.,-frequency2));
             flow[j]=dt*(background+convective)*density/dz;
         }
     }
@@ -156,7 +186,7 @@ struct SurfaceWater {
     double total() const { return frost+bound; }
 };
 inline SurfaceWater surfaceWater(const Column& c,double vapour,double kgPerPa,
-                                 double ground,double effective,double dt) {
+                                 double ground,double effective,double dt,double seed=NAN) {
     const double cover=c.dryCover();
     const double rate=dt/(dt+waterTime); // finite transfer time in the surface layer
     const double heat=latentH2O/effective;
@@ -176,6 +206,7 @@ inline SurfaceWater surfaceWater(const Column& c,double vapour,double kgPerPa,
     SurfaceWater result=flux(0.);
     double x=0.,residual=result.total(),next=residual;
     double lo=fmin(0.,next),hi=fmax(0.,next);
+    if(seed>lo && seed<hi) next=seed;
     for(int it=0;it<48 && fabs(heat*residual)>1.e-9;++it) {
         result=flux(next);
         const double diff=result.total()-next;

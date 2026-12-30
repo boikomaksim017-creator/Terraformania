@@ -5,50 +5,157 @@
 #endif
 
 namespace mars {
-void Climate::Hybrid::complete(std::vector<Column>& cells) {
-    active=accepted=0;
-    times={};
-    auto& w=*work;
-    for(auto& slot:w.slots) if(slot.step) {
-        slot.index=active;
-        pack(cells[&slot-w.slots],*slot.step,w.input[active++]);
-    }
-    if(!active) return;
-    status=backend.dispatch(w.input,w.results,active,times);
-    if(status==co2::Status::ready) {
-        ++batches;
-        for(unsigned j=0;j<active;++j)
-            if(!w.results[j].valid()) { status=co2::Status::invalid; break; }
-    }
-    // Even on loss after upload, all prepared columns still have
-    // their FP64 input. Complete once, without replaying IR or caves.
-    auto apply=[&](Column& c) {
-        auto& slot=w.slots[&c-cells.data()];
-        if(!slot.step) return;
-        const auto* r=status==co2::Status::ready ? &w.results[slot.index] : nullptr;
-        bool certified=false;
-        const auto& q=slot.step->phase;
-        const double moved=q.solve(r ? r->interval : co2::none,&certified);
-        slot.used=finish(c,*slot.step,moved,(!q.search || certified) ? r : nullptr);
-        c.observe(c.nearAir,slot.reset);
-    };
+namespace {
+template<class F> void visit(Column* first,unsigned count,F fn) {
 #ifdef _MSC_VER
-    std::for_each(std::execution::par,cells.begin(),cells.end(),apply);
+    std::for_each(std::execution::par,first,first+count,fn);
 #else
-    std::for_each(cells.begin(),cells.end(),apply);
+    std::for_each(first,first+count,fn);
 #endif
-    for(auto& slot:w.slots) if(slot.step) {
-        accepted+=slot.used;
-        slot.step.reset();
+}
+}
+
+void Climate::Hybrid::complete(Climate& planet,unsigned base,unsigned size) {
+    auto& w=*work;
+    auto* cells=planet.cells.data()+base;
+    unsigned n=0;
+    for(unsigned i=0;i<size;++i) if(w.slots[i].last.seconds) w.slots[i].index=n++;
+    if(!n) return;
+    active+=n;
+    const auto& sites=grid();
+    const bool pipeline=backend.pipeline();
+    auto each=[&](auto fn) {
+        visit(cells,size,[&](Column& c) {
+            const unsigned i=unsigned(&c-cells);
+            auto& s=w.slots[i];
+            if(s.last.seconds) fn(c,s,base+i,s.index);
+        });
+    };
+    if(pipeline) {
+        each([&](Column& c,Slot& s,unsigned,unsigned j) {
+            s.light.emplace(c,Mixture(c.gas));
+            down::pack(c,*s.light,s.last.seconds,w.atmosphere[j]);
+        });
+        status=backend.beginDown(w.atmosphere,w.light,n,times);
+        if(status==co2::Status::ready) {
+            // The context has queued the copy. Build soil conductances and
+            // pack rock and ice state before waiting on the staging buffer.
+            each([&](Column& c,Slot& s,unsigned i,unsigned j) {
+                s.bed.emplace(c.medium(sites[i].inertia));
+                thermalgpu::pack(c,s.last.flux,s.last.seconds,*s.bed,w.material[j]);
+            });
+            status=backend.endDown(times);
+        }
+        if(status==co2::Status::ready) {
+            each([&](Column& c,Slot& s,unsigned,unsigned j) {
+                s.optics=down::accept(c,s.last.seconds,w.light[j],*s.light);
+                if(!s.optics) return;
+                auto& v=w.material[j];
+                v.down=float(s.light->down);
+                for(int k=0;k<layerCount;++k) {
+                    const auto& l=c.layers[k];
+                    const double incident=.07*s.last.flux*sigmaGrid.part[k];
+                    const float t=float(l.temperature+s.last.seconds*(s.light->heating[k]+incident)/l.capacity());
+                    if(k) v.layerT[k-1]=t;
+                    else v.lowAir=t;
+                }
+            });
+            for(unsigned i=0;i<size;++i)
+                if(w.slots[i].last.seconds && !w.slots[i].optics) status=co2::Status::invalid;
+            if(status==co2::Status::ready) status=backend.thermal(w.material,w.heat,n,times);
+        }
     }
-    if(status!=co2::Status::ready) work.reset();
+    const auto ready=co2::Status::ready;
+    auto reference=[&](Column& c,Slot& s,unsigned i) {
+        const auto& d=s.last;
+        // Preserve the optical coefficients computed before submission.
+        // Fall back to the FP64 sweep without rebuilding the gas spectrum.
+        if(s.light) {
+            s.light->beam={};
+            s.light->heating={};
+            s.light->down=0.;
+            s.light->downward(c,d.seconds);
+        }
+        prepare(s.step,c,d.flux,d.seconds,sites[i].inertia,&planet,int(i),d.time,d.gradient,
+                s.light ? &*s.light : nullptr,s.bed ? &*s.bed : nullptr);
+        s.trial=false;
+    };
+    if(status==ready) {
+        each([&](Column& c,Slot& s,unsigned i,unsigned j) {
+            const auto& d=s.last;
+            // Keep the exact FP64 phase boundary for dry ice, including
+            // first deposition. Caves have external state and run once.
+            s.trial=pipeline && !c.dry && caveCells()[i].empty() && !c.strata.drive &&
+                w.heat[j].valid();
+            if(s.trial) {
+                auto& next=w.trial[j];
+                next=c;
+                prepare(s.step,next,d.flux,d.seconds,sites[i].inertia,&planet,int(i),d.time,d.gradient,
+                        &*s.light,&*s.bed,&w.heat[j]);
+                if(s.step->phase.amount!=0.) s.trial=false;
+            }
+            if(!s.trial) reference(c,s,i);
+            pack(s.trial ? w.trial[j] : c,*s.step,w.input[j],backend.resident());
+        });
+        status=pipeline ? backend.columns(w.input,w.results,n,times)
+                        : backend.dispatch(w.input,w.results,n,times);
+        if(status==ready) {
+            ++batches;
+            for(unsigned j=0;j<n;++j)
+                if(!w.results[j].valid()) { status=co2::Status::invalid; break; }
+        }
+    }
+    each([&](Column& c,Slot& s,unsigned i,unsigned j) {
+        // An interrupted trial cannot have touched inventories, meters
+        // or caves. Complete an already prepared reference exactly once.
+        if(status!=ready && (!s.step || s.trial)) reference(c,s,i);
+        const auto* r=status==ready ? &w.results[j] : nullptr;
+        bool certified=false;
+        const auto& q=s.step->phase;
+        const double moved=q.solve(r ? r->interval : co2::none,&certified);
+        Column& target=s.trial ? w.trial[j] : c;
+        s.used=finish(target,*s.step,moved,(!q.search || certified) ? r : nullptr);
+        if(s.trial) c=target;
+        c.observe(c.nearAir,s.reset);
+    });
+    for(unsigned i=0;i<size;++i) {
+        auto& s=w.slots[i];
+        if(!s.last.seconds) continue;
+        accepted+=s.used;
+        s.last={};
+        s.step.reset();
+        s.bed.reset();
+        s.light.reset();
+    }
+    if(status!=ready) { work.reset(); winds.reset(); }
+}
+
+bool Climate::Hybrid::transport(const std::vector<Column>& cells,double rate,double* weights) {
+    if(!backend.pipeline() || !work) return false;
+    if(!winds) winds.reset(new(std::nothrow) horizontal::Result[cellCount]);
+    if(!winds) status=co2::Status::memory;
+    const auto& sites=grid();
+    for(unsigned base=0;base<cellCount && status==co2::Status::ready;base+=limit) {
+        const unsigned n=std::min(limit,cellCount-base);
+        for(unsigned j=0;j<n;++j) {
+            const unsigned i=base+j;
+            weights[i]=horizontal::pack(cells[i],sites[i].elevation,rate,work->donor[j]);
+        }
+        status=backend.horizontal(work->donor,winds.get()+base,n,times);
+        if(status==co2::Status::ready) for(unsigned j=0;j<n;++j)
+            if(!winds[base+j].valid()) { status=co2::Status::invalid; break; }
+    }
+    if(status==co2::Status::ready) return true;
+    work.reset();
+    winds.reset();
+    return false;
 }
 
 void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
     const auto& sites=grid();
     const Sun sun(mid);
-    double loss[cellCount]{};
-    if(!average) eclipseLoss(mid,dt,loss);
+    std::vector<double> loss(cellCount);
+    if(!average) eclipseLoss(mid,dt,loss.data());
     history.impacts=Impact::countAt(uint64_t(round((mid+dt*.5)/6.)));
     // Reset each longitude's measured extrema when its local sol starts.
     bool midnight[gridW]{};
@@ -64,7 +171,7 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
     if(average) for(int y=0;y<gridH;++y) daily[y]=dayMean(sites[y*gridW].normal,sun);
     // Accumulate exact incident energy at 6 s resolution. Integrate
     // short steps in staggered 120 s windows. Close at local midnight.
-    double slopes[cellCount]{};
+    std::vector<double> slopes(cellCount);
     for(int i:caveColumns()) {
         const uint64_t offset=(i*37+i/gridW)%20;
         if(midnight[i%gridW] || (firstTick+offset)/20!=(lastTick+offset)/20) slopes[i]=gradient(i);
@@ -81,7 +188,11 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         localSuns.reserve(parts);
         for(int j=0;j<parts;++j) localSuns.emplace_back(begin+(j+.5)*interval);
     }
-    if(hybrid) hybrid->active=hybrid->accepted=0;
+    if(hybrid) {
+        hybrid->active=hybrid->accepted=0;
+        hybrid->times={};
+    }
+    unsigned base=0;
     auto* batch=hybrid && hybrid->work ? hybrid : nullptr;
     auto solve=[&](Column& c) {
         const int i=int(&c-cells.data());
@@ -90,8 +201,8 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         // cave substeps feed the next one and stay strictly sequential.
         auto last=[&](double flux,double seconds,double time,bool reset) {
             if(batch) {
-                auto& slot=batch->work->slots[i];
-                exchange(c,flux,seconds,s.inertia,this,i,time,slopes[i],nullptr,&slot.step);
+                auto& slot=batch->work->slots[i-base];
+                exchange(c,flux,seconds,s.inertia,this,i,time,slopes[i],nullptr,&slot.last);
                 slot.reset=reset;
                 return;
             } else exchange(c,flux,seconds,s.inertia,this,i,time,slopes[i]);
@@ -126,29 +237,35 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         last(c.sunlight/c.pending,c.pending,mid+.5*(dt-c.pending),midnight[i%gridW]);
         c.sunlight=c.pending=0.;
     };
-#ifdef _MSC_VER
-    std::for_each(std::execution::par,cells.begin(),cells.end(),solve);
-#else
-    std::for_each(cells.begin(),cells.end(),solve);
-#endif
-    if(batch) batch->complete(cells);
+    while(base<cellCount) {
+        const unsigned length=batch ? std::min(Hybrid::limit,cellCount-base) : cellCount-base;
+        visit(cells.data()+base,length,solve);
+        if(batch) {
+            batch->complete(*this,base,length);
+            if(!batch->work) batch=nullptr;
+        }
+        base+=length;
+    }
     // Horizontal circulation mixes corresponding pressure levels only.
     // Keep reductions in fixed order independently of worker scheduling.
     constexpr uint64_t cadence=100;
     if(lastTick/cadence==firstTick/cadence) return;
     const double elapsed=6.*cadence*double(lastTick/cadence-firstTick/cadence);
     const double rate=-expm1(-elapsed/(solSeconds*2.5));
-    double weight[cellCount]{},areaSum=0.;
+    std::vector<double> weight(cellCount);
+    const auto* winds=batch && batch->transport(cells,rate,weight.data()) ? batch->winds.get() : nullptr;
+    double areaSum=0.;
     Profile global{};
     double energy[layerCount]{},incoming[layerCount]{};
     for(int i=0;i<cellCount;++i) {
         const auto& s=sites[i];
         const auto& c=cells[i];
-        weight[i]=exp(-gravity*s.elevation*Mixture(c.gas).molar()/(gasConstant*c.air));
+        weight[i]=winds ? horizontal::weight(weight[i],winds+i)
+                        : exp(-gravity*s.elevation*Mixture(c.gas).molar()/(gasConstant*c.air));
         areaSum+=s.area*weight[i];
         for(int j=0;j<layerCount;++j) {
             const auto& l=c.layers[j];
-            energy[j]+=s.area*l.heat();
+            energy[j]+=s.area*(winds ? horizontal::exported(l,j,rate,winds+i) : l.heat());
             for(int k=0;k<gasCount;++k) global[j].gas[k]+=s.area*l.gas[k];
         }
     }
@@ -156,15 +273,16 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
     const double oxygen=global[layerCount-1].gas[O2];
     const double escape=oxygen>0. ? fmin(1.,escapeRate(sun)*elapsed/oxygen) : 0.;
     for(int j=0;j<layerCount;++j) {
-        incoming[j]=energy[j]*rate/areaSum;
+        incoming[j]=winds ? energy[j]/areaSum : energy[j]*rate/areaSum;
         for(double& v:global[j].gas) v*=rate/areaSum;
     }
-    double escaped[cellCount]{};
+    std::vector<double> escaped(cellCount);
     auto circulate=[&](Column& c) {
         const int i=int(&c-cells.data());
         for(int j=0;j<layerCount;++j) {
             auto& l=c.layers[j];
-            const double retained=l.heat()*(1.-rate);
+            const double retained=winds ? l.heat()-horizontal::exported(l,j,rate,winds+i)
+                                        : l.heat()*(1.-rate);
             for(int k=0;k<gasCount;++k)
                 l.gas[k]=(1.-rate)*l.gas[k]+weight[i]*global[j].gas[k];
             l.temperature=(retained+weight[i]*incoming[j])/l.capacity();
@@ -177,11 +295,7 @@ void Climate::advance(double mid,double dt,bool average,Hybrid* hybrid) {
         vertical::equilibrate(c);
         c.observe(c.nearAir,midnight[i%gridW] && !(average && !caveCells()[i].empty()));
     };
-#ifdef _MSC_VER
-    std::for_each(std::execution::par,cells.begin(),cells.end(),circulate);
-#else
-    std::for_each(cells.begin(),cells.end(),circulate);
-#endif
+    visit(cells.data(),cellCount,circulate);
     double removed=0.;
     for(double amount:escaped) removed+=amount;
     history.escaped+=removed;

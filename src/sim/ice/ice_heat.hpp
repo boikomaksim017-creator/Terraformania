@@ -10,23 +10,25 @@ struct IceStep {
     std::array<Link,18> links;
     double source,load;
     int count=0;
-    template<int N> void add(const Layer<N>& layer,double h,double cv,double conductivity,double dt) {
+    template<int N> void add(const Layer<N>& layer,double h,double cv,double conductivity,double dt,
+                             const float* pivots) {
         if(h<=0.) return;
         double bottom=h;
         for(int j=N-1;j>=0;--j) {
             const double top=Layer<N>::edge(j,h),dz=bottom-top;
             const double storage=cv*dz/dt;
             const double r=dz/conductivity;
-            const double scale=1./(1.+r*(storage+load));
+            const double scale=soil::reciprocal(1.+r*(storage+load),pivots,count);
             source=(source+storage*layer.t[j])*scale;
             load=(storage+load)*scale;
             links[count++]={r*source,scale};
             bottom=top;
         }
     }
-    IceStep(const Column& c,const soil::Step& ground,double dt,bool separate=false):source(ground.source),load(ground.load) {
-        if(!separate) add(c.frost.water,c.waterDepth(),densityIce*soil::waterCp,2.4,dt);
-        add(c.frost.co2,c.dry/densityCO2,densityCO2*gases[CO2].cp,.56,dt);
+    IceStep(const Column& c,const soil::Step& ground,double dt,bool separate=false,
+            const float* pivots=nullptr):source(ground.source),load(ground.load) {
+        if(!separate) add(c.frost.water,c.waterDepth(),densityIce*soil::waterCp,2.4,dt,pivots);
+        add(c.frost.co2,c.dry/densityCO2,densityCO2*gases[CO2].cp,.56,dt,pivots);
     }
     double finish(Column& c,double surface) const {
         int n=count;

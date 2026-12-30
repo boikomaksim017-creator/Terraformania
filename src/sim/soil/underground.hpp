@@ -50,11 +50,12 @@ inline void initialise(Column& c,const Site& s) {
     g.calibration=width(0)/(skin.capacity()*skin.matrixK(width(0)));
 }
 
-inline double stones(Column& c,const Medium& m,double solar,double infrared,double h,double dt) {
+inline double stones(Column& c,const Medium& m,double solar,double infrared,double h,double dt,
+                     const float* predicted=nullptr) {
     auto& low=c.layers.front();
     auto& g=c.strata;
     const double emitted=c.stones.advance(g.exposure,c.composition,{c.ground,m.heat[0]},
-        {low.temperature,low.capacity()},m.conductivity[0],h,solar,infrared,dt,1.,c.coverDepth());
+        {low.temperature,low.capacity()},m.conductivity[0],h,solar,infrared,dt,1.,c.coverDepth(),predicted);
     g.stone=0.;
     for(int i=0;i<thermal::types*thermal::sizes;++i)
         g.stone+=c.stones.items[i].skin*c.composition[i/thermal::sizes]*thermal::share[i%thermal::sizes];

@@ -104,16 +104,32 @@ struct Medium {
     }
 };
 
+// A device factorization supplies the reciprocal pivot of each row.
+// Two Newton corrections square its relative error twice. Check the
+// actual FP64 pivot, since excavation or a cave may have changed a row.
+inline double reciprocal(double pivot,const float* guess,int row) {
+    if(guess) {
+        double x=guess[row];
+        const double error=1.-pivot*x;
+        if(std::abs(error)<1.e-5) {
+            x+=x*error;
+            x+=x*(1.-pivot*x);
+            return x;
+        }
+    }
+    return 1./pivot;
+}
+
 // Backward Euler for C dT/dt = div(k grad T). Eliminate the deep nodes
 // first so that the atmosphere solves against the *new* surface heat flux
 // source - load*T_surface. Recover each node once the surface is known.
 struct Step {
     Nodes offset,slope;
     double source=geothermal,load=0.;
-    Step(const Medium& m,const Profile& p,double dt) {
+    Step(const Medium& m,const Profile& p,double dt,const float* pivots=nullptr) {
         for(int i=n;i>=1;--i) {
             const double storage=m.heat[i]/dt;
-            const double inv=1./(storage+load+m.k[i]);
+            const double inv=reciprocal(storage+load+m.k[i],pivots,i-1);
             offset[i]=(storage*p.at(i)+source)*inv;
             slope[i]=m.k[i]*inv;
             source=m.k[i]*offset[i];

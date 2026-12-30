@@ -5,7 +5,7 @@
 #include <cstdio>
 
 namespace mars {
-constexpr int iceW=360,iceH=84,iceSize=2*iceW*iceH;
+constexpr int radarW=360,radarH=84,radarSize=2*radarW*radarH;
 struct Material { float east,north,tone,elevation; };
 struct Atlas {
     static constexpr int w=1440,h=720;

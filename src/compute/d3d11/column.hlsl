@@ -18,10 +18,21 @@ struct Input {
     float frost,sheet,fraction,bound;
     float extraIR,conduct,reference;
     uint search;
+#ifndef RESIDENT
     float beam[12];
+#endif
     float offset[8],link[8],capacity[8];
+#ifndef RESIDENT
     float absorb[96];
+#endif
 };
+#ifdef RESIDENT
+// Same ordering and tile as the completed downward radiation pass.
+struct DownInput { float dt,t[8],cap[8],absorb[96]; };
+struct DownResult { float beam[12],heating[8]; };
+StructuredBuffer<DownInput> downInputs : register(t2);
+StructuredBuffer<DownResult> downResults : register(t3);
+#endif
 struct Result {
     uint interval;
     float dryT,frost,bound;
@@ -84,6 +95,13 @@ Water exchangeWater(ARG c,float t) {
 
 Result columnStep(uint id) {
     Input c=inputs[id];
+#ifdef RESIDENT
+    DownInput optics=downInputs[id];
+    DownResult sky=downResults[id];
+#else
+#define optics c
+#define sky c
+#endif
     Result r;
     r.interval=0;
     float moved=c.endpoint;
@@ -134,7 +152,7 @@ Result columnStep(uint id) {
     float ratio=clamp(c.surface-float(idx),0.f,1.f);
     EACH for(uint b=0;b<12;b++) {
         float f=(1.f-ratio)*weight(idx*12+b)+ratio*weight((idx+1)*12+b);
-        beam[b]=(1.f-emissivity)*c.beam[b]+r.outgoing*f;
+        beam[b]=(1.f-emissivity)*sky.beam[b]+r.outgoing*f;
         tail-=f;
     }
     float air=r.surface;
@@ -147,7 +165,7 @@ Result columnStep(uint id) {
         float frac[12];
         EACH for(uint band=0;band<12;band++) {
             frac[band]=(1.f-ratio)*weight(idx*12+band)+ratio*weight((idx+1)*12+band);
-            float a=c.absorb[layer*12+band];
+            float a=optics.absorb[layer*12+band];
             receive+=a*beam[band];
             emit+=a*frac[band];
         }
@@ -157,11 +175,15 @@ Result columnStep(uint id) {
         float net=(receive-emit)/(1.f+response*emit);
         float source=power*(1.f+response*net);
         EACH for(uint k=0;k<12;k++)
-            beam[k]+=c.absorb[layer*12+k]*(source*frac[k]-beam[k]);
+            beam[k]+=optics.absorb[layer*12+k]*(source*frac[k]-beam[k]);
         r.heating[layer]=net;
     }
     r.space=tail*r.outgoing;
     EACH for(uint i=0;i<12;i++) r.space+=beam[i];
+#ifndef RESIDENT
+#undef sky
+#undef optics
+#endif
     return r;
 }
 #ifndef __cplusplus

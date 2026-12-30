@@ -3,7 +3,7 @@
 namespace mars {
 void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
                      Climate* planet,int column,double time,double gradientPa,PhaseTrace* trace,
-                     Pending* finalStep) {
+                     Deferred* finalStep) {
     double elapsed=0.;
     while(elapsed<dt) {
         const double left=dt-elapsed;
@@ -38,7 +38,7 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
         // phases must be committed before estimating the next duration.
         const double mid=time+elapsed+.5*(step-dt);
         if(finalStep && !trace && step==left) {
-            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,gradientPa);
+            *finalStep={solarFlux,step,mid,gradientPa};
             return;
         }
         Pending one;
@@ -54,10 +54,12 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
 }
 
 void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
-                       Climate* planet,int column,double time,double gradientPa) {
+                       Climate* planet,int column,double time,double gradientPa,
+                       const ir::Radiation* lightPass,const soil::Medium* bed,
+                       const thermalgpu::Result* estimate) {
     Mixture mix(c.gas);
-    ir::Radiation lw(c,mix);
-    lw.downward(c,dt);
+    ir::Radiation lw=lightPass ? *lightPass : ir::Radiation(c,mix);
+    if(!lightPass) lw.downward(c,dt);
     constexpr double absorption=.07;
     for(int j=0;j<layerCount;++j) {
         auto& l=c.layers[j];
@@ -68,7 +70,8 @@ void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double 
     const double reflected=shortwave*c.albedo(rocks);
     const double solar=shortwave-reflected;
     const double absorbed=solar-soil::drive(c,solar,dt);
-    const auto medium=c.medium(inertia);
+    std::optional<soil::Medium> fresh;
+    const auto& medium=bed && !c.strata.drive ? *bed : fresh.emplace(c.medium(inertia));
     double openings=rocks.area,undergroundIR=0.,redirected=0.;
     if(planet && !caveCells()[column].empty()) {
         const auto& cell=grid()[column];
@@ -97,7 +100,7 @@ void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double 
     }
 
     const double lower=.56*sqrt(mix.pressure()/610.);
-    undergroundIR+=soil::stones(c,medium,shortwave,lw.down,lower,dt);
+    undergroundIR+=soil::stones(c,medium,shortwave,lw.down,lower,dt,estimate ? estimate->rocks : nullptr);
     // The CO2 mantle is continuous. Once it is gone, expose separate
     // water-ice and rock boundaries to radiation and gas exchange.
     const bool separate=c.sheetMass()>0. && c.fraction>0. && c.dry==0.;
@@ -107,17 +110,18 @@ void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double 
     const double light=std::max(0.,absorbed-redirected-shortwave*rocks.absorptance);
     const double iceLight=light*(.49*share)/(.49*share+.78*(1.-share));
     if(separate)
-        undergroundIR+=hydro::glacier(c,patch,iceLight+patch*lw.toGround(),lower,medium.heat[0],dt);
+        undergroundIR+=hydro::glacier(c,patch,iceLight+patch*lw.toGround(),lower,medium.heat[0],dt,
+                                       estimate ? estimate->glacier : 0.,estimate ? estimate->mantle : nullptr);
     const double incoming=bare*lw.toGround()+light-iceLight;
     slot.emplace(c,medium,lw,mix,dt,lower*(1.-share),solarFlux,reflected,
-                 undergroundIR,bare,incoming,separate,share);
+                 undergroundIR,bare,incoming,separate,share,estimate);
 }
 
 double Climate::waterFactor(const Column& c,const co2::Equation& phase) {
     return Mixture(c.layers.front().gas).moles*gases[Vapour].molar/(phase.mass*gravity);
 }
 
-void Climate::pack(const Column& c,const SurfaceStep& state,co2::Input& v) {
+void Climate::pack(const Column& c,const SurfaceStep& state,co2::Input& v,bool resident) {
     state.phase.pack(v);
     v.surface=float(c.ground);
     v.vapour=float(c.layers.front().gas[Vapour]);
@@ -128,19 +132,19 @@ void Climate::pack(const Column& c,const SurfaceStep& state,co2::Input& v) {
     v.extraIR=float(state.undergroundIR);
     v.conduct=float(state.transport.surface);
     v.reference=float(state.transport.reference);
-    for(int b=0;b<ir::bands;++b) v.beam[b]=float(state.lw.beam[b]);
+    if(!resident) for(int b=0;b<ir::bands;++b) v.beam[b]=float(state.lw.beam[b]);
     for(int j=0;j<layerCount;++j) {
         v.offset[j]=float(state.transport.offset[j]);
         v.link[j]=float(state.transport.slope[j]);
         v.capacity[j]=float(c.layers[j].capacity());
-        for(int b=0;b<ir::bands;++b)
+        if(!resident) for(int b=0;b<ir::bands;++b)
             v.absorb[j*ir::bands+b]=float(state.lw.absorptance[j][b]);
     }
 }
 
 Climate::Solution Climate::surface(const Column& c,const co2::Equation& q,double moved,
-                        bool separate,double share,bool* complex) {
-    const double next=q.temperature(c.ground,moved*latentCO2);
+                        bool separate,double share,bool* complex,const co2::Result* seed) {
+    const double next=q.temperature(seed ? seed->dryT : c.ground,moved*latentCO2);
     const double pressure=q.mass*gravity-gravity*moved;
     const double factor=waterFactor(c,q);
     const double vapour=c.layers.front().gas[Vapour];
@@ -149,8 +153,9 @@ Climate::Solution Climate::surface(const Column& c,const co2::Equation& q,double
     if(complex) *complex=phases;
     const auto waterFlux=phases ? vertical::SurfaceWater{0.,
         vertical::adsorb(c.bound,vapour,factor*saturationPa(next),1.-(1.-share)*(1.-c.dryCover()),q.dt)}
-        : vertical::surfaceWater(c,vapour,factor,next,q.derivative(next),q.dt);
-    return {q.temperature(next,moved*latentCO2+waterFlux.total()*latentH2O),waterFlux};
+        : vertical::surfaceWater(c,vapour,factor,next,q.derivative(next),q.dt,
+                                 seed ? double(seed->frost)+seed->bound : NAN);
+    return {q.temperature(seed ? seed->surface : next,moved*latentCO2+waterFlux.total()*latentH2O),waterFlux};
 }
 
 bool Climate::accept(const Column& c,const SurfaceStep& state,double moved,
@@ -164,7 +169,7 @@ bool Climate::accept(const Column& c,const SurfaceStep& state,double moved,
        fabs(q.cost(r.surface)-moved*latentCO2-(double(r.frost)+r.bound)*latentH2O)>
            maxK*q.derivative(r.surface)) return false;
     bool phases=false;
-    solved=surface(c,q,moved,false,0.,&phases);
+    solved=surface(c,q,moved,false,0.,&phases,&r);
     if(phases) return false;
     const auto& w=solved.water;
     const double t=solved.temperature;
@@ -264,7 +269,7 @@ bool Climate::finish(Column& c,SurfaceStep& state,double moved,const co2::Result
     c.gas[Vapour]-=waterFlux.total();
     if(phases || (c.ice>0. && (c.ground>=water::melt(pressure) ||
         *std::max_element(c.frost.water.t.begin(),c.frost.water.t.end())>=water::melt(pressure))))
-        hydro::surface(c,dt,state.heat,separate);
+        hydro::surface(c,dt,state.heat,separate,state.contact);
     soil::diffuse(c,Mixture(c.gas).pressure(),dt);
     vertical::remap(c.layers);
     vertical::clouds(c,dt);

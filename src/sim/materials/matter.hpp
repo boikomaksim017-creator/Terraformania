@@ -14,6 +14,26 @@ struct State {
     double skin=210.,core=210.;
     bool valid() const { return skin>0. && core>0. && std::isfinite(skin+core); }
 };
+// Quartic radiation balance for a finite surface. Test a proposed
+// temperature against the actual, possibly changed, neighbouring bodies.
+// Accept only a small Newton correction. Finish to the CPU tolerance.
+inline double radiativeRoot(double slope,double rhs,double coeff,double t,int iterations,double predicted) {
+    if(predicted>0. && predicted<2000.) {
+        const double b=coeff*predicted*predicted*predicted;
+        const double d=((slope+b)*predicted-rhs)/(slope+4.*b);
+        if(std::abs(d)<.1) {
+            t=predicted-d;
+            if(std::abs(d)<1.e-9) return t;
+        }
+    }
+    for(int i=0;i<iterations;++i) {
+        const double b=coeff*t*t*t;
+        const double stepK=((slope+b)*t-rhs)/(slope+4.*b);
+        t-=stepK;
+        if(fabs(stepK)<1.e-9) break;
+    }
+    return t;
+}
 struct Body {
     Material material;
     Geometry shape;
@@ -35,7 +55,7 @@ struct Body {
     // Inputs in W per projected m². Return emitted W summed over the bodies.
     double advance(State& s,double count,soil::Reservoir bed,soil::Reservoir air,
                    double groundK,double convection,double solar,double longwave,
-                   double dt,double sky=1.,double coreJoules=0.) const {
+                   double dt,double sky=1.,double coreJoules=0.,double predicted=0.) const {
         const double a=count*shape.footprint,cap=count*heatCapacity();
         const double outer=.25*cap,inner=.75*cap;
         s.core+=coreJoules/inner; // work deposited inside each body, J per body
@@ -46,13 +66,7 @@ struct Body {
         const double rhs=outer/dt*s.skin+rock*bed.t+gas*air.t+deep*s.core+
                          a*((1.-material.albedo)*solar+material.emissivity*longwave);
         const double coeff=sky*a*material.emissivity*5.670374419e-8;
-        double t=s.skin;
-        for(int i=0;i<12;++i) {
-            const double b=coeff*t*t*t;
-            const double stepK=((slope+b)*t-rhs)/(slope+4.*b);
-            t-=stepK;
-            if(fabs(stepK)<1.e-9) break;
-        }
+        const double t=radiativeRoot(slope,rhs,coeff,s.skin,12,predicted);
         bed.t+=dt*rock*(t-bed.t)/bed.capacity;
         air.t+=dt*gas*(t-air.t)/air.capacity;
         s.core+=dt*deep*(t-s.core)/inner;
@@ -118,7 +132,7 @@ struct Bank {
     }
     double advance(double area,const Weights& fractions,soil::Reservoir bed,soil::Reservoir air,
                    double substrate,double h,double solar,double infrared,double dt,
-                   double sky=1.,double cover=0.) {
+                   double sky=1.,double cover=0.,const float* predicted=nullptr) {
         if(area<=0.) return 0.;
         double emitted=0.;
         for(int k=0;k<types;++k) {
@@ -134,7 +148,8 @@ struct Bank {
                 const double exposed=std::max(0.,1.-cover/b.shape.depth);
                 if(!sky) b.material.albedo=0.;
                 const double kBed=1./(b.resistance()+.5*b.shape.depth/substrate);
-                emitted+=b.advance(items[i],n,bed,air,kBed,h*exposed,solar*exposed,infrared*exposed,dt,sky*exposed);
+                emitted+=b.advance(items[i],n,bed,air,kBed,h*exposed,solar*exposed,infrared*exposed,dt,sky*exposed,
+                                   0.,predicted ? predicted[i] : 0.);
                 if(prior>0.) {
                     const auto& other=catalogue[i-1];
                     const double contact=.018*std::min(patch,prior*other.shape.footprint);

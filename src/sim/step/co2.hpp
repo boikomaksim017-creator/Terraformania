@@ -4,7 +4,11 @@
 #include <cstdint>
 #include <cmath>
 
+namespace mars::down { struct Input; struct Result; }
+namespace mars::thermalgpu { struct Input; struct Result; }
+namespace mars::horizontal { struct Input; struct Result; }
 namespace mars::co2 {
+constexpr unsigned tileCapacity=7200;
 // Wire layout shared with column.hlsl. One packet per completed column,
 // independent of the presence of dry ice. No persistent inventory on GPU.
 constexpr unsigned iterations=22, prefix=14;
@@ -54,10 +58,29 @@ struct Result {
 static_assert(sizeof(Constants)==112 && sizeof(Input)==608 && sizeof(Result)==64);
 enum class Status { ready, unavailable, memory, shader, device, invalid };
 struct Times {
+    uint64_t bytes=0,skipped=0,download=0;
+    unsigned passes=0;
     double upload=0.,wait=0.,read=0.,compute=-1.; // wall ms, GPU timestamp ms if supported
 };
 struct Backend {
     virtual ~Backend()=default;
+    virtual bool pipeline() const noexcept { return false; }
+    // beginDown borrows its output until endDown. No other dispatch may
+    // use this device while the readback is outstanding.
+    virtual Status beginDown(const down::Input*,down::Result*,unsigned,Times&) noexcept {
+        return Status::unavailable;
+    }
+    virtual Status endDown(Times&) noexcept { return Status::ready; }
+    virtual Status thermal(const thermalgpu::Input*,thermalgpu::Result*,unsigned,Times&) noexcept {
+        return Status::unavailable;
+    }
+    virtual Status horizontal(const horizontal::Input*,horizontal::Result*,unsigned,Times&) noexcept {
+        return Status::unavailable;
+    }
+    virtual bool resident() const noexcept { return false; }
+    virtual Status columns(const Input* in,Result* out,unsigned n,Times& times) noexcept {
+        return dispatch(in,out,n,times);
+    }
     virtual Status dispatch(const Input* in,Result* out,unsigned count,Times& times) noexcept=0;
 };
 
