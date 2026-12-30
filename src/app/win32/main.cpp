@@ -9,6 +9,7 @@
 #include "../../storage/save.hpp"
 #include "../../tools/co2_benchmark.hpp"
 #include <sstream>
+#include <fstream>
 #include "../../runtime/session.hpp"
 #include "../../ui/panel.hpp"
 

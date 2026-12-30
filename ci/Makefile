@@ -1,7 +1,7 @@
 # Portable, CPU-only simulation and host-side tests. Run from repository root.
 CXX ?= g++
 CXXFLAGS ?= -O2
-override CXXFLAGS += -std=c++17 -pthread -UNDEBUG
+override CXXFLAGS += -std=c++17 -pthread -UNDEBUG -ffp-contract=off
 OUT := build/portable
 CORE := $(wildcard src/sim/*/*.cpp) src/platform/resources.cpp
 APP := $(CORE) src/runtime/runner.cpp src/platform/replace.cpp $(wildcard src/storage/*.cpp)
