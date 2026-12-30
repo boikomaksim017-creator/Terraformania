@@ -6,6 +6,8 @@
 #include <string>
 #include "d3d.hpp"
 #include "save.hpp"
+#include "co2_benchmark.hpp"
+#include <sstream>
 #include "session.hpp"
 #include "panel.hpp"
 
@@ -13,6 +15,9 @@ namespace {
 namespace fs=std::filesystem;
 constexpr wchar_t title[]=L"Марс · v0.19.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
+mars::co2::DirectCompute co2Device;
+std::unique_ptr<mars::Climate::Hybrid> hybrid;
+bool co2Warp=false;
 std::unique_ptr<mars::Simulation> sim;
 mars::StoneCache cache;
 mars::Detail detail;
@@ -184,9 +189,22 @@ void caption(HWND w) {
             const auto local=observed->local(p,info.display);
             swprintf_s(extra,L"  %.1f K  LOD %ls  кэш %.0f%%",local.ground,reduced?L"−":L"1",percent);
         }
-        swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
+        wchar_t compute[64]=L"Физика CPU";
+        if(hybrid) {
+            using mars::co2::Status;
+            if(info.status==Status::ready)
+                swprintf_s(compute,L"Физика %ls %u/%u",co2Warp ? L"WARP" : L"GPU",info.accepted,info.active);
+            else {
+                const wchar_t* reason=info.status==Status::memory ? L"мало памяти" :
+                    info.status==Status::shader ? L"ошибка шейдера" :
+                    info.status==Status::device ? L"сбой устройства" :
+                    info.status==Status::invalid ? L"ошибка результата" : L"GPU недоступен";
+                swprintf_s(compute,L"Физика CPU (%ls)",reason);
+            }
+        }
+        swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
            title,status,gpu ? (warp ? L"D3D11 WARP" : L"D3D11") : L"CPU",fps,frameMs,
-           geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);
+           compute,geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);
     } else swprintf_s(text,L"%ls  %ls   |   %ls   |   0 · статистика   O · орбиты   I · атмосфера   U · грунт   L · породы   F1 · помощь",title,status,geo);
     if(panel && IsWindowVisible(panel)) {
         wchar_t label[56]{};
@@ -702,7 +720,9 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                     MessageBoxW(w,L"Tab    Глобус / разрез     ·     Home    Исходный профиль\n"
                         L"На глобусе щёлкните по месту, чтобы открыть его разрез.\n"
                         L"Мышь или стрелки    Перемещение     ·     Колесо    Масштаб\n"
-                        L"M    Разметка     ·     F3    Показатели     ·     0    Статистика планеты\n\n"
+                        L"M    Разметка     ·     F3    Показатели     ·     0    Статистика планеты\n"
+                        L"Обмен CO₂, воды и тепла    --column-gpu для видеокарты, --column-warp для проверки.\n"
+                        L"F3    Принятые / отправленные ячейки     ·     --column-bench    Сравнение CPU и GPU\n\n"
                         L"O    Орбиты и солнечный ветер     ·     P    Фобос / Деймос\n"
                         L"Щелчок по метке приближает спутник. F2 возвращает Марс.\n"
                         L"E    Прохождение Фобоса    ·    Shift+E    Деймоса\n"
@@ -798,9 +818,31 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
     if(!mars::atlas.load()) return 3;
     observed=std::make_unique<mars::Climate>();
     orbit.enabled=true;
-    sim=std::make_unique<mars::Simulation>();
-    sim->speed(1);
+    bool cpuRender=false,co2Gpu=false,benchmark=false;
+    std::istringstream args(options);
+    for(std::string arg;args>>arg;) {
+        if(arg=="--cpu") cpuRender=true;
+        if(arg=="--warp") warp=true;
+        if(arg=="--column-bench" || arg=="--co2-bench") benchmark=true;
+        if(arg=="--column-gpu" || arg=="--co2-gpu") co2Gpu=true;
+        if(arg=="--column-warp" || arg=="--co2-warp") co2Warp=true;
+    }
     initStorage();
+    if(benchmark) {
+        if(slot.empty()) return 5;
+        const auto path=slot.parent_path()/L"co2-benchmark.md";
+        std::ofstream output(path);
+        const bool ok=output && mars::co2::benchmark(output,co2Warp);
+        output.close();
+        const bool complete=ok && bool(output);
+        MessageBoxW(nullptr,path.c_str(),complete ? L"Сравнение расчёта колонок завершено" : L"Не удалось сравнить расчёт колонок",
+                    MB_OK|(complete ? MB_ICONINFORMATION : MB_ICONERROR));
+        return complete ? 0 : 6;
+    }
+    if(co2Gpu || co2Warp)
+        hybrid=std::make_unique<mars::Climate::Hybrid>(co2Device,co2Device.init(co2Warp));
+    sim=std::make_unique<mars::Simulation>(hybrid.get());
+    sim->speed(1);
     WNDCLASSW cls{};
     cls.hInstance=instance;
     cls.lpszClassName=L"MarsProfileWindow";
@@ -825,8 +867,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR options,int show) {
         protectAuto=true;
         notify(win,L"Автосохранение повреждено · F5 для отдельной записи");
     }
-    warp=strcmp(options,"--warp")==0;
-    if(strcmp(options,"--cpu")!=0) {
+    if(!cpuRender) {
         gpu=std::make_unique<mars::DirectRenderer>();
         if(!gpu->init(win,warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE)) gpu.reset();
     }

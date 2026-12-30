@@ -136,11 +136,12 @@ struct Transport {
 // Implicit adsorption isotherm. The equilibrium inventory of soil is
 // 0.38 kg/m² times the FINAL relative saturation at the ground. Solving
 // for both reservoirs together avoids exhausting the shallow air volume.
+constexpr double bindingCapacity=.38,bindingTime=8.*solSeconds,waterTime=6000.;
 inline double adsorb(double bound,double vapour,double saturated,double cover,double dt) {
-    constexpr double capacity=.38;
+    constexpr double capacity=bindingCapacity;
     const double contact=dt*(1.-cover);
     if(!contact) return 0.;
-    const double rate=contact/(8.*solSeconds+contact);
+    const double rate=contact/(bindingTime+contact);
     const double plateau=rate*(capacity-bound);
     if(!std::isfinite(saturated)) return -rate*bound;
     const double linear=rate*(capacity*vapour-bound*saturated)/(saturated+rate*capacity);
@@ -157,7 +158,7 @@ struct SurfaceWater {
 inline SurfaceWater surfaceWater(const Column& c,double vapour,double kgPerPa,
                                  double ground,double effective,double dt) {
     const double cover=c.dryCover();
-    const double rate=dt/(dt+6000.); // finite transfer time in the surface layer
+    const double rate=dt/(dt+waterTime); // finite transfer time in the surface layer
     const double heat=latentH2O/effective;
     auto flux=[&](double net) {
         const double target=kgPerPa*saturationPa(ground+heat*net);

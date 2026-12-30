@@ -58,8 +58,9 @@ inline double frostPoint(double p) {
     }
     return .5*(lo+hi);
 }
+constexpr double dryReferenceK=148.,dryReferencePa=610.;
 inline double dryPoint(double partialPa) {
-    return partialPa>0. ? 1./(1./148.-gasConstant/(latentCO2*gases[CO2].molar)*log(partialPa/610.)) : 0.;
+    return partialPa>0. ? 1./(1./dryReferenceK-gasConstant/(latentCO2*gases[CO2].molar)*log(partialPa/dryReferencePa)) : 0.;
 }
 
 constexpr int layerCount=8;

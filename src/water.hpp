@@ -11,15 +11,16 @@ constexpr double sublimation=2834000.;
 inline double melt(double pressure) { return triple-7.42e-8*(pressure-pt); }
 // Enthalpy of liquid above the same mass of ice at t.
 inline double offset(double t) { return fusion+extra*(t-triple); }
+constexpr double coldLimit=110.,iceA=9.550426,iceB=5723.265,iceC=3.53068,iceD=.00728332;
 inline double sat(double t) {
     if(!(t>0.)) return 0.;
     if(t<triple) {
-        if(t<110.) { // IAPWS sublimation release
+        if(t<coldLimit) { // IAPWS sublimation release
             const double x=t/triple;
             return pt*exp((-21.2144006*pow(x,.003333333333)+27.3203819*pow(x,1.20666667)
                 -6.10598130*pow(x,1.70333333))/x);
         }
-        return exp(9.550426-5723.265/t+3.53068*log(t)-.00728332*t);
+        return exp(iceA-iceB/t+iceC*log(t)-iceD*t);
     }
     if(t>=critical) return INFINITY;
     const double x=1.-t/critical,y=sqrt(x);

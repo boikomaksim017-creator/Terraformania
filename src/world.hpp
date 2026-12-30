@@ -21,13 +21,16 @@ struct World {
     bool paused=false;
     int speed=0;
     Climate climate;
+    unsigned co2Active=0,co2Accepted=0; // diagnostics only
     double seconds() const { return double(ticks)*6.; }
-    uint64_t integratePart(uint64_t steps,bool seasonal) {
+    uint64_t integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybrid=nullptr) {
         if(!steps) return 0;
         const auto plan=StepPlan::choose(steps,seasonal);
         const auto n=plan.ticks;
         const bool average=plan.meanLight;
-        climate.advance(seconds()+double(n)*3.,double(n)*6.,average);
+        climate.advance(seconds()+double(n)*3.,double(n)*6.,average,hybrid);
+        co2Active=hybrid ? hybrid->active : 0;
+        co2Accepted=hybrid ? hybrid->accepted : 0;
         const auto priorSol=uint64_t(seconds()/solSeconds);
         ticks+=n;
         if(uint64_t(seconds()/solSeconds)!=priorSol)
@@ -36,11 +39,11 @@ struct World {
             climate.log(seconds());
         return n;
     }
-    void integrate(uint64_t steps,bool seasonal=false) {
-        while(steps) steps-=integratePart(steps,seasonal);
+    void integrate(uint64_t steps,bool seasonal=false,Climate::Hybrid* hybrid=nullptr) {
+        while(steps) steps-=integratePart(steps,seasonal,hybrid);
     }
-    void advance() {
-        if(!paused) integrate(strides[speed]);
+    void advance(Climate::Hybrid* hybrid=nullptr) {
+        if(!paused) integrate(strides[speed],false,hybrid);
     }
     uint64_t nextSeasonTick() const {
         const auto ls=Sun(seconds()).ls;
@@ -49,8 +52,8 @@ struct World {
         if(dt<.001) dt+=year;
         return ticks+uint64_t(ceil(dt/6.));
     }
-    void nextSeason() {
-        integrate(nextSeasonTick()-ticks,true);
+    void nextSeason(Climate::Hybrid* hybrid=nullptr) {
+        integrate(nextSeasonTick()-ticks,true,hybrid);
     }
 };
 } // namespace mars

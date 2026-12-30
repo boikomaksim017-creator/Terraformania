@@ -1,6 +1,7 @@
 #include "../src/save.hpp"
 #include "../src/maps.hpp"
 #include "geology.hpp"
+#include "co2.hpp"
 #include "thermal.hpp"
 #include <cassert>
 #include <algorithm>
@@ -406,6 +407,30 @@ static void checkSol() {
         assert(ground>nearGround && nearGround>upper);
     }
 }
+// Two independent trajectories, with identical calendar steps. Keep this
+// error separate from the much larger Y vs. hourly integration error.
+static void compareSeason(const World& cpu,const World& hybrid) {
+    assert(cpu.ticks==hybrid.ticks);
+    double ground=0.,air=0.,dry=0.,water=0.,extreme=0.;
+    for(int i=0;i<cellCount;++i) {
+        const auto& x=cpu.climate.cells[i]; const auto& y=hybrid.climate.cells[i];
+        assert(x.valid() && y.valid());
+        ground=fmax(ground,fabs(x.ground-y.ground));
+        extreme=fmax(extreme,fmax(fabs(x.minGround-y.minGround),fabs(x.maxGround-y.maxGround)));
+        dry=fmax(dry,fabs(x.dry-y.dry));
+        water=fmax(water,fmax(fabs(x.ice-y.ice),fabs(x.bound-y.bound)));
+        for(int j=0;j<layerCount;++j)
+            air=fmax(air,fabs(x.layers[j].temperature-y.layers[j].temperature));
+    }
+    const auto a=cpu.climate.budget(),b=hybrid.climate.budget();
+    const double dp=fabs(a.meanPressure()-b.meanPressure());
+    std::printf("Column Y vs CPU: max ground %.6g K, daily extremes %.6g K, air %.6g K, "
+                "CO2 %.6g kg/m2, H2O %.6g kg/m2, pressure %.6g Pa\n",ground,extreme,air,dry,water,dp);
+    assert(ground<.05 && extreme<.05 && air<.1 && dry<.01 && water<.001 && dp<.001);
+    for(int pole=0;pole<2;++pole)
+        assert(fabs(a.cap[pole]-b.cap[pole])<1.e-6*a.carbon());
+}
+
 int main() {
     assert(atlas.load());
     checkSoil();
@@ -442,15 +467,35 @@ int main() {
     }
     checkLayer(w.climate.cells[cellCount/2]);
     double lowest=initial.meanPressure(),highest=lowest,maxRH=0;
-    World continuous;
+    World continuous,accelerated=w;
+    testco2::Device compute;
+    assert(compute.init(true)==co2::Status::ready);
+    Climate::Hybrid hybrid(compute);
     for(int season=0;season<4;++season) {
         w.nextSeason();
+        accelerated.nextSeason(&hybrid);
+        assert(hybrid.status==co2::Status::ready && hybrid.batches);
+        compare(accelerated.climate.budget(),initial);
+        checkAccounts(accelerated);
+        compareSeason(w,accelerated);
         const auto balance=w.climate.budget();
         compare(balance,initial);
         // Replay at the fastest continuous speed (one hour per update) up
         // to the very same tick. A warm bias can erase the winter cap even
         // if conservation alone still passes.
-        continuous.integrate(w.ticks-continuous.ticks);
+        // Retain the full hourly CPU reference. Replay selected ordinary
+        // steps through the shader from exactly the same world and time.
+        for(unsigned j=0;continuous.ticks<w.ticks;++j) {
+            const auto remaining=w.ticks-continuous.ticks;
+            if(j%256==0 || remaining<=600) {
+                auto replay=continuous;
+                replay.integratePart(remaining,false,&hybrid);
+                continuous.integratePart(remaining,false);
+                testco2::compareColumns(continuous,replay,true);
+                assert(hybrid.status==co2::Status::ready);
+            } else continuous.integratePart(remaining,false);
+        }
+
         const auto hourly=continuous.climate.budget();
         compare(hourly,initial);
         checkAccounts(w);

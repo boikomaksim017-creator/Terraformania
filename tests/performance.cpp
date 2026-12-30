@@ -5,8 +5,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <sstream>
 #include <cassert>
 
+#ifdef _WIN32
+#include "../src/co2_benchmark.hpp"
+#endif
 using namespace mars;
 using Clock=std::chrono::steady_clock;
 static unsigned sample=0;
@@ -120,6 +124,13 @@ int main() {
     std::printf("Cache: %llu hits / %llu misses. Sample %u\n",
                 (unsigned long long)cache.hits,(unsigned long long)cache.misses,sample);
     report<<"\nCPU reference renderer, active grid, moving camera. No presentation or GPU timing.\n";
+#ifdef _WIN32
+    // Exercise the real compiled shader even on runners without an adapter.
+    std::ostringstream columns;
+    ok &= co2::benchmark(columns,true);
+    report<<columns.str();
+    std::printf("%s",columns.str().c_str());
+#endif
     report.close();
     if(!ok || !report || !cache.hits || !sample) return 1;
     return 0;

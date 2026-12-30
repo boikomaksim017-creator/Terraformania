@@ -38,6 +38,9 @@ class Simulation {
     uint64_t revision=0,generation=1;
     double stepMs=0;
     Clock::time_point lastTick=Clock::now();
+    Climate::Hybrid* hybrid;
+    co2::Status status;
+    bool executing=false;
     std::thread worker;
 
     void reschedule() {
@@ -61,9 +64,12 @@ class Simulation {
             if(candidate && !progress.ready()) {
                 auto pending=candidate;
                 const auto left=progress.goal-progress.completed;
+                executing=true;
                 lock.unlock();
-                pending->integratePart(left,true);
+                pending->integratePart(left,true,hybrid);
                 lock.lock();
+                executing=false;
+                if(hybrid) status=hybrid->status;
                 if(pending==candidate) progress.completed=pending->ticks;
                 else next=lastTick+interval;
                 changed.notify_all();
@@ -80,7 +86,8 @@ class Simulation {
                 continue;
             }
             lastTick=Clock::now();
-            world.advance();
+            world.advance(hybrid);
+            if(hybrid) status=hybrid->status;
             ++generation;
             stepMs=std::chrono::duration<double,std::milli>(Clock::now()-lastTick).count();
             next+=interval;
@@ -88,7 +95,8 @@ class Simulation {
         }
     }
 public:
-    Simulation():worker([this]{run();}) {}
+    explicit Simulation(Climate::Hybrid* device=nullptr):hybrid(device),
+        status(device ? device->status : co2::Status::unavailable),worker([this]{run();}) {}
     ~Simulation() {
         { std::lock_guard<std::mutex> lock(guard); stopping=true; }
         changed.notify_all();
@@ -160,10 +168,12 @@ public:
         reschedule();
     }
     void step(bool quarterSol) {
-        std::lock_guard<std::mutex> lock(guard);
+        std::unique_lock<std::mutex> lock(guard);
+        changed.wait(lock,[&]{return !executing || candidate;});
         if(candidate) return;
         if(!quarterSol) world.paused=true;
-        world.integrate(quarterSol ? uint64_t(round(solSeconds/24.)) : 1);
+        world.integrate(quarterSol ? uint64_t(round(solSeconds/24.)) : 1,false,hybrid);
+        if(hybrid) status=hybrid->status;
         ++generation;
         reschedule();
     }
@@ -171,13 +181,13 @@ public:
         std::lock_guard<std::mutex> lock(guard);
         out=world;
     }
-    struct Sample { double seconds,ms; bool paused; int speed; double display; };
+    struct Sample { double seconds,ms; bool paused; int speed; double display; co2::Status status; unsigned active,accepted; };
     Sample sample() const {
         std::lock_guard<std::mutex> lock(guard);
         const double fraction=(world.paused || candidate) ? 0. :
             saturate(std::chrono::duration<double>(Clock::now()-lastTick).count()*10.);
         return {world.seconds(),stepMs,world.paused,world.speed,
-                world.seconds()+6.*World::strides[world.speed]*fraction};
+                world.seconds()+6.*World::strides[world.speed]*fraction,status,world.co2Active,world.co2Accepted};
     }
     bool readClimate(uint64_t& seen,Climate& out,double* time=nullptr) const {
         std::lock_guard<std::mutex> lock(guard);
