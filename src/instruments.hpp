@@ -73,6 +73,7 @@ struct Card {
         if(q.globe || q.part==Part::surface || more || pinned) row(L"Место",place(q.p),muted);
         if(q.part==Part::surface) {
             const double elevation=atlas.elevation(q.p.longitude(),q.p.latitude());
+            if(f!=Field::liquid) metric(L"Жидкая вода",c.liquid,L"кг/м²",teal);
             if(f!=Field::height) metric(L"Высота MOLA",elevation,L"м");
             if(f==Field::none || more) metric(L"Грунт",c.ground-273.15,L"°C",orange);
             if(f!=Field::pressure) metric(L"Давление у земли",Mixture(c.gas).pressure(),L"Па");
@@ -82,6 +83,12 @@ struct Card {
                 const double east=(atlas.elevation(lon+d,lat)-atlas.elevation(lon-d,lat))/
                                   (2.*radius*d*fmax(1.e-8,cos(lat)));
                 const double north=(atlas.elevation(lon,lat+d)-atlas.elevation(lon,lat-d))/(2.*radius*d);
+                const double pressure=Mixture(c.gas).pressure();
+                const auto& layer=c.layers[0];
+                metric(L"Давление пара",pressure*Mixture(layer.gas).fraction(layer.gas[Vapour],Vapour),L"Па");
+                if(pressure>=water::pt) metric(L"Кипение H₂O",water::boiling(pressure)-273.15,L"°C");
+                else row(L"Фаза H₂O",L"Ниже тройной точки",teal);
+                if(c.sheetMass()>0. && c.dry==0.) metric(L"Поверхность ледника",c.glacierT-273.15,L"°C");
                 metric(L"Уклон MOLA",atan(hypot(east,north))/deg,L"°");
                 metric(L"Альбедо",c.albedo()*100.,L"%");
                 metric(L"Воздух",c.nearAir-273.15,L"°C");
@@ -116,6 +123,7 @@ struct Card {
                     for(auto gas:{CO2,N2,Argon,O2,Vapour}) metric(gases[gas].name,s.gasPercent(gas),L"%");
                 }
             } else if(q.part==Part::skin) {
+                if(f!=Field::liquid) metric(L"Жидкая вода",s.value(Field::liquid),L"кг/м²",teal);
                 metric(L"Иней",1000.*s.value(Field::water)*densityIce,L"г/м²");
                 metric(L"Свет на поверхности",s.value(Field::solar),L"Вт/м²");
                 if(more) {
@@ -134,6 +142,8 @@ struct Card {
                 }
             } else if(s.rockDepth()<=soil::z[soil::n]) {
                 const auto& bed=s.material();
+                if(f!=Field::liquid) metric(L"Жидкая вода",bed.liquid,L"кг/м²",teal);
+                metric(L"Пар в порах",bed.vapour,L"кг/м²");
                 metric(L"Лёд в пласте",bed.ice(),L"кг/м²");
                 const int main=int(std::max_element(bed.kg.begin(),bed.kg.end())-bed.kg.begin());
                 if(more) {

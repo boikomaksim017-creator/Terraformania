@@ -12,7 +12,7 @@ inline void diffuse(Column& c,double pressure,double dt) {
     using Row=std::array<double,size>;
     Row temp,volume,total,ice,sat,feedback,cap,link,offset,slope,x,water,heat{};
     temp[0]=low.temperature;
-    cap[0]=air.capacity;
+    cap[0]=air.capacity+low.drops*mars::water::extra;
     total[0]=low.gas[Vapour];
     volume[0]=air.moles*gasConstant*temp[0]/pressure;
     // Resistance of the same near-surface film used for the open air,
@@ -26,7 +26,7 @@ inline void diffuse(Column& c,double pressure,double dt) {
         const double dz=width(j),t=c.meanBed(j);
         temp[i]=t;
         total[i]=b.water();
-        ice[i]=b.ice();
+        ice[i]=b.ice()+b.liquid;
         cap[i]=b.capacity();
         volume[i]=b.empty(dz);
         const double phi=volume[i]/dz;
@@ -84,11 +84,51 @@ inline void diffuse(Column& c,double pressure,double dt) {
     for(int i=1;i<size;++i) {
         const int j=i-1;
         auto& b=c.strata.bed[j];
-        const double frozen=(wet&(1u<<i)) ? std::min(water[i]-x[i]*volume[i],ice[i]+rhoIce*volume[i]) : 0.;
+        double frozen=(wet&(1u<<i)) ? std::min(water[i]-x[i]*volume[i],(width(j)-b.solid())*rhoIce) : 0.;
         b.vapour=water[i]-frozen;
-        b.lens=std::min(b.lens,frozen);
-        b.pore=frozen-b.lens;
-        const double delta=(heat[i]+latentH2O*(frozen-ice[i]))/(cap[i]+waterCp*(water[i]-total[i]));
+        // Transport moves vapour, not condensed material. Include its
+        // change of gravitational energy when crossing bed boundaries.
+        const double dm=water[i]-total[i];
+        const double depth=face(first[j])+.5*width(j);
+        const double C=cap[i]-b.liquid*mars::water::extra+waterCp*dm;
+        const double E=(C+b.liquid*mars::water::extra)*(temp[i]-mars::water::triple)
+            +heat[i]+latentH2O*(frozen-ice[i])+b.liquid*mars::water::fusion+gravity*depth*dm;
+        // Open pores exchange dry gas with the overlying air. Vapour in
+        // the void is a separate finite reservoir. Iterate it against
+        // the *new* free volume and temperature at melt or refreeze.
+        const double dry=pressure*(1.-air.fraction(total[0],Vapour));
+        const double space=width(j)-b.solid();
+        const double rv=gasConstant/gases[Vapour].molar;
+        const double pv=volume[i]>0. ? b.vapour*rv*temp[i]/volume[i] : saturationPa(temp[i]);
+        auto phase=mars::water::partition(C,E,frozen,dry+pv);
+        if((frozen>0. && phase.t>=mars::water::melt(dry+pv)) || b.liquid>0.) {
+            const double initial=b.vapour;
+            double lo=0.,hi=water[i];
+            auto balance=[&](double v) {
+                const double condensed=water[i]-v;
+                const double u=E+(initial-v)*latentH2O;
+                phase=mars::water::partition(C,u,condensed,pressure);
+                if(phase.t<=0.) return 1.; // more vapour than the available heat permits
+                double free=space-(condensed-phase.liquid)/rhoIce-phase.liquid/mars::water::rho;
+                const double p=free>0. ? dry+v*rv*phase.t/free : dry+saturationPa(phase.t);
+                phase=mars::water::partition(C,u,condensed,p);
+                free=space-(condensed-phase.liquid)/rhoIce-phase.liquid/mars::water::rho;
+                return v*rv*phase.t-std::max(0.,free)*saturationPa(phase.t);
+            };
+            if(balance(hi)>0.) {
+                for(int pass=0;pass<48;++pass) {
+                    const double v=.5*(lo+hi);
+                    if(balance(v)>0.) hi=v; else lo=v;
+                }
+                balance(hi);
+            }
+            b.vapour=hi;
+            frozen=water[i]-hi;
+        }
+        b.liquid=phase.liquid;
+        b.lens=std::min(b.lens,frozen-b.liquid);
+        b.pore=frozen-b.liquid-b.lens;
+        const double delta=phase.t-temp[i];
         for(int k=first[j];k<first[j+1];++k) c.node(k)+=delta;
     }
 }

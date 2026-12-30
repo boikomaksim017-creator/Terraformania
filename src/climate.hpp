@@ -5,6 +5,7 @@
 #include "space.hpp"
 #include "vertical.hpp"
 #include "pores.hpp"
+#include "hydrology.hpp"
 #include <algorithm>
 #ifdef _MSC_VER
 #include <execution>
@@ -12,13 +13,15 @@
 
 namespace mars {
 struct Budget {
+    double surfaceLiquid=0.,bedLiquid=0.,caveLiquid=0.,cloudLiquid=0.,bedVapour=0.,bedIce=0.;
+    double liquid() const { return surfaceLiquid+bedLiquid+caveLiquid+cloudLiquid; }
     double escaped=0.,caveIce=0.,underground=0.;
     Inventory gas{},caveGas{};
     double stock(int species) const { return gas[species]+caveGas[species]; }
     double dry=0,ice=0,soil=0,cloud=0,dryArea=0,iceArea=0;
     double cap[2]{},waterCap[2]{},area[2]{};
     double carbon() const { return stock(CO2)+dry; }
-    double water() const { return stock(Vapour)+ice+soil+cloud+caveIce+underground; }
+    double water() const { return stock(Vapour)+ice+soil+cloud+caveIce+underground+surfaceLiquid+caveLiquid; }
     double meanPressure() const { return Mixture(gas).pressure()/planetArea; }
 };
 
@@ -50,6 +53,9 @@ inline void eclipseLoss(double mid,double dt,double* loss) {
 }
 
 struct Climate {
+    // Bolometric forcing for reproducible experiments. The orbit, apparent
+    // solar radius and wind history still use the unmodified Sun.
+    double illumination=1.;
     SpaceHistory history;
     stats::Archive archive;
     std::vector<Column> cells;
@@ -139,7 +145,7 @@ struct Climate {
         for(int i=0;i<steps;++i) {
             const Sun sun(initialTime+(i+.5)*dt);
             const double cosZenith=fmax(0.,point.dot(sun.dir));
-            const double light=cosZenith*sun.flux*Sky(sun).transmission(point);
+            const double light=illumination*cosZenith*sun.flux*Sky(sun).transmission(point);
             exchange(c,light,dt,ti>0. ? ti : cell.inertia);
             double nextHour=Sun(initialTime+(i+1)*dt).hour(lon);
             c.observe(surfaceAir(c,Mixture(c.gas)),nextHour<hour);
@@ -163,7 +169,14 @@ struct Climate {
             b.ice+=a*frozen;
             b.soil+=a*c.bound;
             b.underground+=a*c.strata.water();
+            b.surfaceLiquid+=a*c.liquid;
+            for(const auto& bed:c.strata.bed) {
+                b.bedLiquid+=a*bed.liquid;
+                b.bedIce+=a*bed.ice();
+                b.bedVapour+=a*bed.vapour;
+            }
             b.cloud+=a*c.haze;
+            for(const auto& l:c.layers) b.cloudLiquid+=a*l.drops;
             if(c.dry>=1.) b.dryArea+=a;
             const double covered=c.ice>=1. ? 1. : (c.sheetMass()>0 ? c.fraction : 0.);
             b.iceArea+=a*covered;
@@ -174,7 +187,7 @@ struct Climate {
             }
         }
         for(const auto& state:caves) {
-            b.caveIce+=state.ice();
+            b.caveIce+=state.ice(); b.caveLiquid+=state.liquid();
             for(const auto& z:state.zone) for(int j=0;j<gasCount;++j) b.caveGas[j]+=z.air.gas[j];
         }
         return b;
@@ -191,12 +204,15 @@ struct Climate {
         p[Time]=time;
         p[Coldest]=INFINITY; p[Hottest]=-INFINITY;
         p[Distance]=227940000.*sqrt(590./sun.flux);
-        p[Flux]=sun.flux;
+        p[Flux]=sun.flux*illumination;
         const auto b=budget();
         const Mixture mix(b.gas);
         p[Pressure]=b.meanPressure(); p[Mass]=mix.mass;
         p[Water]=b.water(); p[Carbon]=b.carbon();
-        p[Cloud]=b.cloud; p[Steam]=b.gas[mars::Vapour]+b.caveGas[mars::Vapour];
+        p[Liquid]=b.liquid(); p[SurfaceLiquid]=b.surfaceLiquid; p[BedLiquid]=b.bedLiquid;
+        p[CaveLiquid]=b.caveLiquid; p[CloudLiquid]=b.cloudLiquid;
+        p[GroundIce]=b.bedIce; p[GroundVapour]=b.bedVapour;
+        p[Cloud]=b.cloud-b.cloudLiquid; p[Steam]=b.gas[mars::Vapour]+b.caveGas[mars::Vapour];
         p[Escape]=b.escaped; p[Bound]=b.soil; p[Frozen]=b.ice;
         p[Buried]=b.underground; p[Caves]=b.caveIce;
         p[NorthIce]=b.waterCap[0]; p[SouthIce]=b.waterCap[1];
@@ -215,15 +231,15 @@ struct Climate {
             auto& c=cells[i];
             auto& m=c.meter;
             const double a=g.area;
-            p[Ground]+=a*c.ground/planetArea;
+            p[Ground]+=a*c.skinT()/planetArea;
             p[Air]+=a*c.air/planetArea;
-            p[Coldest]=fmin(p[Coldest],c.ground); p[Hottest]=fmax(p[Hottest],c.ground);
+            p[Coldest]=fmin(p[Coldest],c.skinT()); p[Hottest]=fmax(p[Hottest],c.skinT());
             double blocks;
             u+=a*stats::energy(c,&blocks);
             p[BodyHeat]+=a*blocks;
             if(reset) {
                 m={};
-                const double light=a*sun.flux*fmax(0.,sun.dir.dot(g.normal));
+                const double light=a*illumination*sun.flux*fmax(0.,sun.dir.dot(g.normal));
                 const double actual=light*Sky(sun).transmission(g.normal);
                 p[Sunlight]+=actual; p[Shadow]+=light-actual;
                 p[Reflected]+=.93*actual*c.albedo();
@@ -299,9 +315,53 @@ struct Climate {
         return hypot(east,(atHeight(a)-atHeight(b))/(spacing*((b-a)/gridW)));
     }
 
+    // Optional substep measurements for a column experiment. No state in saves.
+    struct PhaseTrace { double seconds=0.,peak=0.,gone=-1.; };
+
     // Conservative IR sweeps and implicit surface / lower air conduction.
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
-                         Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.) {
+                         Climate* planet=nullptr,int column=0,double time=0.,double gradientPa=0.,PhaseTrace* trace=nullptr) {
+        double elapsed=0.;
+        while(elapsed<dt) {
+            const double left=dt-elapsed;
+            double step=left;
+            const double ice=c.ice+c.sheetMass(),t=c.skinT();
+            // Estimate proximity to an event from available surface power.
+            // Shorten the actual coupled step, retaining elapsed time,
+            // incident energy and the same horizontal world clock.
+            if(left>(c.liquid>0. ? 6. : 120.) && (ice>0. || c.liquid>0.)) {
+                const double power=.93*solarFlux*(1.-c.albedo())-ir::emissivity*ir::flux(t);
+                const double stored=ice*water::fusion+c.liquid*(latentH2O-water::fusion);
+                const double depth=sqrt(2.4*left/(densityIce*soil::waterCp));
+                // Frost shares its surface heat capacity with the rock.
+                // Exposed perennial ice has its own thermal boundary.
+                const double rock=c.strata.bed[0].capacity()*soil::dz(0)/soil::width(0);
+                const double shared=c.sheetMass()>0. && c.dry==0. ? 0. : rock;
+                const double active=shared+soil::waterCp*std::min(ice,densityIce*depth)+water::cp*c.liquid;
+                const double headroom=active*(water::melt(Mixture(c.gas).pressure())-t);
+                const double accuracy=.1*rock;
+                if(c.liquid>0. || (power>0. && power*left>=headroom && stored>accuracy)) {
+                    const double crossing=power>0. ? headroom/power : left;
+                    const double spent=power!=0. ? stored/fabs(power) : left;
+                    const double limit=c.liquid>0. ? (c.sheetMass()>0. ? 60. : 6.) : 900.;
+                    // Exhaustion follows warming. A short sublimation time
+                    // alone does not force tiny steps long before the transition.
+                    const double event=crossing>0. ? crossing : spent;
+                    const double resolution=c.liquid>0. ? 6. : 120.;
+                    step=std::min(left,std::max(resolution,std::min(limit,event)));
+                }
+            }
+            stepColumn(c,solarFlux,step,inertia,planet,column,time+elapsed+.5*(step-dt),gradientPa);
+            elapsed+=step;
+            if(trace) {
+                trace->seconds+=step;
+                trace->peak=std::max(trace->peak,c.liquid);
+                if(ice>0. && c.waterDepth()==0. && trace->gone<0.) trace->gone=trace->seconds;
+            }
+        }
+    }
+    static void stepColumn(Column& c,double solarFlux,double dt,double inertia,
+                           Climate* planet,int column,double time,double gradientPa) {
         Mixture mix(c.gas);
         ir::Radiation lw(c,mix);
         lw.downward(c,dt);
@@ -327,7 +387,7 @@ struct Climate {
                 const auto& geom=caverns()[id];
                 const auto& plan=cave::plans()[id];
                 cave::Outside env(c,cell,plan.elevation,gradientPa,2.*geom.mouth);
-                cave::LightBudget beam(plan,geom,sun,sky,solarFlux>0. ? absorbed/solarFlux : 0.);
+                cave::LightBudget beam(plan,geom,sun,sky,solarFlux>0. ? planet->illumination*absorbed/solarFlux : 0.);
                 // The illuminated portion of this cell cannot supply more
                 // than the absorbed shortwave energy still unallocated.
                 const double available=std::max(0.,(absorbed-shortwave*rocks.absorptance)*cell.area-redirected);
@@ -347,18 +407,28 @@ struct Climate {
         auto& base=c.layers.front();
         const double lower=.56*sqrt(mix.pressure()/610.);
         undergroundIR+=soil::stones(c,medium,shortwave,lw.down,lower,dt);
-        incoming=lw.toGround()+(absorbed-redirected-shortwave*rocks.absorptance)/(1.-openings);
+        // The CO2 mantle is continuous. Once it is gone, expose separate
+        // water-ice and rock boundaries to radiation and gas exchange.
+        const bool separate=c.sheetMass()>0. && c.fraction>0. && c.dry==0.;
+        const double share=separate ? c.meltArea() : 0.;
+        const double patch=share*(1.-openings);
+        const double bare=(1.-openings)-patch;
+        const double light=std::max(0.,absorbed-redirected-shortwave*rocks.absorptance);
+        const double iceLight=light*(.49*share)/(.49*share+.78*(1.-share));
+        if(separate)
+            undergroundIR+=hydro::glacier(c,patch,iceLight+patch*lw.toGround(),lower,medium.heat[0],dt);
+        incoming=bare*lw.toGround()+light-iceLight;
         const soil::Step substrate(medium,c.subsurface,dt);
-        const thermal::IceStep ground(c,substrate,dt);
-        vertical::Transport transport(c.layers,dt,c.ground,lower);
-        transport.solve(c.layers,dt,lower);
+        const thermal::IceStep ground(c,substrate,dt,separate);
+        vertical::Transport transport(c.layers,dt,c.ground,lower*(1.-share));
+        transport.solve(c.layers,dt,lower*(1.-share));
         const Mixture low(base.gas);
         const double conduct=transport.surface;
         const double g=c.ground;
-        const double radiating=(1.-openings)*ir::emissivity;
-        const double storage=medium.heat[0]/dt;
-        const double forcing=(1.-openings)*incoming+ground.source+conduct*transport.reference+storage*g;
-        const double linear=storage+ground.load+conduct;
+        const double radiating=bare*ir::emissivity;
+        const double storage=medium.heat[0]/dt,film=separate?0.:c.liquid*water::cp/dt;
+        const double forcing=incoming+ground.source+conduct*transport.reference+storage*g+film*c.poolT;
+        const double linear=storage+ground.load+conduct+film;
         // Surface energy residual and derivative in J/m² and J/(m² K).
         auto cost=[&](double t) { return dt*(linear*t+radiating*ir::flux(t)-forcing); };
         auto derivative=[&](double t) { return dt*(linear+4.*radiating*ir::sigma*t*t*t); };
@@ -394,7 +464,14 @@ struct Climate {
 
         // Surface water only contacts the lowest volume.
         const double factor=low.moles*gases[Vapour].molar/mix.pressure();
-        const auto waterFlux=vertical::surfaceWater(c,base.gas[Vapour],factor,next,effective,dt);
+        // Cold frost uses the low-cost implicit adsorption solve. The
+        // exposed glacier and active melt use a finite enthalpy solve.
+        const double pressure=mix.pressure()-gravity*moved;
+        const bool phases=separate || c.liquid>0. ||
+            (c.ice>0. && (next>=water::melt(pressure) || saturationPa(next)>=pressure));
+        const auto waterFlux=phases ? vertical::SurfaceWater{0.,
+            vertical::adsorb(c.bound,base.gas[Vapour],factor*saturationPa(next),1.-(1.-share)*(1.-c.dryCover()),dt)}
+            : vertical::surfaceWater(c,base.gas[Vapour],factor,next,effective,dt);
         const double eroded=fmax(0.,-waterFlux.frost-c.ice);
         const double oldDry=c.dry/densityCO2,oldWater=c.waterDepth();
         const double latent=moved*latentCO2+waterFlux.total()*latentH2O;
@@ -408,6 +485,7 @@ struct Climate {
             l.temperature+=dt*(lw.heating[j]-downHeat[j])/l.capacity();
         }
         c.ground=next;
+        if(!separate) c.poolT=next;
         c.core+=(next-c.core)*dt/(dt+50.*year);
         c.loss=fmin(c.bulk,c.loss+eroded);
         c.ice=fmax(0.,c.ice+waterFlux.frost);
@@ -450,6 +528,9 @@ struct Climate {
         ledger.dryOut+=fmax(0.,-moved);
         c.gas[CO2]-=moved;
         c.gas[Vapour]-=waterFlux.total();
+        if(phases || (c.ice>0. && (c.ground>=water::melt(pressure) ||
+            *std::max_element(c.frost.water.t.begin(),c.frost.water.t.end())>=water::melt(pressure))))
+            hydro::surface(c,dt,medium.heat[0],separate);
         soil::diffuse(c,Mixture(c.gas).pressure(),dt);
         vertical::remap(c.layers);
         vertical::clouds(c,dt);
@@ -506,15 +587,15 @@ struct Climate {
                 const int rollover=midnight[i%gridW] ? std::min(parts-1,int(parts*fraction)) : -1;
                 for(int j=0;j<parts;++j) {
                     const auto& sub=localSuns[j];
-                    const double irradiance=sub.flux*fmax(0.,s.normal.dot(sub.dir));
+                    const double irradiance=illumination*sub.flux*fmax(0.,s.normal.dot(sub.dir));
                     exchange(c,irradiance,interval,s.inertia,this,i,sub.time,slopes[i]);
                     c.observe(c.nearAir,j==rollover);
                 }
                 return;
             }
             const double cosine=average ? daily[i/gridW] : fmax(0.,s.normal.dot(sun.dir));
-            c.meter.occulted+=dt*fmin(sun.flux*cosine,loss[i]);
-            c.sunlight+=dt*fmax(0.,sun.flux*cosine-loss[i]);
+            c.meter.occulted+=dt*illumination*fmin(sun.flux*cosine,loss[i]);
+            c.sunlight+=dt*illumination*fmax(0.,sun.flux*cosine-loss[i]);
             c.pending+=dt;
             const uint64_t offset=(i*37+i/gridW)%20;
             if(!midnight[i%gridW] && (firstTick+offset)/20==(lastTick+offset)/20) return;

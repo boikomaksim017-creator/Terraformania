@@ -54,7 +54,7 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.18.0'
+            Wait-MarsTitle 'v0.19.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
@@ -87,6 +87,8 @@ try {
             Wait-MarsTitle 'Температура · авто'
             foreach ($code in 0x5A,0x48,0x46,0x4E) { Send-MarsKey $code }
             Wait-MarsTitle 'Разрез · Высота MOLA'
+            foreach ($code in 0x4E,0x4E,0x4E) { Send-MarsKey $code }
+            Wait-MarsTitle 'Разрез · Жидкая вода'
             Send-MarsKey 0x7B
             Wait-MarsTitle 'Курсор скрыт'
             Send-MarsKey 0x7B
@@ -158,7 +160,7 @@ try {
                 Send-MarsKey 0x76
                 Wait-MarsTitle 'Влажность'
                 Send-MarsKey 0x77
-                Wait-MarsTitle 'Вода в грунте'
+                Wait-MarsTitle 'Связанная вода'
                 Send-MarsKey 0x79
                 Wait-MarsTitle 'Лёд H₂O'
                 Send-MarsKey 0x7A

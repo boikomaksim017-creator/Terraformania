@@ -120,6 +120,7 @@ inline void dashboard(const Climate& climate,int id,int active,double time,Rect 
     }
     rect(24,588,712,1,line);
     text(24,599,0,ink,false,L"Состав газа   ·   мольные доли, %%");
+    text(525,599,1,cold,true,L"Вода %.4g кг",z.liquid());
     text(736,599,1,cold,true,L"Пар %.4g г/м³",1000.*z.air.gas[Vapour]/z.space(g));
     for(int i=0;i<gasCount;++i) {
         const int x=24+i%4*181,y=628+i/4*24;

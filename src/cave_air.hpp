@@ -27,6 +27,8 @@ struct Zone {
         test.patch=wall;
         test.patch.ice*=Experiment::area/p.area;
         wall.ice-=test.patch.ice;
+        test.patch.liquid*=Experiment::area/p.area;
+        wall.liquid-=test.patch.liquid;
         return true;
     }
     SurfacePart part(const Chamber& g,int face) const {
@@ -43,7 +45,7 @@ struct Zone {
         auto mean=skin[f];
         if(test.installed && f==Wall) {
             const double weight=Experiment::area/g.part[f].area;
-            mean.ice+=test.patch.ice;
+            mean.ice+=test.patch.ice; mean.liquid+=test.patch.liquid;
             mean.t+=weight*(test.patch.t-mean.t);
             mean.middle+=weight*(test.patch.middle-mean.middle);
             mean.inner+=weight*(test.patch.inner-mean.inner);
@@ -57,7 +59,8 @@ struct Zone {
         return total;
     }
     double ice() const { return skin[0].ice+skin[1].ice+skin[2].ice+test.patch.ice; }
-    double space(const Chamber& g) const { return g.volume-ice()/densityIce; }
+    double liquid() const { return skin[0].liquid+skin[1].liquid+skin[2].liquid+test.patch.liquid; }
+    double space(const Chamber& g) const { return g.volume-ice()/densityIce-liquid()/water::rho; }
     double pressure(const Chamber& g) const { return air.pressure(space(g)); }
     double humidity(const Chamber& g) const {
         return air.gas[Vapour]*gasConstant*air.t/(space(g)*gases[Vapour].molar*saturationPa(air.t));

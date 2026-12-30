@@ -243,7 +243,7 @@ int main() {
     const wchar_t* dashboards[]={L"planet-stats.png",L"solar.png",L"energy.png",L"air-stats.png",L"ice-stats.png"};
     for(int j=0;j<5;++j) {
         Gdiplus::Bitmap panel(panelWidth,panelHeight,PixelFormat32bppRGB);
-        const stats::Page page{j,j==2?8:j==4?14:0,4};
+        const stats::Page page{j,j==2?8:j==4?2:0,4};
         {
             Gdiplus::Graphics graphics(&panel);
             HDC dc=graphics.GetHDC();
@@ -253,8 +253,8 @@ int main() {
         }
         if(panel.Save(dashboards[j],&png,nullptr)!=Gdiplus::Ok) return 35;
     }
-    const wchar_t* instrumentsFiles[]={L"probe-cave.png",L"probe-depth.png",L"probe-cap.png",L"probe-globe.png",L"rock-heat.png",L"ice-heat.png"};
-    for(int shot=0;shot<6;++shot) {
+    const wchar_t* instrumentsFiles[]={L"probe-cave.png",L"probe-depth.png",L"probe-cap.png",L"probe-globe.png",L"rock-heat.png",L"ice-heat.png",L"liquid.png"};
+    for(int shot=0;shot<7;++shot) {
         const int w=1152,h=720;
         if(!reference.resize(w,h)) return 25;
         const auto& c=(shot==2 || shot==5)?winter:daily.climate;
@@ -288,6 +288,7 @@ int main() {
             }
             if(!found) return 36;
         }
+        if(shot==6) { ui.extra=probe::Field::liquid; ui.y=307; }
         if(shot==5) { ui.y=h/2; ui.adaptive=true; }
         if(!shot) {
             ui.togglePin(w/2,int(ceil(h*(.283+cavityAt(camera.x).floor/camera.span))));

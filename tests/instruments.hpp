@@ -90,6 +90,8 @@ inline void checkInstruments(const mars::World& world) {
     for(int f=int(Field::height);f<int(Field::end);++f) {
         ui.cycle(1); frame();
         assert(int(ui.extra)==f && !device.canvas.layer.empty());
+        if(ui.extra==Field::liquid)
+            assert(device.reading==col.strata.bed[soil::layer(device.hover.depth)].liquid);
     }
     ui.cycle(1);
     assert(ui.extra==Field::height);

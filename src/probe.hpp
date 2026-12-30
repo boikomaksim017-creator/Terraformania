@@ -10,7 +10,7 @@ namespace mars::probe {
 // or a pointer into a simulation buffer.
 enum class Part { outside,air,surface,soil,water,dry,gas,skin,rock };
 enum class Field { none,temp,pressure,humidity,bound,water,dry,buried,
-                   height,density,pores,grain,gas,conductivity,flow,solar,infrared,end };
+                   height,density,pores,liquid,grain,gas,conductivity,flow,solar,infrared,end };
 constexpr const wchar_t* grains[]={L"Пыль",L"Песок",L"Реголит",L"Базальт",L"Осадочные породы"};
 constexpr const wchar_t* rocks[]={L"Базальт",L"Слоистый камень",L"Брекчия",L"Окатанный камень"};
 constexpr const wchar_t* faces[]={L"Дно",L"Стенка",L"Свод"};
@@ -21,7 +21,7 @@ constexpr Metric metrics[]={
     {L"Связанная вода",L"кг/м²",0.,.4}, {L"Лёд H₂O",L"м",0.,4000.},
     {L"Лёд CO₂",L"м",0.,3.}, {L"Лёд в пласте",L"м",0.,500.},
     {L"Высота MOLA",L"м",-9000.,23000.}, {L"Плотность",L"кг/м³",0.,3300.},
-    {L"Свободные поры",L"%",0.,100.}, {L"Доля по массе",L"%",0.,100.},
+    {L"Свободные поры",L"%",0.,100.}, {L"Жидкая вода",L"кг/м²",0.,1.}, {L"Доля по массе",L"%",0.,100.},
     {L"Мольная доля",L"%",0.,100.}, {L"Теплопроводность",L"Вт/(м·К)",0.,3.},
     {L"Поток тепла ↓",L"Вт/м²",-50.,50.}, {L"Свет поглощён",L"Вт/м²",0.,700.},
     {L"ИК-излучение",L"Вт/м²",0.,500.}
@@ -170,7 +170,7 @@ struct Sample {
             case Part::air: return profile.air[where.index].temperature;
             case Part::gas: return zone().air.t;
             case Part::skin: return zone().average(chamber(),where.index).t;
-            case Part::surface: return c.ground;
+            case Part::surface: return c.skinT();
             case Part::rock: return block().skin;
             case Part::water: case Part::dry: return frozenSample(false);
             case Part::soil: return profile.temp(rockDepth());
@@ -209,6 +209,12 @@ struct Sample {
             break;
         case Field::pores:
             if(soilHere) return 100.*material().empty(soil::width(bed()))/soil::width(bed());
+            break;
+        case Field::liquid:
+            if(surface) return c.liquid;
+            if(soilHere) return material().liquid;
+            if(a==Part::air) return c.layers[where.index].drops;
+            if(a==Part::skin) return zone().average(chamber(),where.index).liquid/chamber().part[where.index].area;
             break;
         case Field::bound: if(surface) return c.bound; break;
         case Field::water:
