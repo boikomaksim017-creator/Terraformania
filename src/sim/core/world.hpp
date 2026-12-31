@@ -8,10 +8,15 @@ namespace mars {
 struct StepPlan {
     uint64_t ticks;
     bool grouped;
+    // 500 sols end on an exact tick. Floating point division there
+    // can report the previous sol and schedule a zero-length step.
+    static constexpr uint64_t solMillis=uint64_t(solSeconds*1000.+.5);
+    static constexpr uint64_t solAt(uint64_t tick) { return tick*6000/solMillis; }
+    static constexpr uint64_t firstTick(uint64_t sol) { return (sol*solMillis+5999)/6000; }
     static constexpr StepPlan choose(uint64_t left,bool seasonal) {
         constexpr uint64_t solTicks=uint64_t(solSeconds/6.);
-        // Group whole hours so the insolation quadrature stays on
-        // the detailed clock. Liquid and local phase risks refine this.
+        // Batch calendar work between polls. Every hour inside a
+        // batch still has its own forcing, circulation and diagnostics.
         const bool group=seasonal && left>3*solTicks;
         return {group ? 4*600 : (left<600 ? left : 600),group};
     }

@@ -28,7 +28,7 @@ cl %FLAGS% /MP /c ..\src\runtime\runner.cpp ..\src\storage\store.cpp ..\src\plat
 set "APP=%CORE% runner.obj store.obj replace.obj codec.obj decode.obj"
 cl %FLAGS% ..\src\app\win32\main.cpp %APP% user32.lib gdi32.lib %GRAPHICS% /link /SUBSYSTEM:WINDOWS /MACHINE:X64 /OUT:Mars.exe || exit /b 1
 rem The tests use assert, including in optimized builds.
-for %%t in (initialization session calendar hybrid transport reference compatibility relief scale ground engine performance planet climate solar) do (
+for %%t in (initialization session calendar hybrid transport reference compatibility relief scale ground engine performance planet climate solar longterm) do (
     cl %FLAGS% /UNDEBUG ..\tests\%%t.cpp %APP% gdi32.lib user32.lib %GRAPHICS% /Fe:%%t.exe || exit /b 1
 )
 cl %FLAGS% ..\ci\frames.cpp %CORE% gdiplus.lib gdi32.lib user32.lib %GRAPHICS% /Fe:frames.exe || exit /b 1

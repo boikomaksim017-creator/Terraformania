@@ -4,6 +4,8 @@ Set-Location "$PSScriptRoot/.."
 $package = 'build/package'
 New-Item -ItemType Directory -Path $package | Out-Null
 Copy-Item -Path 'build/Mars.exe','README.txt','src','tests','ci' -Destination $package -Recurse
+Copy-Item 'build/longterm.exe' "$package/Mars-Longterm.exe"
+Copy-Item 'docs/LONGTERM.md' $package
 # Keep past dist ZIPs in the source history, outside the playable archive.
 git bundle create build/Mars.bundle HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Could not bundle the source history' }

@@ -1,18 +1,125 @@
 #include "climate.hpp"
 
 namespace mars {
+// A change of sign in vapour exchange is different from ongoing frost
+// deposition/sublimation. Estimate demand at the uncooled surface, before
+// latent heat limits the flux. This only schedules a convergence check.
+static bool phaseRisk(const Column& before,const Column& c,const Climate::SurfaceStep& state) {
+    const auto& q=state.phase;
+    if(c.liquid>0. || (c.dry>0. && q.amount==-c.dry) ||
+       (c.dry==0. && q.amount>0.)) return true;
+    const double ice=c.ice+c.sheetMass(),vapour=c.layers.front().gas[Vapour];
+    if(!ice && !vapour) return false;
+    const double t=state.separate ? c.glacierT : q.temperature(c.ground,q.amount*latentCO2);
+    const double pressure=q.mass*gravity;
+    const double sat=saturationPa(t);
+    if(ice>0. && (t>=water::melt(pressure) || sat>=pressure)) return true;
+    const double factor=Climate::waterFactor(c,q);
+    const double rate=state.separate ? q.dt*state.share/vertical::waterTime :
+                      q.dt/(q.dt+vertical::waterTime);
+    const double demand=rate*(factor*sat-vapour)*(1.-c.dryCover());
+    if(ice>0. && demand>=ice) return true;
+    // At saturation the sign can alternate each step. Only a reversal
+    // that can perturb the surface by 0.1 K warrants a second solve.
+    if(fabs(demand)*latentH2O<=.1*state.heat) return false;
+    const double initial=state.separate ? before.glacierT : before.ground;
+    return (factor*saturationPa(initial)>vapour)!=(demand>0.);
+}
+
+// A column may own several openings. A trial works on private copies
+// of their reservoirs, including walls, heater charge and airflow.
+struct CaveTrial {
+    std::vector<CaveState> rooms;
+    void start(const Climate* planet,int column) {
+        rooms.clear();
+        if(!planet) return;
+        const auto& ids=caveCells()[column];
+        rooms.reserve(ids.size());
+        for(int id:ids) rooms.push_back(planet->caves[id]);
+    }
+    void commit(Climate* planet,int column) const {
+        for(size_t j=0;j<rooms.size();++j)
+            planet->caves[caveCells()[column][j]]=rooms[j];
+    }
+    bool rapid(const Climate* planet,int column) const {
+        for(size_t j=0;j<rooms.size();++j) {
+            const auto& old=planet->caves[caveCells()[column][j]];
+            const auto& next=rooms[j];
+            if(old.liquid()>0. || next.liquid()>0.) return true;
+            for(int k=0;k<cave::rooms;++k) {
+                const auto& a=old.zone[k];
+                const auto& b=next.zone[k];
+                // Resolve powered experiments and rapid air or frost
+                // changes. Express latent heat as an air temperature.
+                if(a.test.installed || fabs(a.air.t-b.air.t)>10. ||
+                   fabs(a.ice()-b.ice())*latentH2O>10.*Mixture(a.air.gas).capacity)
+                    return true;
+            }
+        }
+        return false;
+    }
+    bool differs(const CaveTrial& fine) const {
+        for(size_t j=0;j<rooms.size();++j) {
+            const auto& a=rooms[j];
+            const auto& b=fine.rooms[j];
+            if((a.liquid()>0.)!=(b.liquid()>0.)) return true;
+            for(int k=0;k<cave::rooms;++k) {
+                const auto& x=a.zone[k];
+                const auto& y=b.zone[k];
+                if(fabs(x.air.t-y.air.t)>.5 ||
+                   fabs(x.ice()-y.ice())*latentH2O>.5*Mixture(y.air.gas).capacity ||
+                   (x.test.installed && fabs(x.test.patch.t-y.test.patch.t)>.5))
+                    return true;
+            }
+        }
+        return false;
+    }
+};
+
+// Neither trial observes the column, advances the world clock or writes
+// the real ledger. Recompute the second half's optics from the midpoint.
+static bool phaseError(const Column& before,Column coarse,Climate::SurfaceStep state,
+                       double inertia,double cosZenith,const optics::Sunlight& sw,
+                       Climate* planet,int column,double mid,const CaveTrial& candidate) {
+    CaveTrial caves;
+    caves.start(planet,column);
+    Climate::finish(coarse,state,state.phase.solve());
+    Column fine=before;
+    const double half=.5*state.phase.dt,flux=state.solarFlux;
+    auto advance=[&](const optics::Sunlight& light,double time) {
+        Climate::Pending part;
+        Climate::prepare(part,fine,flux,half,inertia,planet,column,time,&light,caves.rooms.data());
+        Climate::finish(fine,*part,part->phase.solve());
+    };
+    auto phases=[](const Column& c) {
+        return (c.dry>0.) | ((c.waterDepth()>0.)<<1) | ((c.liquid>0.)<<2);
+    };
+    advance(sw,mid-.5*half);
+    const int middle=phases(fine);
+    advance(optics::solve(fine,flux,cosZenith,fine.albedo()),mid+.5*half);
+    if(candidate.differs(caves)) return true;
+    if(phases(coarse)!=phases(fine) ||
+       (middle!=phases(before) && middle!=phases(fine))) return true;
+    // Same 0.1 K surface resolution used for the warming predictor below.
+    // Test latent heat in J/m² too, since melting can hold T constant.
+    constexpr double kelvin=.1;
+    return fabs(coarse.skinT()-fine.skinT())>kelvin ||
+           fabs(coarse.meter.latent-fine.meter.latent)>kelvin*state.heat;
+}
+
 void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
                      Climate* planet,int column,double time,PhaseTrace* trace,
                      Pending* finalStep,double cosZenith) {
-    // The pending incident energy can span sunrise/sunset. Grouped
-    // columns use the projected mean; eclipse loss changes flux only.
+    // The pending incident energy can span sunrise or sunset.
+    // Use the projected mean when the midpoint is already dark.
     if(planet && solarFlux>0.) {
         const Sun sun(time);
         const double geometric=grid()[column].normal.dot(sun.dir);
         cosZenith=dt<=3600. && geometric>0. ? geometric :
                   solarFlux/(planet->illumination*sun.flux);
     }
-    double elapsed=0.;
+    CaveTrial candidate;
+    double elapsed=0.,limitStep=dt;
     while(elapsed<dt) {
         const double left=dt-elapsed;
         double step=left;
@@ -57,15 +164,33 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
         }
         // Only the last independent substep may be deferred. Earlier
         // phases must be committed before estimating the next duration.
+        step=std::min(step,limitStep);
         const double mid=time+elapsed+.5*(step-dt);
-        if(finalStep && !trace && step==left) {
-            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,&sw);
-            return;
-        }
-        Pending one;
-        prepare(one,c,solarFlux,step,inertia,planet,column,mid,&sw);
+        const bool defer=finalStep && !trace && step==left;
+        Pending now;
+        auto& one=defer ? *finalStep : now;
+        // Halve down to the physical clock tick (6 s). A rejected
+        // subdivision does not consume any part of the interval.
+        if(step>=12.) {
+            Column prepared=c;
+            candidate.start(planet,column);
+            prepare(one,prepared,solarFlux,step,inertia,planet,column,mid,&sw,candidate.rooms.data());
+            if(phaseRisk(c,prepared,*one) || candidate.rapid(planet,column)) {
+                if(trace) ++trace->trials;
+                if(phaseError(c,prepared,*one,inertia,cosZenith,sw,planet,column,mid,candidate)) {
+                    if(trace) ++trace->retries;
+                    one.reset();
+                    limitStep=.5*step;
+                    continue;
+                }
+            }
+            candidate.commit(planet,column);
+            c=prepared;
+        } else prepare(one,c,solarFlux,step,inertia,planet,column,mid,&sw);
+        if(defer) return;
         finish(c,*one,one->phase.solve());
         elapsed+=step;
+        limitStep=std::min(dt,limitStep*2.);
         if(trace) {
             trace->seconds+=step;
             trace->peak=std::max(trace->peak,c.liquid);
@@ -75,7 +200,8 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
 }
 
 void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
-                       Climate* planet,int column,double time,const optics::Sunlight* lighting) {
+                       Climate* planet,int column,double time,const optics::Sunlight* lighting,
+                       CaveState* trial) {
     const auto airMass=wind::masses(c);
     Mixture mix(c.gas);
     ir::Radiation lw(c,mix);
@@ -113,7 +239,8 @@ void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double 
             }
             openings+=plan.mouth/cell.area;
             redirected+=beam.power;
-            undergroundIR+=planet->caves[id].exchange(plan,c,env,beam,lw.toGround(),dt,medium)/cell.area;
+            auto& current=trial ? *trial++ : planet->caves[id];
+            undergroundIR+=current.exchange(plan,c,env,beam,lw.toGround(),dt,medium)/cell.area;
             env.commit(c);
         }
         redirected/=cell.area;

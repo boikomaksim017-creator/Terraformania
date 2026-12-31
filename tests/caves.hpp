@@ -132,28 +132,30 @@ inline void checkCaveExchange(World& w) {
     // A seasonal coarse interval still ends in real daylight or
     // darkness at each opening, including far from the camera.
     {
-        auto coarse=w.climate;
-        constexpr double dt=6.*(uint64_t(solSeconds/6.)/3);
-        assert(coarse.caves[0].zone[0].install(plan.room[0],400.,400.*3617.));
+        auto coarse=w;
+        constexpr uint64_t ticks=uint64_t(solSeconds/6.)/3;
+        assert(coarse.climate.caves[0].zone[0].install(plan.room[0],400.,400.*3617.));
         auto hourly=coarse;
-        coarse.advance(dt*.5,dt,true);
-        for(double start=0.;start<dt;start+=3600.) {
-            const double step=std::min(dt-start,3600.);
-            hourly.advance(start+.5*step,step);
-        }
-        const auto& a=coarse.caves[0].zone[0];
-        const auto& b=hourly.caves[0].zone[0];
+        // Two real calendar batches and the remaining short interval.
+        for(int batch=0;batch<2;++batch)
+            assert(coarse.integratePart(uint64_t(4.*solSeconds/6.),true)==2400);
+        coarse.integrate(ticks-4800,true);
+        hourly.integrate(ticks);
+        const auto& a=coarse.climate.caves[0].zone[0];
+        const auto& b=hourly.climate.caves[0].zone[0];
         assert(a.test.remaining==0. && b.test.remaining==0. && a.test.spent==b.test.spent);
         std::printf("Gallery pulse Y-hourly: body %.6g, wall %.6g / %.6g / %.6g K, frost %.6g kg\n",
                     a.test.body.skin-b.test.body.skin,a.test.patch.t-b.test.patch.t,
                     a.test.patch.middle-b.test.patch.middle,a.test.patch.inner-b.test.patch.inner,
                     a.test.patch.ice-b.test.patch.ice);
-        assert(fabs(a.test.patch.inner-b.test.patch.inner)<.1);
-        const Sun last(dt-.5*dt/ceil(dt/3600.));
+        assert(a.test.patch.inner==b.test.patch.inner && a.test.patch.ice==b.test.patch.ice);
+        const Sun last(ticks*6.-3.*(ticks-4800));
         int night=0,day=0;
         for(int id=0;id<caveCount;++id) {
             double q=0.;
-            for(double value:coarse.caves[id].light) q+=value;
+            const auto& light=coarse.climate.caves[id].light;
+            assert(light==hourly.climate.caves[id].light);
+            for(double value:light) q+=value;
             const double angle=caverns()[id].site.dot(last.dir);
             if(angle<0.) { assert(q==0.); ++night; }
             if(angle>.1 && q>0.) ++day;

@@ -26,13 +26,16 @@ jobs:
       - name: Validate dependencies, headless runtime and host kernel
         run: |
           python3 -I ci/check_structure.py
-          make -j3 -f ci/Makefile quick build/portable/compatibility
+          make -j3 -f ci/Makefile quick build/portable/compatibility build/portable/longterm
+      - name: Check paired climate runs, restart and damaged checkpoints
+        run: python3 -I ci/test-longterm.py build/portable/longterm
       - name: Verify v0.20 migration and deterministic continuation
         run: sh ci/compatibility.sh build/reference-020
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 200
+    # Full seasonal trajectories now synchronize circulation every hour.
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,6 +57,9 @@ jobs:
             & "./build/$test.exe"
             if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
           }
+
+      - name: Check paired climate runs, restart and damaged checkpoints
+        run: python -I ci/test-longterm.py build/longterm.exe
 
       - name: Measure Full HD frames and simulation step
         run: |

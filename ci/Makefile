@@ -8,7 +8,7 @@ APP := $(CORE) src/runtime/runner.cpp src/platform/replace.cpp $(wildcard src/st
 core := $(patsubst %.cpp,$(OUT)/%.o,$(CORE))
 app := $(patsubst %.cpp,$(OUT)/%.o,$(APP))
 QUICK := initialization session hybrid relief scale ground engine calendar transport
-TESTS := $(QUICK) compatibility reference planet climate solar performance
+TESTS := $(QUICK) compatibility reference planet climate solar performance longterm
 .PHONY: all quick headless
 all: headless $(addprefix $(OUT)/,$(TESTS))
 headless: $(OUT)/headless

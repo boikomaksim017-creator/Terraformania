@@ -2,6 +2,7 @@
 #include "../src/storage/save.hpp"
 #include "../src/view/maps.hpp"
 #include "geology.hpp"
+#include "longterm_metrics.hpp"
 #include "co2.hpp"
 #include "thermal.hpp"
 #include <cassert>
@@ -411,7 +412,7 @@ static void checkSol() {
     }
 }
 // Two independent trajectories, with identical calendar steps. Keep this
-// error separate from the much larger Y vs. hourly integration error.
+// error separate from scheduling differences between Y and hourly CPU.
 static void compareSeason(const World& cpu,const World& hybrid) {
     assert(cpu.ticks==hybrid.ticks);
     double cloud=0.,drops=0.,optical=0.,velocity=0.;
@@ -514,6 +515,11 @@ int main() {
             } else continuous.integratePart(remaining,false);
         }
 
+        // Use the same seasonal criteria as the resumable 1..100 year
+        // experiment, including 72 regional inventories and local maxima.
+        const auto report=longterm::compare(continuous,w,initial,season+1,false,60);
+        std::printf("%s%s",longterm::heading,report.c_str());
+        assert(report.find(",FAIL\n")==std::string::npos);
         const auto hourly=continuous.climate.budget();
         compare(hourly,initial);
         checkAccounts(w);
@@ -551,6 +557,9 @@ int main() {
         std::printf("Rock max Y-hourly at 10/20 cm: %.6g / %.6g K\n",wall10,wall20);
         std::printf("Cave max Y-hourly differences: %.3f K / %.3f Pa / %.5g kg frost per cave\n",extreme,maxPressure,maxIce);
         std::printf("H2O in caves, seasonal %.6g kg, hourly %.6g kg\n",balance.caveIce,hourly.caveIce);
+        assert(maxStone==0. && maxSheet==0. && extreme==0. && maxPressure==0.);
+        assert(wall10==0. && wall20==0. && maxIce==0. && balance.caveIce==hourly.caveIce);
+        assert(balance.meanPressure()==hourly.meanPressure());
         const auto point=radial(85.5*deg,43.5*deg);
         const auto& fast=w.climate.at(point);
         const auto& fine=continuous.climate.at(point);
@@ -561,7 +570,7 @@ int main() {
             fast.minGround,fast.maxGround,fine.minGround,fine.maxGround,fast.strata.ice(),fine.strata.ice(),
             fast.strata.bed[0].pore,fine.strata.bed[0].pore);
         assert(balance.escaped>0 && drift(hourly.escaped,balance.escaped)<.01);
-        assert(fabs(balance.meanPressure()-hourly.meanPressure())<12.);
+        assert(balance.cap[0]==hourly.cap[0] && balance.cap[1]==hourly.cap[1]);
         if(season==0 || season==2) {
             const int cold=season==0?1:0;
             assert(hourly.cap[cold]>hourly.cap[1-cold]);

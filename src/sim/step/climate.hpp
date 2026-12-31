@@ -113,7 +113,10 @@ struct Climate {
     using Pending=std::optional<SurfaceStep>;
 
     // Optional substep measurements for a column experiment. No state in saves.
-    struct PhaseTrace { double seconds=0.,peak=0.,gone=-1.; };
+    struct PhaseTrace {
+        double seconds=0.,peak=0.,gone=-1.;
+        unsigned trials=0,retries=0;
+    };
 
     // Conservative IR sweeps and implicit surface / lower air conduction.
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
@@ -121,7 +124,7 @@ struct Climate {
                          Pending* finalStep=nullptr,double cosZenith=1.);
     static void prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
                            Climate* planet,int column,double time,
-                           const optics::Sunlight* lighting=nullptr);
+                           const optics::Sunlight* lighting=nullptr,CaveState* trial=nullptr);
 
     static double waterFactor(const Column& c,const co2::Equation& phase);
     static void pack(const Column& c,const SurfaceStep& state,co2::Input& v);
@@ -170,6 +173,7 @@ struct Climate {
         void complete(std::vector<Column>& cells);
     };
 
-    void advance(double mid,double dt,bool grouped=false,Hybrid* hybrid=nullptr);
+    // One synchronized interval of at most an hour. Only World may batch them.
+    void advance(double mid,double dt,Hybrid* hybrid=nullptr);
 };
 } // namespace mars
