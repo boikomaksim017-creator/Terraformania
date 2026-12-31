@@ -9,6 +9,7 @@
 namespace mars {
 struct JumpProgress {
     uint64_t first=0,goal=0,completed=0;
+    StepTimes timing{};
     bool ready() const { return goal>first && completed==goal; }
     double percent() const { return goal>first ? 100.*double(completed-first)/double(goal-first) : 0.; }
 };
@@ -23,15 +24,15 @@ struct CalendarPlan {
     }
 };
 
-// Only the worker touches a candidate's mutable fields. Readers see the
-// last committed world until acceptJump. Cancelling detaches the candidate,
-// including when a device dispatch is still in flight.
+// Readers pin a complete version. Only a writer may reuse its storage,
+// after the last reader releases it. Calendar candidates remain private
+// until acceptJump, even if a cancelled dispatch is still in flight.
 class Simulation {
     using Clock=std::chrono::steady_clock;
     static constexpr auto interval=std::chrono::milliseconds(100);
     mutable std::mutex guard;
     std::condition_variable changed;
-    World world;
+    std::shared_ptr<World> world=std::make_shared<World>(),spare;
     std::shared_ptr<World> candidate;
     JumpProgress progress;
     bool stopping=false;
@@ -40,7 +41,8 @@ class Simulation {
     Clock::time_point lastTick=Clock::now();
     Climate::Hybrid* hybrid;
     co2::Status status;
-    bool executing=false;
+    bool executing=false,advancing=false;
+    unsigned waitingCommands=0;
     std::thread worker;
 
     void reschedule() {
@@ -49,6 +51,9 @@ class Simulation {
         changed.notify_all();
     }
     JumpProgress begin(CalendarPlan plan);
+    std::unique_lock<std::mutex> commandLock(bool usesBackend=false);
+    void prepareSpare(const World& from);
+    void advance(std::unique_lock<std::mutex>& lock,uint64_t manualTicks=0);
     void run();
 public:
     explicit Simulation(Climate::Hybrid* device=nullptr):hybrid(device),
@@ -60,11 +65,11 @@ public:
     }
     void restore(const World& from);
     JumpProgress request(Destination d) {
-        std::lock_guard<std::mutex> lock(guard);
-        return begin(CalendarPlan::next(world,d));
+        auto lock=commandLock();
+        return begin(CalendarPlan::next(*world,d));
     }
     JumpProgress request(CalendarPlan plan) {
-        std::lock_guard<std::mutex> lock(guard);
+        auto lock=commandLock();
         return begin(plan);
     }
     JumpProgress poll() const {
@@ -78,15 +83,15 @@ public:
     void speed(int value);
     void step(bool quarterSol);
     void snapshot(World& out) const;
-    struct Sample { double seconds,ms; bool paused; int speed; double display; co2::Status status; unsigned active,accepted; };
+    struct Sample { double seconds,ms; bool paused; int speed; double display; co2::Status status; unsigned active,accepted; StepTimes timing; };
     struct Frame {
         friend class Simulation;
     private:
-        Climate data;
+        std::shared_ptr<const World> data;
         uint64_t generation=0;
         Sample time{};
     public:
-        const Climate& climate() const { return data; }
+        const Climate& climate() const { return data->climate; }
         const Sample& info() const { return time; }
         uint64_t version() const { return generation; }
     };
@@ -98,7 +103,8 @@ public:
         return sampleLocked();
     }
     // One lock for the physical version, the display clock and diagnostics.
-    // Reuse the reader-owned buffers when the world has not advanced.
+    // Call before accessing climate(). A retained frame keeps its climate
+    // valid across subsequent ticks, commands, jumps and restores.
     bool readFrame(Frame& out) const;
 };
 } // namespace mars

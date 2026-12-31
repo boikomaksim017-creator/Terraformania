@@ -1,13 +1,61 @@
 #include "climate.hpp"
+#ifdef _MSC_VER
+#include <execution>
+#endif
 
 namespace mars {
+// Precompute only a full sweep. Short staggered steps retain the CPU
+// path and do not transfer the inactive portion of the planet.
+void Climate::Hybrid::prepareOptics(const std::vector<Column>& cells,uint64_t ticks) {
+    opticalCount=opticalBytes=0;
+    opticalTimes={};
+    if(!work || ticks<20 || opticalStatus!=co2::Status::ready) return;
+    if(!optics) optics.reset(new(std::nothrow) OpticalScratch);
+    if(!optics) { opticalStatus=co2::Status::memory; return; }
+    auto& packet=*optics;
+#ifdef _MSC_VER
+    std::for_each(std::execution::par,cells.begin(),cells.end(),[&](const Column& c) {
+        ir::packOptics(c,packet.input[&c-cells.data()]);
+    });
+#else
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for(int i=0;i<cellCount;++i) ir::packOptics(cells[i],packet.input[i]);
+#endif
+    opticalStatus=backend.optics(packet.input,packet.depth,cellCount,opticalTimes);
+    if(opticalStatus==co2::Status::ready) {
+        opticalBytes=sizeof(OpticalScratch)+16; // structured arrays and count
+        // Check a rotating reference column against the ordered FP64
+        // sweep and reject the entire buffer on any nonphysical value.
+        const auto i=batches%cellCount;
+        const auto& c=cells[i];
+        if(packet.depth[i]!=ir::absorption(c,Mixture(c.gas))) opticalStatus=co2::Status::invalid;
+        for(const auto& depth:packet.depth) for(const auto& layer:depth)
+            for(double value:layer)
+                if(!(value>=0.) || !std::isfinite(value)) opticalStatus=co2::Status::invalid;
+    }
+    if(opticalStatus==co2::Status::ready) opticalCount=cellCount;
+    else {
+        optics.reset();
+        // Loss before the first exchange leaves the planet untouched.
+        // Compilation, validation or allocation failure is local to this
+        // optional acceleration path. A lost device also disables FP32.
+        if(opticalStatus==co2::Status::device) {
+            status=opticalStatus;
+            work.reset();
+            winds.scratch.reset();
+        }
+    }
+}
+
 void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
                      Climate* planet,int column,double time,PhaseTrace* trace,
-                     Pending* finalStep,double cosZenith) {
+                     Pending* finalStep,double cosZenith,const Sun* light,const ir::Slabs* optical) {
     // The pending incident energy can span sunrise/sunset. Grouped
     // columns use the projected mean; eclipse loss changes flux only.
     if(planet && solarFlux>0.) {
-        const Sun sun(time);
+        const Sun sun=light && light->time==time ? *light : Sun(time);
         const double geometric=grid()[column].normal.dot(sun.dir);
         cosZenith=dt<=3600. && geometric>0. ? geometric :
                   solarFlux/(planet->illumination*sun.flux);
@@ -16,13 +64,13 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
     while(elapsed<dt) {
         const double left=dt-elapsed;
         double step=left;
-        const auto sw=optics::solve(c,solarFlux,cosZenith,c.albedo());
+        const optics::Lighting lighting(c,solarFlux,cosZenith);
         const double ice=c.ice+c.sheetMass(),t=c.skinT();
         // Estimate proximity to an event from available surface power.
         // Shorten the actual coupled step, retaining elapsed time,
         // incident energy and the same horizontal world clock.
         if(left>(c.liquid>0. ? 6. : 120.) && (ice>0. || c.liquid>0.)) {
-            const double power=sw.ground*(1.-c.albedo())-ir::emissivity*ir::flux(t);
+            const double power=lighting.solar.ground*(1.-lighting.albedo)-ir::emissivity*ir::flux(t);
             const double stored=ice*water::fusion+c.liquid*(latentH2O-water::fusion);
             const double depth=sqrt(2.4*left/(densityIce*soil::waterCp));
             // Frost shares its surface heat capacity with the rock.
@@ -59,11 +107,12 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
         // phases must be committed before estimating the next duration.
         const double mid=time+elapsed+.5*(step-dt);
         if(finalStep && !trace && step==left) {
-            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,&sw);
+            prepare(*finalStep,c,solarFlux,step,inertia,planet,column,mid,&lighting,optical);
             return;
         }
         Pending one;
-        prepare(one,c,solarFlux,step,inertia,planet,column,mid,&sw);
+        prepare(one,c,solarFlux,step,inertia,planet,column,mid,&lighting,optical);
+        optical=nullptr; // Every subsequent substep has new gas paths.
         finish(c,*one,one->phase.solve());
         elapsed+=step;
         if(trace) {
@@ -75,13 +124,16 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
 }
 
 void Climate::prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
-                       Climate* planet,int column,double time,const optics::Sunlight* lighting) {
+                       Climate* planet,int column,double time,const optics::Lighting* lighting,
+                       const ir::Slabs* optical) {
     const auto airMass=wind::masses(c);
     Mixture mix(c.gas);
-    ir::Radiation lw(c,mix);
-    const auto rocks=c.footprint();
-    const double albedo=c.albedo(rocks);
-    const auto sw=lighting ? *lighting : optics::solve(c,solarFlux,1.,albedo);
+    ir::Radiation lw(c,mix,optical);
+    std::optional<optics::Lighting> local;
+    if(!lighting) lighting=&local.emplace(c,solarFlux,1.);
+    const auto& rocks=lighting->rocks;
+    const double albedo=lighting->albedo;
+    const auto& sw=lighting->solar;
     lw.downward(c,dt,&sw.heating);
     for(int j=0;j<layerCount;++j) {
         auto& l=c.layers[j];

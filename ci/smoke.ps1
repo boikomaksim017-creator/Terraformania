@@ -55,11 +55,12 @@ try {
         if ($mode -ne 'default') { $params.ArgumentList = $mode }
         $app = Start-Process @params
         try {
-            Wait-MarsTitle 'v0.21.0'
+            Wait-MarsTitle 'v0.22.0'
             if (-not $app.WaitForInputIdle(10000)) { throw 'Input loop did not become idle' }
             if ($mode -ne 'default') { Wait-MarsTitle 'Пауза' }
             Send-MarsKey 0x72 # F3
             Wait-MarsTitle 'FPS'
+            Wait-MarsTitle 'колонки .+ветер .+утечка .+лёд .+учёт' -regex
             if ($mode -eq '--warp') { Wait-MarsTitle 'D3D11 WARP' }
             if ($mode -like '--cpu*') { Wait-MarsTitle '|  CPU  ' }
             if ($mode -eq '--cpu --column-warp') {

@@ -3,6 +3,19 @@
 
 namespace mars::vertical {
 
+// Pressure ratios are fixed by the grid. The temperature, gas mixture
+// and physical thickness of each volume still change at every solve.
+struct LogDepth {
+    double edge[layerCount],span[layerCount];
+    LogDepth() {
+        for(int j=0;j<layerCount;++j) {
+            edge[j]=log(sigmaGrid.edge[j]);
+            span[j]=j+1==layerCount ? 1. : log(sigmaGrid.edge[j]/sigmaGrid.edge[j+1]);
+        }
+    }
+};
+inline const LogDepth logDepth;
+
 // Advection during pressure-coordinate remapping. A donor passes its own
 // composition, ice and enthalpy. No temperature profile is imposed.
 inline void move(Stratum& src,Stratum& dst,double mass,const Wind* donor=nullptr,Wind* receiver=nullptr) {
@@ -65,6 +78,7 @@ struct Transport {
     double surface=0.,reference=0.;
     Transport(const Profile& p,double dt,double soil,double contact) {
         double molar[layerCount],t[layerCount],heat[layerCount];
+        ratio[0]=1.;
         for(int j=0;j<layerCount;++j) {
             const Mixture a(p[j].gas);
             mass[j]=a.mass;
@@ -72,7 +86,7 @@ struct Transport {
             molar[j]=a.molar();
             t[j]=p[j].temperature;
             heat[j]=t[j]*cp[j]*mass[j];
-            ratio[j]=j ? adiabatic(Mixture(p[j-1].gas),-sigmaGrid.logStep[j]) : 1.;
+            if(j+1<layerCount) ratio[j+1]=adiabatic(a,-sigmaGrid.logStep[j+1]);
         }
         // Predictor for buoyancy, including contact with the ground.
         const double lowerHeat=mass[0]*cp[0];
@@ -80,7 +94,7 @@ struct Transport {
         for(int j=1;j<layerCount;++j) {
             const double h=gasConstant*.5*(t[j-1]/molar[j-1]+t[j]/molar[j])/gravity;
             const double dz=h*sigmaGrid.logStep[j];
-            const double height=-h*log(sigmaGrid.edge[j]);
+            const double height=-h*logDepth.edge[j];
             const double mixing=.4*height/(1.+.4*height/150.);
             // Density contrast at the receiving pressure, including molar mass.
             const double buoyancy=gravity*(ratio[j]*t[j-1]*molar[j]/(t[j]*molar[j-1])-1.);
@@ -231,12 +245,10 @@ inline SurfaceWater surfaceWater(const Column& c,double vapour,double kgPerPa,
 
 // Water vapour in saturation equilibrium with suspended ice. Use the
 // latent heat solution, never a floor on the displayed temperature.
-inline double condense(Stratum& l,double pressure) {
-    const Mixture m(l.gas);
+inline double condense(Stratum& l,double pressure,const Mixture& m,double sat) {
     const double vapour=l.gas[Vapour];
     const double moleMass=gases[Vapour].molar;
     const double dry=(m.moles-vapour/moleMass)*moleMass;
-    const double sat=saturationPa(l.temperature);
     if(!l.cloud && vapour*pressure<=sat*(dry+vapour)) return 0.;
     const double C=m.capacity+l.cloud*soil::waterCp;
     const double heat=latentH2O/C;
@@ -277,7 +289,7 @@ inline double condense(Stratum& l,double pressure) {
         double x=0.;
         for(int it=0;it<28;++it) {
             const double t=l.temperature+x*heat;
-            const double ps=saturationPa(t);
+            const double ps=it==0 ? sat : saturationPa(t);
             const double e=(vapour-x)*pressure-ps*(dry+vapour-x);
             if(fabs(e)<1.e-10*ps*(dry+vapour-x)) { hi=x; break; }
             if(e>0.) lo=x; else hi=x;
@@ -293,6 +305,9 @@ inline double condense(Stratum& l,double pressure) {
     l.gas[Vapour]-=amount;
     l.temperature+=amount*heat;
     return amount;
+}
+inline double condense(Stratum& l,double pressure) {
+    return condense(l,pressure,Mixture(l.gas),saturationPa(l.temperature));
 }
 inline void clouds(Column& c,double dt) {
     const double surface=Mixture(c.gas).pressure();
@@ -311,13 +326,19 @@ inline void clouds(Column& c,double dt) {
             v.north+=(fall/load)*dv;
             l.temperature+=((fall*soil::waterCp+rain*water::extra)*(sourceT-l.temperature)+dissipated)/l.capacity();
         }
-        condense(l,surface*sigmaGrid.mid[j]);
-        const Mixture mix(l.gas);
-        const double dz=gasConstant*l.temperature/(gravity*mix.molar())*
-            (j+1==layerCount ? 1. : log(sigmaGrid.edge[j]/sigmaGrid.edge[j+1]));
+        const Mixture initial(l.gas);
+        const double moved=condense(l,surface*sigmaGrid.mid[j],initial,saturationPa(l.temperature));
+        // After equilibrium a clear layer has no loading to settle.
+        // The next layer still undergoes its own phase calculation.
+        if(l.cloud==0.) {
+            fall=rain=0.;
+            continue;
+        }
+        const double molar=moved==0. ? initial.molar() : Mixture(l.gas).molar();
+        const double dz=gasConstant*l.temperature/(gravity*molar)*logDepth.span[j];
         constexpr double settling=.05; // m/s, effective suspended ice speed
         fall=l.cloud*(dt*settling)/(dz+dt*settling);
-        rain=l.cloud>0.?fall*(l.drops/l.cloud):0.;
+        rain=fall*(l.drops/l.cloud);
         sourceT=l.temperature;
         falling=c.wind[j];
         l.cloud-=fall; l.drops-=rain;

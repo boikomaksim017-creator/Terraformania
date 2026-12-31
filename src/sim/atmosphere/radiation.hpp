@@ -4,6 +4,7 @@
 #include <vector>
 #include <cstdio>
 #include <cstring>
+#include <cstdint>
 
 namespace mars::ir {
 constexpr double sigma=5.670374419e-8, emissivity=.95;
@@ -64,13 +65,20 @@ struct Tables {
             planck[t][b]=sum*(1.438776877/t)*15./pow(.5*tau,4.);
         }
     }
-    void addGas(Spectrum& depth,int i,Axis t,Axis p,double mass) const {
-        if(mass<=0.) return;
+    struct MassBin { int j; double f,scale; };
+    static MassBin massBin(double mass) {
         const double bin=2.*(log2(mass)+36.);
         const int j=int(clamp(bin,0.,bins-2));
         const double f=saturate(bin-j);
         // Outside the tabulated range use the end mass absorption coefficient.
         const double scale=bin<0. ? mass*0x1p36 : bin>bins-1 ? mass*0x1p-20 : 1.;
+        return {j,f,scale};
+    }
+    void addGas(Spectrum& depth,int i,Axis t,Axis p,double mass) const {
+        if(mass<=0.) return;
+        const auto bin=massBin(mass);
+        const auto f=bin.f,scale=bin.scale;
+        const int j=bin.j;
         const auto* r=&optical[((i*knots+t.index)*knots+p.index)*bins+j];
         for(int b=0;b<bands;++b) {
             auto mix=[&](int a) { return (1.-f)*r[a].tau[b]+f*r[a+1].tau[b]; };
@@ -85,37 +93,54 @@ const Tables& tables();
 // Random overlap, with one equivalent path per species. Using the full
 // absorber path once avoids counting the same saturated line eight times.
 using Slabs=std::array<Spectrum,layerCount>;
+constexpr double diffusivity=1.66, avogadro=6.02214076e23;
+struct Path {
+    Axis temperature,pressure;
+    double weights[layerCount];
+};
+inline Path absorber(const Column& c,const Mixture& mix,Gas id) {
+    double temperature=0.,pressure=0.;
+    Path path;
+    for(int j=0;j<layerCount;++j) {
+        const double w=path.weights[j]=c.layers[j].gas[id]/c.gas[id];
+        temperature+=w*c.layers[j].temperature;
+        pressure+=w*sigmaGrid.mid[j];
+    }
+    path.temperature=interval(temps,temperature);
+    path.pressure=interval(pressures,pressure*mix.pressure());
+    return path;
+}
+// Collision opacity: column molecules of x times local number
+// density of y, integrated at the mass midpoint of each slab.
+inline double densityFactor(const Stratum& l,const Mixture& mix,int j) {
+    return diffusivity*avogadro*avogadro*mix.pressure()*sigmaGrid.mid[j]/
+           (gasConstant*l.temperature*Mixture(l.gas).moles);
+}
+inline double collisionPath(const Stratum& l,double factor,int i) {
+    const Gas x=pairs[i][0],y=pairs[i][1];
+    if(!l.gas[x] || !l.gas[y]) return 0.;
+    return factor*(l.gas[x]/gases[x].molar)*(l.gas[y]/gases[y].molar);
+}
 inline Slabs absorption(const Column& c,const Mixture& mix) {
     Slabs depth{};
-    constexpr double diffusivity=1.66, avogadro=6.02214076e23;
-    const auto& grid=sigmaGrid;
+    const auto& data=tables();
     for(int i=0;i<8;++i) {
         const Gas id=lineGas[i];
         if(!c.gas[id]) continue;
-        double temperature=0.,pressure=0.,weights[layerCount];
-        for(int j=0;j<layerCount;++j) {
-            weights[j]=c.layers[j].gas[id]/c.gas[id];
-            temperature+=weights[j]*c.layers[j].temperature;
-            pressure+=weights[j]*grid.mid[j];
-        }
+        const auto path=absorber(c,mix,id);
         Spectrum line{};
-        tables().addGas(line,i,interval(temps,temperature),interval(pressures,pressure*mix.pressure()),
-                      diffusivity*c.gas[id]);
+        data.addGas(line,i,path.temperature,path.pressure,diffusivity*c.gas[id]);
         for(int j=0;j<layerCount;++j)
-            for(int b=0;b<bands;++b) depth[j][b]+=weights[j]*line[b];
+            for(int b=0;b<bands;++b) depth[j][b]+=path.weights[j]*line[b];
     }
-    // Collision opacity: column molecules of x times local number
-    // density of y, integrated at the mass midpoint of each slab.
     for(int j=0;j<layerCount;++j) {
         const auto& l=c.layers[j];
         const auto t=interval(temps,l.temperature);
-        const double factor=diffusivity*avogadro*avogadro*mix.pressure()*grid.mid[j]/
-                            (gasConstant*l.temperature*Mixture(l.gas).moles);
+        const double factor=densityFactor(l,mix,j);
         for(int i=0;i<6;++i) {
-            const Gas x=pairs[i][0],y=pairs[i][1];
-            if(!l.gas[x] || !l.gas[y]) continue;
-            const double path=factor*(l.gas[x]/gases[x].molar)*(l.gas[y]/gases[y].molar);
-            const auto& k=tables().cia[i];
+            const double path=collisionPath(l,factor,i);
+            if(!path) continue;
+            const auto& k=data.cia[i];
             for(int b=0;b<bands;++b)
                 depth[j][b]+=path*((1.-t.weight)*k[t.index][b]+t.weight*k[t.index+1][b]);
         }
@@ -123,12 +148,58 @@ inline Slabs absorption(const Column& c,const Mixture& mix) {
     return depth;
 }
 
+// The device interpolates line and collision tables, then distributes
+// the optical depth over the layers. All divisions, logarithms and
+// molecular paths use the same host FP64 expressions as absorption().
+struct OpticalInput {
+    double value[152]; // 8 × (4 coefficients + 8 weights), 8 × (T + 6 paths)
+    uint32_t row[16];  // offsets in the shared lookup table, in spectra
+};
+static_assert(sizeof(OpticalInput)==1280 && sizeof(Slabs)==768);
+constexpr unsigned lineRows=8*knots*knots*Tables::bins;
+constexpr unsigned tableRows=lineRows+6*knots;
+inline void opticalTable(Spectrum* rows) {
+    const auto& data=tables();
+    for(unsigned i=0;i<lineRows;++i)
+        for(int b=0;b<bands;++b) rows[i][b]=data.optical[i].tau[b];
+    for(int i=0;i<6;++i)
+        for(int t=0;t<knots;++t)
+            for(int b=0;b<bands;++b) rows[lineRows+i*knots+t][b]=data.cia[i][t][b];
+}
+inline void packOptics(const Column& c,OpticalInput& dst) {
+    const Mixture mix(c.gas);
+    for(int i=0;i<8;++i) {
+        const Gas id=lineGas[i];
+        auto* v=dst.value+12*i;
+        if(!c.gas[id]) {
+            dst.row[i]=0;
+            for(int k=0;k<12;++k) v[k]=0.;
+            continue;
+        }
+        const auto path=absorber(c,mix,id);
+        const auto bin=Tables::massBin(diffusivity*c.gas[id]);
+        dst.row[i]=((i*knots+path.temperature.index)*knots+path.pressure.index)*Tables::bins+bin.j;
+        v[0]=bin.f; v[1]=path.pressure.weight; v[2]=path.temperature.weight; v[3]=bin.scale;
+        for(int j=0;j<layerCount;++j) v[4+j]=path.weights[j];
+    }
+    for(int j=0;j<layerCount;++j) {
+        auto* v=dst.value+96+7*j;
+        const auto& l=c.layers[j];
+        const auto t=interval(temps,l.temperature);
+        const double factor=densityFactor(l,mix,j);
+        dst.row[8+j]=lineRows+t.index;
+        v[0]=t.weight;
+        for(int i=0;i<6;++i) v[1+i]=collisionPath(l,factor,i);
+    }
+}
+
 inline Spectrum fractions(double temp) {
     const int index=int(clamp(temp,1.,planckSize-2.));
     const double ratio=saturate(temp-index);
     Spectrum f;
+    const auto* rows=tables().planck+index;
     for(int b=0;b<bands;++b)
-        f[b]=(1.-ratio)*tables().planck[index][b]+ratio*tables().planck[index+1][b];
+        f[b]=(1.-ratio)*rows[0][b]+ratio*rows[1][b];
     return f;
 }
 
@@ -141,7 +212,8 @@ struct Radiation {
     double down=0.,space=0.;
     std::array<double,layerCount> heating{};
     double toGround() const { return emissivity*down; }
-    Radiation(const Column& c,const Mixture& mix):gasAbsorb(absorption(c,mix)) {
+    Radiation(const Column& c,const Mixture& mix,const Slabs* precomputed=nullptr)
+        :gasAbsorb(precomputed ? *precomputed : absorption(c,mix)) {
         for(int j=0;j<layerCount;++j) {
             const auto& l=c.layers[j];
             cloudIce[j]=l.cloud-l.drops;

@@ -23,13 +23,16 @@ struct Sunlight {
 // scattering slab. Use the scaled exponential form to avoid overflow.
 // a = absorption depth; s = transport backscatter depth.
 struct Slab { double t,r,loss; };
-inline Slab slab(double a,double s,double path) {
-    const double k=sqrt(a*(a+2.*s));
+inline Slab slab(double a,double s,double path,double k) {
     const double z=k*path;
     const double e=exp(-z);
     const double d=z<1.e-5 ? path*(1.-z+2.*z*z/3.) : .5*(1.-e*e)/k;
     const double den=.5*(1.+e*e)+(a+s)*d;
     return {e/den,s*d/den,(.5*(1.-e)*(1.-e)+a*d)/den};
+}
+
+inline Slab slab(double a,double s,double path) {
+    return slab(a,s,path,sqrt(a*(a+2.*s)));
 }
 
 // Equivalent band optical depth for the whole column. Distribute by
@@ -94,7 +97,8 @@ inline Sunlight solve(const Column& c,double flux,double mu,double albedo) {
             const double r=ray[j]*solar::rayleigh[b];
             const double s=.5*(r+ice*iceTransport[b]+l.drops*dropTransport[b]);
             directDepth+=gas[j][b]+r+ice*iceExtinction[b]+l.drops*dropExtinction[b];
-            const auto down=slab(a,s,path),up=slab(a,s,1.66);
+            const double k=sqrt(a*(a+2.*s));
+            const auto down=slab(a,s,path,k),up=slab(a,s,1.66,k);
             transmission[j]=down.t/(1.-reflect*up.r);
             const double returning=reflect*transmission[j];
             loss[j]=down.loss+returning*up.loss;
@@ -112,6 +116,16 @@ inline Sunlight solve(const Column& c,double flux,double mu,double albedo) {
     for(double q:out.heating) out.air+=q;
     return out;
 }
+// Shared by the adaptive step estimate and the thermal solve. Rebuild
+// after each phase change, because exposed rock and albedo can change.
+struct Lighting {
+    thermal::Outgoing rocks;
+    double albedo;
+    Sunlight solar;
+    Lighting(const Column& c,double flux,double mu)
+        :rocks(c.footprint()),albedo(c.albedo(rocks)),solar(solve(c,flux,mu,albedo)) {}
+};
+
 struct Diagnostics {
     double cloud=0.,net=0.,surface=0.,absorbed=0.,reflected=0.,outgoing=0.;
     Layers layer{},depth{};

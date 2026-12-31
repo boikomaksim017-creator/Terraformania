@@ -2,6 +2,7 @@
 #include "../atmosphere/cloud_table.hpp"
 #include "../atmosphere/radiation.hpp"
 #include "../atmosphere/vertical.hpp"
+#include "../atmosphere/wind_packet.hpp"
 #include <cstdint>
 #include <cmath>
 
@@ -70,6 +71,14 @@ struct Times {
 };
 struct Backend {
     virtual ~Backend()=default;
+    virtual bool supportsWind() const noexcept { return false; }
+    virtual Status windFields(const wind::Input*,wind::Result*,unsigned,Times&) noexcept {
+        return Status::unavailable;
+    }
+    virtual bool supportsOptics() const noexcept { return false; }
+    virtual Status optics(const ir::OpticalInput*,ir::Slabs*,unsigned,Times&) noexcept {
+        return Status::unavailable;
+    }
     virtual Status dispatch(const Input* in,Result* out,unsigned count,Times& times) noexcept=0;
 };
 

@@ -1,42 +1,52 @@
 #include "../step/climate.hpp"
+#ifdef _MSC_VER
+#include <execution>
+#endif
 
 namespace mars {
-Budget Climate::budget() const {
-    Budget b;
-    b.escaped=history.escaped;
-    const auto& sites=grid();
-    for(int i=0;i<cellCount;++i) {
-        const auto& c=cells[i];
-        const auto& s=sites[i];
-        const int pole=s.normal.z>0 ? 0 : 1;
-        const double a=s.area;
-        for(int j=0;j<gasCount;++j) b.gas[j]+=a*c.gas[j];
-        b.dry+=a*c.dry;
-        const double frozen=c.ice+c.sheetMass();
-        b.ice+=a*frozen;
-        b.soil+=a*c.bound;
-        b.underground+=a*c.strata.water();
-        b.surfaceLiquid+=a*c.liquid;
-        for(const auto& bed:c.strata.bed) {
-            b.bedLiquid+=a*bed.liquid;
-            b.bedIce+=a*bed.ice();
-            b.bedVapour+=a*bed.vapour;
-        }
-        b.cloud+=a*c.haze;
-        for(const auto& l:c.layers) b.cloudLiquid+=a*l.drops;
-        if(c.dry>=1.) b.dryArea+=a;
-        const double covered=c.ice>=1. ? 1. : (c.sheetMass()>0 ? c.fraction : 0.);
-        b.iceArea+=a*covered;
-        if(fabs(s.normal.z)>=.70710678) {
-            b.cap[pole]+=a*c.dry;
-            b.waterCap[pole]+=a*frozen;
-            b.area[pole]+=a*(c.dry>=1. ? 1. : covered);
-        }
+// Keep planetary sums in cell order both for a standalone budget and
+// for the history sample. The latter reads each column's ledger alongside
+// its inventory, avoiding a separate pass over the whole planet.
+static void addColumn(Budget& b,const Column& c,const Site& s) {
+    const int pole=s.normal.z>0 ? 0 : 1;
+    const double a=s.area;
+    for(int j=0;j<gasCount;++j) b.gas[j]+=a*c.gas[j];
+    b.dry+=a*c.dry;
+    const double frozen=c.ice+c.sheetMass();
+    b.ice+=a*frozen;
+    b.soil+=a*c.bound;
+    b.underground+=a*c.strata.water();
+    b.surfaceLiquid+=a*c.liquid;
+    for(const auto& bed:c.strata.bed) {
+        b.bedLiquid+=a*bed.liquid;
+        b.bedIce+=a*bed.ice();
+        b.bedVapour+=a*bed.vapour;
     }
+    b.cloud+=a*c.haze;
+    for(const auto& l:c.layers) b.cloudLiquid+=a*l.drops;
+    if(c.dry>=1.) b.dryArea+=a;
+    const double covered=c.ice>=1. ? 1. : (c.sheetMass()>0 ? c.fraction : 0.);
+    b.iceArea+=a*covered;
+    if(fabs(s.normal.z)>=.70710678) {
+        b.cap[pole]+=a*c.dry;
+        b.waterCap[pole]+=a*frozen;
+        b.area[pole]+=a*(c.dry>=1. ? 1. : covered);
+    }
+}
+
+static void addCaves(Budget& b,const std::vector<CaveState>& caves) {
     for(const auto& state:caves) {
         b.caveIce+=state.ice(); b.caveLiquid+=state.liquid();
         for(const auto& z:state.zone) for(int j=0;j<gasCount;++j) b.caveGas[j]+=z.air.gas[j];
     }
+}
+
+Budget Climate::budget() const {
+    Budget b;
+    b.escaped=history.escaped;
+    const auto& sites=grid();
+    for(int i=0;i<cellCount;++i) addColumn(b,cells[i],sites[i]);
+    addCaves(b,caves);
     return b;
 }
 
@@ -49,38 +59,44 @@ void Climate::log(double time,bool reset) {
     p[Coldest]=INFINITY; p[Hottest]=-INFINITY;
     p[Distance]=227940000.*sqrt(590./sun.flux);
     p[Flux]=sun.flux*illumination;
-    const auto b=budget();
-    const Mixture mix(b.gas);
-    p[Pressure]=b.meanPressure(); p[Mass]=mix.mass;
-    p[Water]=b.water(); p[Carbon]=b.carbon();
-    p[Liquid]=b.liquid(); p[SurfaceLiquid]=b.surfaceLiquid; p[BedLiquid]=b.bedLiquid;
-    p[CaveLiquid]=b.caveLiquid; p[CloudLiquid]=b.cloudLiquid;
-    p[GroundIce]=b.bedIce; p[GroundVapour]=b.bedVapour;
-    p[Cloud]=b.cloud-b.cloudLiquid; p[Steam]=b.gas[mars::Vapour]+b.caveGas[mars::Vapour];
-    p[Escape]=b.escaped; p[Bound]=b.soil; p[Frozen]=b.ice;
-    p[Buried]=b.underground; p[Caves]=b.caveIce;
-    p[NorthIce]=b.waterCap[0]; p[SouthIce]=b.waterCap[1];
-    p[NorthDry]=b.cap[0]; p[SouthDry]=b.cap[1];
-    p[NorthArea]=b.area[0]*1.e-6; p[SouthArea]=b.area[1]*1.e-6;
-    p[IceArea]=b.iceArea*1.e-6;
-    p[Ocean]=b.water()/(planetArea*1000.);
-    for(int i=0;i<gasCount;++i) {
-        p[GasStart+i]=b.gas[i];
-        p[GasStart+gasCount+i]=100.*mix.fraction(b.gas[i],Gas(i));
-        p[GasStart+2*gasCount+i]=p[GasStart+gasCount+i]*p[Pressure]/100.;
-    }
+    Budget b;
+    b.escaped=history.escaped;
+    const auto& sites=grid();
     double u=windPotential,input=0.;
+#if defined(_MSC_VER) || defined(_OPENMP)
+    // Independent heat inventories are expensive (layers, rocks, pores).
+    // Evaluate in parallel, then accumulate in fixed geographical order.
+    struct Heat { double total,blocks; };
+    std::array<Heat,cellCount> heat;
+    auto inventory=[&](const Column& c) {
+        auto& h=heat[&c-cells.data()];
+        h.total=stats::energy(c,&h.blocks);
+    };
+#ifdef _MSC_VER
+    std::for_each(std::execution::par,cells.cbegin(),cells.cend(),inventory);
+#else
+#pragma omp parallel for schedule(static)
+    for(int i=0;i<cellCount;++i) inventory(cells[i]);
+#endif
+#endif
     for(int i=0;i<cellCount;++i) {
-        const auto& g=grid()[i];
+        const auto& g=sites[i];
         auto& c=cells[i];
+        addColumn(b,c,g);
         auto& m=c.meter;
         const double a=g.area;
-        p[Ground]+=a*c.skinT()/planetArea;
+        const double skin=c.skinT();
+        p[Ground]+=a*skin/planetArea;
         p[Air]+=a*c.air/planetArea;
-        p[Coldest]=fmin(p[Coldest],c.skinT()); p[Hottest]=fmax(p[Hottest],c.skinT());
+        p[Coldest]=fmin(p[Coldest],skin); p[Hottest]=fmax(p[Hottest],skin);
+#if defined(_MSC_VER) || defined(_OPENMP)
+        u+=a*heat[i].total;
+        p[BodyHeat]+=a*heat[i].blocks;
+#else
         double blocks;
         u+=a*stats::energy(c,&blocks);
         p[BodyHeat]+=a*blocks;
+#endif
         if(reset) {
             m={};
             const double light=a*illumination*sun.flux*fmax(0.,sun.dir.dot(g.normal));
@@ -102,6 +118,26 @@ void Climate::log(double time,bool reset) {
             input+=a*(m.solar-m.reflected-m.outgoing+m.seconds*soil::geothermal-m.escape);
             m={};
         }
+    }
+    addCaves(b,caves);
+    const Mixture mix(b.gas);
+    p[Pressure]=b.meanPressure(); p[Mass]=mix.mass;
+    p[Water]=b.water(); p[Carbon]=b.carbon();
+    p[Liquid]=b.liquid(); p[SurfaceLiquid]=b.surfaceLiquid; p[BedLiquid]=b.bedLiquid;
+    p[CaveLiquid]=b.caveLiquid; p[CloudLiquid]=b.cloudLiquid;
+    p[GroundIce]=b.bedIce; p[GroundVapour]=b.bedVapour;
+    p[Cloud]=b.cloud-b.cloudLiquid; p[Steam]=b.gas[mars::Vapour]+b.caveGas[mars::Vapour];
+    p[Escape]=b.escaped; p[Bound]=b.soil; p[Frozen]=b.ice;
+    p[Buried]=b.underground; p[Caves]=b.caveIce;
+    p[NorthIce]=b.waterCap[0]; p[SouthIce]=b.waterCap[1];
+    p[NorthDry]=b.cap[0]; p[SouthDry]=b.cap[1];
+    p[NorthArea]=b.area[0]*1.e-6; p[SouthArea]=b.area[1]*1.e-6;
+    p[IceArea]=b.iceArea*1.e-6;
+    p[Ocean]=b.water()/(planetArea*1000.);
+    for(int i=0;i<gasCount;++i) {
+        p[GasStart+i]=b.gas[i];
+        p[GasStart+gasCount+i]=100.*mix.fraction(b.gas[i],Gas(i));
+        p[GasStart+2*gasCount+i]=p[GasStart+gasCount+i]*p[Pressure]/100.;
     }
     for(int id=0;id<caveCount;++id) {
         const auto& plan=cave::plans()[id];

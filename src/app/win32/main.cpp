@@ -15,7 +15,7 @@
 
 namespace {
 namespace fs=std::filesystem;
-constexpr wchar_t title[]=L"Марс · v0.21.0";
+constexpr wchar_t title[]=L"Марс · v0.22.0";
 std::unique_ptr<mars::DirectRenderer> gpu;
 mars::co2::DirectCompute co2Device;
 std::unique_ptr<mars::Climate::Hybrid> hybrid;
@@ -127,11 +127,27 @@ void openPanel(HWND w,bool soil=false,bool geology=false,bool interior=false,boo
     }
 }
 
+// Timing is part of the same immutable publication as the displayed world.
+// Calendar progress is accumulated only for the currently owned candidate.
+void describeTiming(wchar_t (&out)[220],const mars::StepTimes& t) {
+    wchar_t devices[64]{};
+    if(hybrid) swprintf_s(devices,L" · FP64 на устройстве ИК %llu, ветер %llu",
+        (unsigned long long)t.opticsGPU,(unsigned long long)t.windGPU);
+    swprintf_s(out,L"свет %.1f · колонки %.1f · ветер %.1f (%llu) · утечка %.1f · лёд %.1f · учёт %.1f мс%ls",
+        t.light,t.columns,t.wind,(unsigned long long)t.transfers,t.escape,t.ice,t.history,devices);
+}
+
 void caption(HWND w) {
-    wchar_t text[512]{};
+    wchar_t text[840]{};
     if(jump) {
-        const double percent=sim->poll().percent();
-        swprintf_s(text,L"%ls   |   Расчёт атмосферы   %.0f %%   ·   Esc отменить переход",title,percent);
+        const auto report=sim->poll();
+        swprintf_s(text,L"%ls   |   Расчёт атмосферы   %.0f %%   ·   Esc отменить переход",title,report.percent());
+        if(diagnostics) {
+            wchar_t phases[220]{};
+            describeTiming(phases,report.timing);
+            wcscat_s(text,L"   |   С начала перехода · ");
+            wcscat_s(text,phases);
+        }
         SetWindowTextW(w,text);
         return;
     }
@@ -207,9 +223,12 @@ void caption(HWND w) {
                 swprintf_s(compute,L"Физика CPU (%ls)",reason);
             }
         }
-        swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  %ls  |  Солнце %.1f°  %.0f W/m²   шаг %.2f ms%ls",
+        wchar_t phases[220]{};
+        describeTiming(phases,info.timing);
+        swprintf_s(text,L"%ls  %ls  |  %ls  %.0f FPS  %.1f ms  |  %ls  |  %ls %.2f ms  ·  %ls  |  %ls  |  Солнце %.1f°  %.0f W/m²%ls",
            title,status,gpu ? (warp ? L"D3D11 WARP" : L"D3D11") : L"CPU",fps,frameMs,
-           compute,geo,asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,info.ms,extra);
+           compute,info.timing.steps>1 ? L"расчёт" : L"шаг",info.ms,phases,geo,
+           asin(mars::clamp(p.dot(sun.dir),-1.,1.))/mars::deg,sun.flux,extra);
     } else swprintf_s(text,L"%ls  %ls   |   %ls   |   0 · статистика   O · орбиты   I · атмосфера   U · грунт   L · породы   F1 · помощь",title,status,geo);
     if(panel && IsWindowVisible(panel)) {
         wchar_t label[56]{};
@@ -732,7 +751,7 @@ LRESULT CALLBACK windowProc(HWND w,UINT msg,WPARAM key,LPARAM data) {
                         L"Мышь или стрелки    Перемещение     ·     Колесо    Масштаб\n"
                         L"M    Разметка     ·     F3    Показатели     ·     0    Статистика планеты\n"
                         L"Обмен CO₂, воды и тепла    --column-gpu для видеокарты, --column-warp для проверки.\n"
-                        L"F3    Принятые / отправленные ячейки     ·     --column-bench    Сравнение CPU и GPU\n\n"
+                        L"F3    Время этапов и число переносов ветра     ·     --column-bench    Сравнение CPU и GPU\n\n"
                         L"O    Орбиты и солнечный ветер     ·     P    Фобос / Деймос\n"
                         L"Щелчок по метке приближает спутник. F2 возвращает Марс.\n"
                         L"E    Прохождение Фобоса    ·    Shift+E    Деймоса\n"

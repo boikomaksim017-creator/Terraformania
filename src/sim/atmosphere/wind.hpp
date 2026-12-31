@@ -1,5 +1,7 @@
 #pragma once
 #include "../planet/grid.hpp"
+#include "../step/co2.hpp"
+#include <memory>
 
 namespace mars::wind {
 // Rotate in the local east/north basis. Positive angle turns north
@@ -49,8 +51,27 @@ inline void couple(Column& c,const Masses& before) {
         break;
     }
 }
+// Only the hybrid backend allocates this workspace. The last slot holds
+// constant ratios, never a simulation cell. Timings cover all substeps of Y.
+struct Batch {
+    struct Scratch {
+        Input input[cellCount+1];
+        Result output[cellCount+1];
+        double mass[cellCount][layerCount];
+    };
+    std::unique_ptr<Scratch> scratch;
+    co2::Backend* device=nullptr;
+    co2::Status status=co2::Status::unavailable;
+    co2::Times times;
+    unsigned completed=0,bytes=0,audit=0;
+    bool certified=false;
+    void reset() { times={}; completed=bytes=0; }
+    void enable(co2::Backend& backend) {
+        if(backend.supportsWind()) { device=&backend; status=co2::Status::ready; }
+    }
+};
 // Transport across adjoining pressure columns, returning the change
 // in gravitational potential energy in joules. Horizontal fluxes are
 // independent of any frame, graphics device, save or calendar request.
-double advance(std::vector<Column>& cells,const std::vector<Site>& sites,double dt);
+double advance(std::vector<Column>& cells,const std::vector<Site>& sites,double dt,Batch* batch=nullptr);
 } // namespace mars::wind

@@ -33,7 +33,31 @@ struct Device final : co2::Backend,co2::Constants {
 #undef ARG
 #undef EACH
 #undef CYCLE
-    Status init(bool) { return Status::ready; }
+    std::vector<ir::Spectrum> lookup;
+    const ir::OpticalInput* paths=nullptr;
+    ir::Slabs* depths=nullptr;
+    double getPath(uint id,uint k) const { return paths[id].value[k]; }
+    uint getRow(uint id,uint k) const { return paths[id].row[k]; }
+    double coefficient(uint r,uint b) const { return lookup[r][b]; }
+    void writeDepth(uint id,uint j,uint b,double q) { depths[id][j][b]=q; }
+#define EXACT
+#define SPECIES_LOOP
+#define LAYERS_LOOP
+#include "../src/compute/d3d11/opacity.hlsl"
+#undef LAYERS_LOOP
+#undef SPECIES_LOOP
+#undef EXACT
+    bool supportsOptics() const noexcept override { return true; }
+    Status optics(const ir::OpticalInput* in,ir::Slabs* out,unsigned n,co2::Times&) noexcept override {
+        paths=in; depths=out;
+        for(unsigned id=0;id<n;++id) for(unsigned b=0;b<ir::bands;++b) opacityStep(id,b);
+        return Status::ready;
+    }
+    Status init(bool) {
+        lookup.resize(ir::tableRows);
+        ir::opticalTable(lookup.data());
+        return Status::ready;
+    }
     Status dispatch(const Input* in,Result* out,unsigned n,co2::Times&) noexcept override {
         static_cast<co2::Constants&>(*this)=co2::constants(n);
         inputs=in;
@@ -293,12 +317,43 @@ inline void boundaryCases(Device& device) {
     std::printf("CO2: %d/%zu certified intervals in boundary test\n",accepted,inputs.size());
 }
 
+inline void checkOptics(Device& device,const World& world) {
+    if(!device.supportsOptics()) {
+        std::puts("FP64 shader operations unavailable, optical depth stays on CPU.");
+        return;
+    }
+    constexpr unsigned n=131;
+    std::vector<ir::OpticalInput> inputs(n);
+    std::vector<ir::Slabs> expected(n),actual(n);
+    for(unsigned i=0;i<n;++i) {
+        auto c=world.climate.cells[(i*317)%cellCount];
+        if(i%3) {
+            for(int j=0;j<layerCount;++j) {
+                auto& l=c.layers[j];
+                l.temperature=100.+53.*j;
+                for(int k=0;k<gasCount;++k) {
+                    const double trace=std::ldexp(1.,int((i+k*7+j)%63)-42);
+                    l.gas[k]+=trace;
+                }
+            }
+            c.collectAir();
+        }
+        ir::packOptics(c,inputs[i]);
+        expected[i]=ir::absorption(c,Mixture(c.gas));
+    }
+    co2::Times times;
+    assert(device.optics(inputs.data(),actual.data(),n,times)==Status::ready);
+    assert(actual==expected);
+    std::puts("IR: FP64 equivalent gas paths and collision absorption match in all 131 x 96 bins.");
+}
+
 inline void check() {
     Device device;
     assert(device.init(true)==Status::ready);
     boundaryCases(device);
     Climate::Hybrid batch(device);
     Save cpu,hybrid;
+    checkOptics(device,cpu.world);
     coupledCases(device,cpu.world);
     cloudCases(device,cpu.world);
     // Keep an incomplete staggered window in both directions across a save.
@@ -325,6 +380,7 @@ inline void check() {
         hybrid.world.integratePart(sixSols,true,&batch);
         compareColumns(cpu.world,hybrid.world);
         assert(batch.status==Status::ready && batch.active==cellCount && batch.accepted>cellCount/2);
+        if(device.supportsOptics()) assert(batch.opticalCount==cellCount && batch.opticalBytes);
     }
     {
         Simulation sim(&batch);

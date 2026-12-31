@@ -3,3 +3,5 @@
 103 RCDATA "inertia.bin"
 104 RCDATA "spectra.bin"
 105 RCDATA "compute/d3d11/column.hlsl"
+106 RCDATA "compute/d3d11/wind.hlsl"
+107 RCDATA "compute/d3d11/opacity.hlsl"

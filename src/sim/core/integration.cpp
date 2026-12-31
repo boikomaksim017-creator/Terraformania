@@ -50,6 +50,8 @@ static bool warmLatitude(const Sun& sun,double scale) {
 }
 
 uint64_t World::integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybrid) {
+    StageTimer clock;
+    timing={};
     if(!steps) return 0;
     auto plan=StepPlan::choose(steps,seasonal);
     if(plan.grouped) {
@@ -57,15 +59,25 @@ uint64_t World::integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybr
             plan=StepPlan::choose(steps,false);
     }
     const auto n=plan.ticks;
-    climate.advance(seconds()+double(n)*3.,double(n)*6.,plan.grouped,hybrid);
+    timing.ticks=n;
+    timing.steps=1;
+    timing.grouped=plan.grouped;
+    timing.plan=clock.lap();
+    climate.advance(seconds()+double(n)*3.,double(n)*6.,plan.grouped,hybrid,&timing);
+    clock.lap();
     co2Active=hybrid ? hybrid->active : 0;
     co2Accepted=hybrid ? hybrid->accepted : 0;
     const auto priorSol=uint64_t(seconds()/solSeconds);
     ticks+=n;
-    if(uint64_t(seconds()/solSeconds)!=priorSol)
+    if(uint64_t(seconds()/solSeconds)!=priorSol) {
         climate.sheet.advance(climate.cells,solSeconds);
-    if(seconds()-climate.archive.recent.last()[stats::Time]>=solSeconds/96.)
+        timing.ice=clock.lap();
+    }
+    if(seconds()-climate.archive.recent.last()[stats::Time]>=solSeconds/96.) {
+        clock.lap();
         climate.log(seconds());
+        timing.history=clock.lap();
+    }
     return n;
 }
 

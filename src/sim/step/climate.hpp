@@ -1,5 +1,6 @@
 #pragma once
 #include "../diagnostics/statistics.hpp"
+#include "../diagnostics/timing.hpp"
 #include "../ice/glacier.hpp"
 #include "../caves/cave_heat.hpp"
 #include "../core/space.hpp"
@@ -118,10 +119,11 @@ struct Climate {
     // Conservative IR sweeps and implicit surface / lower air conduction.
     static void exchange(Column& c,double solarFlux,double dt,double inertia=207.,
                          Climate* planet=nullptr,int column=0,double time=0.,PhaseTrace* trace=nullptr,
-                         Pending* finalStep=nullptr,double cosZenith=1.);
+                         Pending* finalStep=nullptr,double cosZenith=1.,
+                         const Sun* light=nullptr,const ir::Slabs* optical=nullptr);
     static void prepare(Pending& slot,Column& c,double solarFlux,double dt,double inertia,
                            Climate* planet,int column,double time,
-                           const optics::Sunlight* lighting=nullptr);
+                           const optics::Lighting* lighting=nullptr,const ir::Slabs* optical=nullptr);
 
     static double waterFactor(const Column& c,const co2::Equation& phase);
     static void pack(const Column& c,const SurfaceStep& state,co2::Input& v);
@@ -154,6 +156,19 @@ struct Climate {
             co2::Input input[cellCount];
             co2::Result results[cellCount];
         };
+        struct OpticalScratch {
+            ir::OpticalInput input[cellCount];
+            ir::Slabs depth[cellCount];
+        };
+        std::unique_ptr<OpticalScratch> optics;
+        co2::Status opticalStatus=co2::Status::unavailable;
+        co2::Times opticalTimes;
+        unsigned opticalCount=0,opticalBytes=0;
+        void prepareOptics(const std::vector<Column>& cells,uint64_t ticks);
+        const ir::Slabs* opticalDepth(int i) const {
+            return opticalCount && optics ? &optics->depth[i] : nullptr;
+        }
+        wind::Batch winds;
         co2::Backend& backend;
         std::unique_ptr<Scratch> work;
         co2::Status status;
@@ -164,12 +179,14 @@ struct Climate {
             :backend(device),status(initial) {
             if(status==co2::Status::ready) {
                 work.reset(new(std::nothrow) Scratch);
+                if(work) winds.enable(device);
                 if(!work) status=co2::Status::memory;
+                else if(device.supportsOptics()) opticalStatus=co2::Status::ready;
             }
         }
         void complete(std::vector<Column>& cells);
     };
 
-    void advance(double mid,double dt,bool grouped=false,Hybrid* hybrid=nullptr);
+    void advance(double mid,double dt,bool grouped=false,Hybrid* hybrid=nullptr,StepTimes* timing=nullptr);
 };
 } // namespace mars

@@ -32,12 +32,18 @@ struct World {
     bool paused=false;
     int speed=0;
     Climate climate;
+    StepTimes timing; // Last completed operation, outside the save format.
     unsigned co2Active=0,co2Accepted=0; // diagnostics only
     double seconds() const { return double(ticks)*6.; }
     DriveResult apply(DriveCommand command);
     uint64_t integratePart(uint64_t steps,bool seasonal,Climate::Hybrid* hybrid=nullptr);
     void integrate(uint64_t steps,bool seasonal=false,Climate::Hybrid* hybrid=nullptr) {
-        while(steps) steps-=integratePart(steps,seasonal,hybrid);
+        StepTimes totals;
+        while(steps) {
+            steps-=integratePart(steps,seasonal,hybrid);
+            totals.add(timing);
+        }
+        timing=totals;
     }
     void advance(Climate::Hybrid* hybrid=nullptr) {
         if(!paused) integrate(strides[speed],false,hybrid);

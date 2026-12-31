@@ -26,6 +26,17 @@ const auto rows=[] {
     return r;
 }();
 
+// Geometry of pressure surfaces is constant, while their actual
+// thickness and height are recomputed from each current atmosphere.
+const auto ratios=[] {
+    std::array<Wind,layerCount> v{};
+    for(int j=0;j<layerCount;++j) {
+        v[j].east=log(sigmaGrid.edge[j]/sigmaGrid.mid[j]);
+        v[j].north=j+1<layerCount ? log(sigmaGrid.edge[j]/sigmaGrid.edge[j+1]) : 0.;
+    }
+    return v;
+}();
+
 template<int count,class Work>
 void parallel(Work work) {
 #ifdef _MSC_VER
@@ -96,7 +107,7 @@ struct Trial {
     Wind v;
 };
 template<bool zonal>
-bool attempt(std::vector<Column>& cells,const std::vector<Site>& sites,int line,double dt) {
+bool attempt(std::vector<Column>& cells,const std::vector<Site>& sites,int line,double dt,const Batch::Scratch* fields) {
     constexpr int n=zonal ? gridW : gridH;
     auto id=[=](int i){return zonal ? line*gridW+i : (gridH-1-i)*gridW+line;};
     double area[n],base[n],height[n],m[n],after[n],thermal[n],phi[n],u[n];
@@ -111,16 +122,22 @@ bool attempt(std::vector<Column>& cells,const std::vector<Site>& sites,int line,
         height[i]=base[i]=gravity*s.elevation;
     }
     for(int j=0;j<layerCount;++j) {
-        const double centre=log(sigmaGrid.edge[j]/sigmaGrid.mid[j]);
-        const double depth=j+1<layerCount ? log(sigmaGrid.edge[j]/sigmaGrid.edge[j+1]) : 0.;
+        const double centre=ratios[j].east;
+        const double depth=ratios[j].north;
         for(int i=0;i<n;++i) {
             const auto& c=cells[id(i)];
             const auto& l=c.layers[j];
-            const Mixture mix(l.gas);
-            m[i]=mix.mass;
-            thermal[i]=gasConstant*l.temperature*mix.moles/mix.mass;
-            phi[i]=height[i]+centre*thermal[i];
-            height[i]+=depth*thermal[i];
+            if(zonal && fields) {
+                m[i]=fields->mass[id(i)][j];
+                thermal[i]=fields->input[id(i)].thermal[j];
+                phi[i]=fields->output[id(i)].phi[j];
+            } else {
+                const Mixture mix(l.gas);
+                m[i]=mix.mass;
+                thermal[i]=gasConstant*l.temperature*mix.moles/mix.mass;
+                phi[i]=height[i]+centre*thermal[i];
+                height[i]+=depth*thermal[i];
+            }
             u[i]=zonal ? c.wind[j].east : c.wind[j].north;
             const double wave=dt*sqrt(thermal[i]);
             filter[i]=area[i]*m[i]*wave/(dx+wave);
@@ -175,8 +192,9 @@ bool attempt(std::vector<Column>& cells,const std::vector<Site>& sites,int line,
             // Pressure gradients on sigma surfaces include the expansion
             // of the layers below. Charge the mechanical work to the
             // hydrostatic column, not just its rarefied upper boundary.
-            work[i]+=.5*load*(v.squared()-c.wind[j].squared());
-            p[Energy]=l.heat()+load*(base[i]+.5*v.squared());
+            const double speed2=v.squared();
+            work[i]+=.5*load*(speed2-c.wind[j].squared());
+            p[Energy]=l.heat()+load*(base[i]+.5*speed2);
         }
         // The implicit wave solve does not limit transport speed.
         // Subcycle only the donor transfers to keep their sum below
@@ -196,8 +214,19 @@ bool attempt(std::vector<Column>& cells,const std::vector<Site>& sites,int line,
                 const double stay=1.-(std::max(-a,0.)+std::max(b,0.))*inverse[i]/area[i];
                 const double w=std::max(a,0.)*inverse[prev]/area[i];
                 const double e=std::max(-b,0.)*inverse[next]/area[i];
-                for(int k=0;k<Items;++k) q[i][k]=stay*p[i][k]+w*p[prev][k]+e*p[next][k];
+                // Interior donors normally have at most one incoming face.
+                // Keep the addition order of all nonzero terms. For zonal
+                // flow momentum is handled in the rotated basis below.
+                constexpr int scalars=zonal ? East : Items;
+                if(w==0.) {
+                    for(int k=0;k<scalars;++k) q[i][k]=stay*p[i][k]+e*p[next][k];
+                } else if(e==0.) {
+                    for(int k=0;k<scalars;++k) q[i][k]=stay*p[i][k]+w*p[prev][k];
+                } else {
+                    for(int k=0;k<scalars;++k) q[i][k]=stay*p[i][k]+w*p[prev][k]+e*p[next][k];
+                }
                 if(zonal) {
+                    q[i][Energy]=stay*p[i][Energy]+w*p[prev][Energy]+e*p[next][Energy];
                     const auto fromWest=rotate({p[prev][East],p[prev][North]},row.cosine,row.sine);
                     const auto fromEast=rotate({p[next][East],p[next][North]},row.cosine,-row.sine);
                     q[i][East]=stay*p[i][East]+w*fromWest.east+e*fromEast.east;
@@ -234,16 +263,18 @@ bool attempt(std::vector<Column>& cells,const std::vector<Site>& sites,int line,
     return true;
 }
 template<bool zonal>
-void sweep(std::vector<Column>& cells,const std::vector<Site>& sites,int line,double dt) {
+void sweep(std::vector<Column>& cells,const std::vector<Site>& sites,int line,double dt,const Batch::Scratch* fields) {
     // Reject a trial that would exhaust the donor's available heat.
     // Retry from the unmodified line, accounting for the full interval.
     double left=dt,step=dt;
     while(left>0.) {
-        if(!attempt<zonal>(cells,sites,line,step)) {
+        if(!attempt<zonal>(cells,sites,line,step,fields)) {
             step*=.5;
             if(!(left-step<left)) throw std::runtime_error("Atmospheric time resolution exhausted");
             continue;
         }
+        // A successful fractional step changes the height profile.
+        fields=nullptr;
         left-=step;
         step=std::min(2.*step,left);
     }
@@ -255,7 +286,7 @@ void drag(Column& c,double dt) {
     auto& l=c.layers[0];
     const Mixture mix(l.gas);
     auto& v=c.wind[0];
-    const double dz=gasConstant*l.temperature/(gravity*mix.molar())*(-log(sigmaGrid.edge[1]));
+    const double dz=gasConstant*l.temperature/(gravity*mix.molar())*(-vertical::logDepth.edge[1]);
     constexpr double roughness=.01; // m, assumed aerodynamic roughness
     const double ratio=.4/log1p(.5*dz/roughness);
     const double before=v.squared();
@@ -263,31 +294,103 @@ void drag(Column& c,double dt) {
     v.east*=scale; v.north*=scale;
     l.temperature+=.5*(mix.mass+l.cloud)*(before-v.squared())/l.capacity();
 }
+// The device never writes into a Column. Verify the complete first batch,
+// then perform finite checks throughout and audit a rotating sample. A
+// failure discards the whole provisional field, including valid rows.
+bool dispatch(Batch& batch) {
+    auto& w=*batch.scratch;
+    auto& header=w.input[cellCount];
+    header={};
+    std::copy(ratios.begin(),ratios.end(),header.v);
+    co2::Times t;
+    batch.status=batch.device->windFields(w.input,w.output,cellCount+1,t);
+    batch.times.upload+=t.upload;
+    batch.times.wait+=t.wait;
+    batch.times.read+=t.read;
+    if(t.compute>=0.) batch.times.compute=std::max(0.,batch.times.compute)+t.compute;
+    if(batch.status!=co2::Status::ready) return false;
+    batch.bytes+=16+(cellCount+1)*(sizeof(Input)+sizeof(Result));
+    for(int i=0;i<cellCount;++i) {
+        const auto& in=w.input[i];
+        const auto& out=w.output[i];
+        double h=in.base;
+        const bool audit=!batch.certified || unsigned(i)%gridW==batch.audit;
+        for(int j=0;j<layerCount;++j) {
+            const Wind v=out.v[j];
+            if(!std::isfinite(out.phi[j]) || !std::isfinite(v.east) || !std::isfinite(v.north)) {
+                batch.status=co2::Status::invalid;
+                return false;
+            }
+            if(audit) {
+                const auto ref=j ? rotate(in.v[j],in.cosine,in.sine) : in.v[j];
+                if(v.east!=ref.east || v.north!=ref.north ||
+                   out.phi[j]!=h+ratios[j].east*in.thermal[j]) {
+                    batch.status=co2::Status::invalid;
+                    return false;
+                }
+                h+=ratios[j].north*in.thermal[j];
+            }
+        }
+    }
+    batch.certified=true;
+    batch.audit=(batch.audit+1)%gridW;
+    ++batch.completed;
+    return true;
+}
 } // namespace
 
-double advance(std::vector<Column>& cells,const std::vector<Site>& sites,double dt) {
+double advance(std::vector<Column>& cells,const std::vector<Site>& sites,double dt,Batch* batch) {
     const double half=.5*dt;
-    double change[gridH]{};
+    double change[gridH]{},cosine[gridH],sine[gridH];
+    if(batch && batch->status==co2::Status::ready && !batch->scratch) {
+        batch->scratch.reset(new(std::nothrow) Batch::Scratch);
+        if(!batch->scratch) batch->status=co2::Status::memory;
+    }
+    auto* w=batch && batch->status==co2::Status::ready ? batch->scratch.get() : nullptr;
     parallel<gridH>([&](int row){
         double potential=0.;
         const double rotation=(tau/sidereal)*sites[row*gridW].normal.z*dt;
-        const double co=cos(rotation),si=sin(rotation);
+        const double co=cosine[row]=cos(rotation),si=sine[row]=sin(rotation);
         for(int i=row*gridW;i<(row+1)*gridW;++i) {
             auto& c=cells[i];
             potential-=sites[i].area*gravity*sites[i].elevation*(Mixture(c.gas).mass+c.haze);
-            for(auto& v:c.wind) v=rotate(v,co,si);
+            c.wind[0]=rotate(c.wind[0],co,si);
             drag(c,half);
+            if(!w) {
+                for(int j=1;j<layerCount;++j) c.wind[j]=rotate(c.wind[j],co,si);
+                continue;
+            }
+            auto& in=w->input[i];
+            in.base=gravity*sites[i].elevation;
+            in.cosine=co; in.sine=si;
+            for(int j=0;j<layerCount;++j) {
+                const auto& l=c.layers[j];
+                const Mixture mix(l.gas);
+                w->mass[i][j]=mix.mass;
+                in.thermal[j]=gasConstant*l.temperature*mix.moles/mix.mass;
+                in.v[j]=c.wind[j];
+            }
         }
         change[row]=potential;
-        sweep<true>(cells,sites,row,dt);
+        if(!w) sweep<true>(cells,sites,row,dt,nullptr);
     });
-    parallel<gridW>([&](int line){sweep<false>(cells,sites,line,dt);});
+    if(w) {
+        const bool ok=dispatch(*batch);
+        parallel<gridH>([&](int row){
+            for(int i=row*gridW;i<(row+1)*gridW;++i) {
+                auto& v=cells[i].wind;
+                for(int j=1;j<layerCount;++j)
+                    v[j]=ok ? w->output[i].v[j] : rotate(v[j],cosine[row],sine[row]);
+            }
+            sweep<true>(cells,sites,row,dt,ok ? w : nullptr);
+        });
+        if(!ok) batch->scratch.reset();
+    }
+    parallel<gridW>([&](int line){sweep<false>(cells,sites,line,dt,nullptr);});
     parallel<gridH>([&](int row){
-        const double rotation=(tau/sidereal)*sites[row*gridW].normal.z*dt;
-        const double co=cos(rotation),si=sin(rotation);
         for(int i=row*gridW;i<(row+1)*gridW;++i) {
             auto& c=cells[i];
-            for(auto& v:c.wind) v=rotate(v,co,si);
+            for(auto& v:c.wind) v=rotate(v,cosine[row],sine[row]);
             drag(c,half);
             vertical::equilibrate(c,true);
             change[row]+=sites[i].area*gravity*sites[i].elevation*(Mixture(c.gas).mass+c.haze);

@@ -34,7 +34,7 @@ bool measure(std::ofstream& report,const char* scene,double limit,Work work,int 
 int main() {
     std::ofstream report("build/performance.md");
     if(!report) return 1;
-    report<<"### Mars v0.21.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
+    report<<"### Mars v0.22.0 · CPU 1920 × 1080 · 40 frames after warm-up\n\n"
           <<"| Scene | Median (ms) | p95 (ms) | Median limit (ms) |\n|---|---:|---:|---:|\n";
     if(!loadPlanet()) return 1;
     World world;
@@ -136,24 +136,64 @@ int main() {
             assert(!copied);
             return unsigned(frame.version());
         },4096);
-        // Measure the copy alone. Trigger a generation change outside timing.
+        // A shared_ptr acquisition can be faster than a Windows clock
+        // tick. Each reader has an older generation before the timed loop.
+        std::vector<Simulation::Frame> readers(2048);
         std::vector<double> timings;
         for(int i=-5;i<40;++i) {
             sim.step(false);
             const auto begin=Clock::now();
-            const bool copied=sim.readFrame(frame);
+            unsigned changed=0;
+            for(auto& reader:readers) changed+=sim.readFrame(reader);
             const auto dt=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
-            assert(copied);
-            if(i>=0) timings.push_back(dt);
+            assert(changed==readers.size());
+            if(i>=0) timings.push_back(dt/readers.size());
         }
         std::sort(timings.begin(),timings.end());
-        const auto& c=frame.climate();
+        const auto& c=readers.front().climate();
+        assert(&c==&readers.back().climate());
         const auto buffer=c.cells.size()*sizeof(Column)+c.caves.size()*sizeof(CaveState)+
                           c.sheet.h.size()*sizeof(double);
         const double median=.5*(timings[19]+timings[20]);
-        std::printf("Frame arrays %llu bytes, copy median %.3f ms, p95 %.3f ms\n",
+        std::printf("Frame arrays %llu bytes, acquire median %.6f ms, p95 %.6f ms\n",
                     (unsigned long long)buffer,median,timings[37]);
-        report<<"| Frame copy ("<<buffer<<" bytes) | "<<median<<" | "<<timings[37]<<" | measured |\n";
+        report<<"| Frame acquire (shared "<<buffer<<" bytes) | "<<median<<" | "<<timings[37]<<" | measured |\n";
+    }
+    {
+        World season;
+        StepTimes totals;
+        std::vector<double> times;
+        for(int i=-3;i<20;++i) {
+            const auto start=Clock::now();
+            season.integratePart(season.nextSeasonTick()-season.ticks,true);
+            const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+            const auto& t=season.timing;
+            assert(t.grouped && t.ticks==2400 && t.transfers==4);
+            if(i>=0) { times.push_back(ms); totals.add(t); }
+        }
+        std::sort(times.begin(),times.end());
+        const double median=.5*(times[9]+times[10]);
+        report<<"| Calendar, 4 h | "<<median<<" | "<<times[18]<<" | measured |\n";
+        std::printf("Calendar 4 h median %.3f ms p95 %.3f ms. Mean columns %.3f wind %.3f log %.3f ms\n",
+                    median,times[18],totals.columns/20.,totals.wind/20.,totals.history/20.);
+    }
+    {
+        World shortRun;
+        shortRun.speed=1;
+        double ordinary=0.,transport=0.;
+        int transfers=0;
+        for(int i=0;i<110;++i) {
+            shortRun.advance();
+            const auto& t=shortRun.timing;
+            assert(t.ticks==10 && t.transfers==unsigned(i%10==9));
+            if(i<10) continue;
+            if(t.transfers) { ++transfers; transport+=t.total(); }
+            else ordinary+=t.total();
+        }
+        assert(transfers==10);
+        report<<"| ×600 without transport, mean | "<<ordinary/90.<<" | — | measured |\n"
+              <<"| ×600 with transport, mean | "<<transport/10.<<" | — | measured |\n";
+        std::printf("x600 mean without/with transport %.3f / %.3f ms\n",ordinary/90.,transport/10.);
     }
     std::printf("Cache: %llu hits / %llu misses. Sample %u\n",
                 (unsigned long long)cache.hits,(unsigned long long)cache.misses,sample);

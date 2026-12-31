@@ -7,6 +7,9 @@
 #endif
 #include "../../sim/planet/grid.hpp"
 #include "../../sim/step/co2.hpp"
+#include "exact.hpp"
+#include <memory>
+#include <new>
 #include <d3d11.h>
 #include <string>
 #include <d3dcompiler.h>
@@ -31,6 +34,9 @@ class DirectCompute final : public Backend {
     ComPtr<ID3D11UnorderedAccessView> dest;
     ComPtr<ID3D11Query> disjoint,first,last;
     bool timing=false;
+    using OpticalKernel=ExactKernel<ir::OpticalInput,ir::Slabs,cellCount,sizeof(double),ir::bands>;
+    OpticalKernel opticalKernel;
+    ComPtr<ID3D11ShaderResourceView> opticalLookup;
     HRESULT buffer(UINT bytes,UINT stride,UINT bind,ComPtr<ID3D11Buffer>& b) {
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth=bytes;
@@ -46,7 +52,47 @@ class DirectCompute final : public Backend {
         return SUCCEEDED(device->CreateQuery(&desc,q.GetAddressOf()));
     }
 public:
+    using WindKernel=ExactKernel<wind::Input,wind::Result,cellCount+1>;
+    WindKernel windKernel;
+    static constexpr unsigned windBufferBytes=WindKernel::bytes;
+    bool supportsDouble() const noexcept {
+        D3D11_FEATURE_DATA_DOUBLES caps{};
+        return device && SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_DOUBLES,&caps,sizeof caps))
+               && caps.DoublePrecisionFloatShaderOps;
+    }
+    bool supportsWind() const noexcept override { return supportsDouble(); }
+    Status windFields(const wind::Input* in,wind::Result* out,unsigned n,Times& times) noexcept override {
+        return windKernel.run(device.Get(),ctx.Get(),106,in,out,n,times);
+    }
     wchar_t adapter[128]{};
+    static constexpr unsigned opticalTableBytes=ir::tableRows*sizeof(ir::Spectrum);
+    static constexpr unsigned opticalBufferBytes=OpticalKernel::bytes+opticalTableBytes;
+    bool supportsOptics() const noexcept override { return supportsDouble(); }
+    Status optics(const ir::OpticalInput* in,ir::Slabs* out,unsigned n,Times& times) noexcept override {
+        if(!ctx || !device) return Status::unavailable;
+        if(!opticalLookup) {
+            if(!supportsOptics()) return Status::unavailable;
+            std::unique_ptr<ir::Spectrum[]> table(new(std::nothrow) ir::Spectrum[ir::tableRows]);
+            if(!table) return Status::memory;
+            ir::opticalTable(table.get());
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=opticalTableBytes;
+            b.Usage=D3D11_USAGE_IMMUTABLE;
+            b.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            b.StructureByteStride=sizeof(double);
+            D3D11_SUBRESOURCE_DATA data{table.get(),0,0};
+            ComPtr<ID3D11Buffer> lookup;
+            D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+            s.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+            s.Buffer.NumElements=ir::tableRows*ir::bands;
+            if(FAILED(device->CreateBuffer(&b,&data,lookup.GetAddressOf())) ||
+               FAILED(device->CreateShaderResourceView(lookup.Get(),&s,opticalLookup.GetAddressOf())))
+                return Status::memory;
+        }
+        ctx->CSSetShaderResources(2,1,opticalLookup.GetAddressOf());
+        return opticalKernel.run(device.Get(),ctx.Get(),107,in,out,n,times);
+    }
     static constexpr unsigned entries=spectralEntries;
     static constexpr unsigned bufferBytes=sizeof(Constants)+entries*sizeof(float)+cellCount*(sizeof(Input)+2*sizeof(Result));
     Status init(bool warp=false) {
@@ -89,11 +135,6 @@ public:
         float table[entries];
         for(unsigned j=0;j<entries;++j) table[j]=spectralValue(j);
         ctx->UpdateSubresource(spectrum.Get(),0,nullptr,table,0,0);
-        ctx->CSSetShaderResources(1,1,weights.GetAddressOf());
-        ctx->CSSetShader(shader.Get(),nullptr,0);
-        ctx->CSSetConstantBuffers(0,1,arguments.GetAddressOf());
-        ctx->CSSetShaderResources(0,1,source.GetAddressOf());
-        ctx->CSSetUnorderedAccessViews(0,1,dest.GetAddressOf(),nullptr);
         timing=query(D3D11_QUERY_TIMESTAMP_DISJOINT,disjoint) &&
                query(D3D11_QUERY_TIMESTAMP,first) && query(D3D11_QUERY_TIMESTAMP,last);
         return Status::ready;
@@ -103,6 +144,11 @@ public:
         const auto data=constants(n);
         D3D11_BOX region{0,0,0,n*UINT(sizeof(Input)),1,1};
         auto startedAt=Clock::now();
+        ctx->CSSetShaderResources(1,1,weights.GetAddressOf());
+        ctx->CSSetShader(shader.Get(),nullptr,0);
+        ctx->CSSetConstantBuffers(0,1,arguments.GetAddressOf());
+        ctx->CSSetShaderResources(0,1,source.GetAddressOf());
+        ctx->CSSetUnorderedAccessViews(0,1,dest.GetAddressOf(),nullptr);
         ctx->UpdateSubresource(arguments.Get(),0,nullptr,&data,0,0);
         ctx->UpdateSubresource(input.Get(),0,&region,in,0,0);
         times.upload=elapsed(startedAt);

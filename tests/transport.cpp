@@ -4,7 +4,11 @@
 #include "../src/sim/atmosphere/vertical.hpp"
 #include <cassert>
 #include <cstdio>
+#include <limits>
 #include <vector>
+#ifdef _WIN32
+#include "../src/compute/d3d11/co2_d3d.hpp"
+#endif
 
 using namespace mars;
 namespace {
@@ -91,6 +95,145 @@ void verticalExchange() {
     assert(fabs(energy()-heat)<1.e-8 && fabs(impulse()-momentum)<1.e-10);
     assert(upper.temperature>205. && b.east>-9. && b.east<15.);
 }
+
+// Host binding for wind.hlsl. The last packet is the pressure geometry,
+// not another column. Use only transferred values, including the already
+// rotated surface layer, without calling the reference CPU rotation.
+struct WindDevice final:co2::Backend {
+    using Status=co2::Status;
+    enum Fault { none,memory,partial,truncated,device,finiteError,nonfinite } fault=none;
+    unsigned calls=0;
+    bool supportsWind() const noexcept override { return true; }
+    Status dispatch(const co2::Input*,co2::Result*,unsigned,co2::Times&) noexcept override {
+        return Status::unavailable;
+    }
+    Status windFields(const wind::Input* in,wind::Result* out,unsigned n,co2::Times& times) noexcept override {
+        assert(n==cellCount+1);
+        ++calls;
+        if(fault==memory) return Status::memory;
+        const auto& ratios=in[n-1];
+        for(unsigned i=0;i<n-1;++i) {
+            // Silently report success with half the old batch still in
+            // the buffer. This also covers a stale audited longitude.
+            if(fault==truncated && i==cellCount/2) return Status::ready;
+            if(fault==partial && i==cellCount/2) {
+                out[0].v[1].east+=1.;
+                return Status::invalid;
+            }
+            const auto& c=in[i];
+            double h=c.base;
+            for(int j=0;j<layerCount;++j) {
+                out[i].phi[j]=h+ratios.v[j].east*c.thermal[j];
+                h+=ratios.v[j].north*c.thermal[j];
+                const double x=c.v[j].east,y=c.v[j].north;
+                out[i].v[j]=j ? Wind{x*c.cosine+y*c.sine,y*c.cosine-x*c.sine} : c.v[j];
+            }
+        }
+        if(fault==device) return Status::device;
+        // After a successful first call the next audit is at longitude
+        // index 1. The last cell is outside that audit.
+        if(fault==finiteError) out[1].phi[layerCount-1]+=.25;
+        if(fault==nonfinite) out[n-2].v[3].north=std::numeric_limits<double>::quiet_NaN();
+        times={.25,.5,.125,.375};
+        return Status::ready;
+    }
+};
+
+void sameTransport(const std::vector<Column>& cpu,const std::vector<Column>& hybrid) {
+    for(int i=0;i<cellCount;++i) {
+        const auto& a=cpu[i];
+        const auto& b=hybrid[i];
+        assert(a.gas==b.gas && a.haze==b.haze && a.air==b.air && a.nearAir==b.nearAir);
+        for(int j=0;j<layerCount;++j) {
+            const auto& p=a.layers[j];
+            const auto& q=b.layers[j];
+            assert(a.wind[j].east==b.wind[j].east && a.wind[j].north==b.wind[j].north);
+            assert(p.gas==q.gas && p.temperature==q.temperature && p.cloud==q.cloud && p.drops==q.drops);
+        }
+    }
+}
+
+void compareDevice(co2::Backend& device,const std::vector<Column>& start,const char* name) {
+    auto cpu=start,hybrid=start;
+    wind::Batch batch;
+    batch.enable(device);
+    constexpr unsigned bytes=16+(cellCount+1)*(sizeof(wind::Input)+sizeof(wind::Result));
+    const auto initial=inventory(start,grid());
+    unsigned count=0;
+    double potential=0.;
+    for(double dt:{600.,3600.,1200.,300.}) {
+        const double work=wind::advance(cpu,grid(),dt);
+        const double paired=wind::advance(hybrid,grid(),dt,&batch);
+        ++count;
+        assert(batch.status==co2::Status::ready && batch.certified && batch.scratch);
+        assert(batch.completed==count && batch.bytes==count*bytes);
+        assert(work==paired);
+        sameTransport(cpu,hybrid);
+        potential+=paired;
+    }
+    check(initial,inventory(hybrid,grid()),potential);
+    std::printf("Wind %s: %u FP64 batches, %u bytes, all %d layers and potential equal to CPU\n",
+                name,batch.completed,batch.bytes,cellCount*layerCount);
+    batch.reset();
+    assert(!batch.completed && !batch.bytes && batch.certified && batch.status==co2::Status::ready);
+}
+
+void hybridTransport() {
+    auto start=Climate().cells;
+    for(int i=0;i<cellCount;++i) {
+        auto& c=start[i];
+        for(int j=0;j<layerCount;++j) {
+            const double z=grid()[i].normal.z;
+            c.wind[j]={(11.+j)*sqrt(1.-z*z),-4.+j+z};
+            // Isolate transport: supersaturation would transfer mass from
+            // vapour to cloud and invalidate the per-species inventory.
+            c.layers[j].gas[Vapour]=0.;
+        }
+        auto& l=c.layers[i%layerCount];
+        l.cloud=.003;
+        l.drops=.001;
+        c.collectAir();
+    }
+    WindDevice emulated;
+    compareDevice(emulated,start,"emulated");
+    assert(emulated.calls==4);
+    // Warm up the reusable buffers, then fail mid-run. The previous
+    // rotation and the surface friction must not be applied twice.
+    auto first=start;
+    const double warm=wind::advance(first,grid(),600.);
+    auto twice=first;
+    const double failed=wind::advance(twice,grid(),1200.);
+    auto final=twice;
+    const double after=wind::advance(final,grid(),300.);
+    using Status=co2::Status;
+    for(auto fault:{WindDevice::memory,WindDevice::partial,WindDevice::truncated,WindDevice::device,
+                    WindDevice::finiteError,WindDevice::nonfinite}) {
+        auto cells=start;
+        WindDevice device;
+        wind::Batch batch;
+        batch.enable(device);
+        assert(wind::advance(cells,grid(),600.,&batch)==warm && batch.completed==1);
+        sameTransport(first,cells);
+        device.fault=fault;
+        assert(wind::advance(cells,grid(),1200.,&batch)==failed);
+        const auto expected=fault==WindDevice::memory ? Status::memory :
+            (fault==WindDevice::device ? Status::device : Status::invalid);
+        assert(batch.status==expected && !batch.scratch && batch.completed==1);
+        sameTransport(twice,cells);
+        device.fault=WindDevice::none;
+        batch.reset();
+        assert(wind::advance(cells,grid(),300.,&batch)==after);
+        assert(device.calls==2 && !batch.completed && !batch.bytes && batch.status==expected);
+        sameTransport(final,cells);
+    }
+    std::puts("Wind memory, partial and stale output, device loss, finite error and NaN: CPU retry and continuation passed.");
+#ifdef _WIN32
+    co2::DirectCompute warp;
+    assert(warp.init(true)==Status::ready);
+    if(warp.supportsWind()) compareDevice(warp,start,"DirectCompute WARP");
+    else std::puts("Wind WARP: FP64 unavailable on this adapter.");
+#endif
+}
 double trace(double direction,int dt) {
     auto flat=grid();
     for(auto& site:flat) site.elevation=0.;
@@ -141,6 +284,7 @@ int main() {
     assert(wind::coriolis(initial,0.,1800.).north==0.);
     rest();
     verticalExchange();
+    hybridTransport();
     const double coarse=trace(1.,1200);
     const double medium=trace(1.,600);
     const double fine=trace(1.,300);

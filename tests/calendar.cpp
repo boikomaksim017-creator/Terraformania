@@ -6,6 +6,27 @@
 #include <cassert>
 #include <cstdio>
 using namespace mars;
+// Cross-check the fused history pass against a standalone inventory
+// after staggered work joins the first grouped interval of a jump.
+static void checkHistory() {
+    World w;
+    w.integrate(7);
+    assert(w.climate.cells[0].pending>0.);
+    assert(w.integratePart(uint64_t(4.*solSeconds/6.),true)==2400);
+    assert(w.timing.grouped==1 && w.timing.ticks==2400 && w.timing.transfers==4);
+    assert(w.timing.total()>0. && !w.timing.windGPU && !w.timing.opticsGPU);
+    const auto& sample=w.climate.archive.recent.last();
+    const auto b=w.climate.budget();
+    assert(sample[stats::Time]==w.seconds());
+    assert(sample[stats::Water]==b.water() && sample[stats::Carbon]==b.carbon());
+    assert(sample[stats::Liquid]==b.liquid() && sample[stats::Pressure]==b.meanPressure());
+    assert(sample[stats::Escape]==b.escaped && b.escaped>0.);
+    for(int k=0;k<gasCount;++k) assert(sample[stats::GasStart+k]==b.gas[k]);
+    for(const auto& c:w.climate.cells) {
+        assert(c.pending==0. && c.sunlight==0.);
+        assert(c.meter.seconds==0. && c.meter.occulted==0.);
+    }
+}
 // Resolve a finite ice layer through local noon. Before horizontal
 // exchange the surface must follow the four individual hourly solves.
 // Once melting starts the whole next step uses the detailed clock.
@@ -49,6 +70,7 @@ static void checkMelt() {
 
 int main() {
     assert(loadPlanet());
+    checkHistory();
     checkMelt();
     {
         World warm;
@@ -63,11 +85,19 @@ int main() {
     split.integrate(half,true);
     split.integrate(end-half,true);
     assert(full.ticks==polled.ticks && full.ticks==split.ticks);
+    assert(full.climate.archive.recent.values==polled.climate.archive.recent.values);
+    assert(full.climate.windPotential==polled.climate.windPotential);
     double rock=0.,air=0.;
     for(int i=0;i<cellCount;++i) {
         const auto& a=full.climate.cells[i];
         const auto& b=polled.climate.cells[i];
         assert(a.gas==b.gas && a.ground==b.ground && a.liquid==b.liquid && a.pending==b.pending);
+        for(int j=0;j<layerCount;++j) {
+            assert(a.layers[j].temperature==b.layers[j].temperature);
+            assert(a.layers[j].gas==b.layers[j].gas && a.layers[j].cloud==b.layers[j].cloud);
+            assert(a.layers[j].drops==b.layers[j].drops);
+            assert(a.wind[j].east==b.wind[j].east && a.wind[j].north==b.wind[j].north);
+        }
         rock=std::max(rock,fabs(a.ground-split.climate.cells[i].ground));
     }
     for(int i=0;i<caveCount;++i) for(int j=0;j<cave::rooms;++j) {
