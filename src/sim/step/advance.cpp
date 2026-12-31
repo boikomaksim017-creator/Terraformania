@@ -89,7 +89,9 @@ void Climate::advance(double mid,double dt,Hybrid* hybrid) {
         auto* slot=batch ? &batch->work->slots[i] : nullptr;
         exchange(c,c.sunlight/c.pending,c.pending,s.inertia,this,i,
                  mid+.5*(dt-c.pending),nullptr,slot ? &slot->step : nullptr);
-        if(slot) slot->reset=reset;
+        // A workspace alone does not defer a solve. Observe here unless
+        // complete() will actually finish this particular column.
+        if(slot && slot->step) slot->reset=reset;
         else c.observe(c.nearAir,reset);
         c.sunlight=c.pending=0.;
     };

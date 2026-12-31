@@ -190,7 +190,10 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
         // phases must be committed before estimating the next duration.
         step=std::min(step,limitStep);
         const double mid=time+elapsed+.5*(step-dt);
-        const bool defer=finalStep && !trace && step==left;
+        // At a fractional phase boundary, step can be one ulp below
+        // dt-elapsed even though adding it reaches dt. Use the same
+        // stopping test as the loop, including for a deferred last solve.
+        const bool defer=finalStep && !trace && (step==left || elapsed+step>=dt);
         Pending now;
         auto& one=defer ? *finalStep : now;
         bool finished=false;

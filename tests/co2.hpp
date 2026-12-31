@@ -293,11 +293,35 @@ inline void boundaryCases(Device& device) {
     std::printf("CO2: %d/%zu certified intervals in boundary test\n",accepted,inputs.size());
 }
 
+// This thin, sunlit layer can finish the last thermal substep by
+// rounding elapsed + step to the hour. The pre-wind observation must
+// be taken exactly once even when switching to the GPU for this hour.
+inline void checkLastWindow(Climate::Hybrid& batch) {
+    World cpu;
+    constexpr int index=2358;
+    constexpr double mid=1079268.;
+    cpu.ticks=uint64_t((mid-1800.)/6.);
+    cpu.climate.illumination=1.8;
+    auto& c=cpu.climate.cells[index];
+    c.ground=249.;
+    c.ice=513.*1.e-6;
+    c.observe(c.nearAir,true);
+    auto hybrid=cpu;
+    cpu.integrate(600);
+    hybrid.integrate(600,false,&batch);
+    assert(batch.status==Status::ready && batch.active==cellCount);
+    compareColumns(cpu,hybrid,true);
+    const auto& d=hybrid.climate.cells[index];
+    assert(c.minAir==d.minAir && c.maxAir==d.maxAir);
+    std::puts("Fractional last substep: all columns complete, pre-wind extrema match");
+}
+
 inline void check() {
     Device device;
     assert(device.init(true)==Status::ready);
     boundaryCases(device);
     Climate::Hybrid batch(device);
+    checkLastWindow(batch);
     Save cpu,hybrid;
     coupledCases(device,cpu.world);
     cloudCases(device,cpu.world);
