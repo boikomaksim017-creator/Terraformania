@@ -76,35 +76,59 @@ struct CaveTrial {
     }
 };
 
-// Neither trial observes the column, advances the world clock or writes
-// the real ledger. Recompute the second half's optics from the midpoint.
-static bool phaseError(const Column& before,Column coarse,Climate::SurfaceStep state,
-                       double inertia,double cosZenith,const optics::Sunlight& sw,
-                       Climate* planet,int column,double mid,const CaveTrial& candidate) {
-    CaveTrial caves;
-    caves.start(planet,column);
-    Climate::finish(coarse,state,state.phase.solve());
-    Column fine=before;
-    const double half=.5*state.phase.dt,flux=state.solarFlux;
-    auto advance=[&](const optics::Sunlight& light,double time) {
-        Climate::Pending part;
-        Climate::prepare(part,fine,flux,half,inertia,planet,column,time,&light,caves.rooms.data());
-        Climate::finish(fine,*part,part->phase.solve());
-    };
+// After rejection the first half is already a complete FP64 candidate.
+// Keep it, including its private cave reservoirs, and test it against
+// quarters if needed. No reset, replay or GPU submission during trials.
+static bool refine(const Column& before,Column& prepared,Climate::SurfaceStep state,
+                   double inertia,double cosZenith,const optics::Sunlight& sw,
+                   Climate* planet,int column,double origin,double duration,
+                   double& step,CaveTrial& candidate,bool defer,Climate::PhaseTrace* trace) {
     auto phases=[](const Column& c) {
         return (c.dry>0.) | ((c.waterDepth()>0.)<<1) | ((c.liquid>0.)<<2);
     };
-    advance(sw,mid-.5*half);
-    const int middle=phases(fine);
-    advance(optics::solve(fine,flux,cosZenith,fine.albedo()),mid+.5*half);
-    if(candidate.differs(caves)) return true;
-    if(phases(coarse)!=phases(fine) ||
-       (middle!=phases(before) && middle!=phases(fine))) return true;
-    // Same 0.1 K surface resolution used for the warming predictor below.
-    // Test latent heat in J/m² too, since melting can hold T constant.
-    constexpr double kelvin=.1;
-    return fabs(coarse.skinT()-fine.skinT())>kelvin ||
-           fabs(coarse.meter.latent-fine.meter.latent)>kelvin*state.heat;
+    Column coarse=prepared;
+    Climate::finish(coarse,state,state.phase.solve());
+    const double original=step;
+    double capacity=state.heat;
+    CaveTrial first,last;
+    while(step>=12.) {
+        if(trace) ++trace->trials;
+        const double half=.5*step;
+        const double time=origin+.5*(half-duration);
+        first.start(planet,column);
+        Column middle=before;
+        Climate::Pending part;
+        Climate::prepare(part,middle,state.solarFlux,half,inertia,planet,column,time,&sw,first.rooms.data());
+        const double halfCapacity=part->heat;
+        const bool again=half>=12. && (phaseRisk(before,middle,*part) || first.rapid(planet,column));
+        Climate::finish(middle,*part,part->phase.solve());
+
+        last.rooms=first.rooms;
+        Column fine=middle;
+        const auto light=optics::solve(fine,state.solarFlux,cosZenith,fine.albedo());
+        Climate::prepare(part,fine,state.solarFlux,half,inertia,planet,column,time+half,&light,last.rooms.data());
+        Climate::finish(fine,*part,part->phase.solve());
+        // A phase in the middle may be absent from both endpoints.
+        // Latent heat in J/m² catches melting at constant temperature.
+        constexpr double kelvin=.1;
+        if(phases(coarse)==phases(fine) &&
+           (phases(middle)==phases(before) || phases(middle)==phases(fine)) &&
+           fabs(coarse.skinT()-fine.skinT())<=kelvin &&
+           fabs(coarse.meter.latent-fine.meter.latent)<=kelvin*capacity &&
+           !candidate.differs(last)) break;
+
+        if(trace) ++trace->retries;
+        step=half;
+        capacity=halfCapacity;
+        coarse=middle;
+        candidate.rooms.swap(first.rooms);
+        if(!again) break;
+    }
+    // A shortened interval always has a dependent successor on CPU.
+    // Leave the original final solve intact only when it can be batched.
+    if(defer && step==original) return false;
+    prepared=coarse;
+    return true;
 }
 
 void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
@@ -169,26 +193,24 @@ void Climate::exchange(Column& c,double solarFlux,double dt,double inertia,
         const bool defer=finalStep && !trace && step==left;
         Pending now;
         auto& one=defer ? *finalStep : now;
-        // Halve down to the physical clock tick (6 s). A rejected
-        // subdivision does not consume any part of the interval.
+        bool finished=false;
         if(step>=12.) {
             Column prepared=c;
             candidate.start(planet,column);
             prepare(one,prepared,solarFlux,step,inertia,planet,column,mid,&sw,candidate.rooms.data());
             if(phaseRisk(c,prepared,*one) || candidate.rapid(planet,column)) {
-                if(trace) ++trace->trials;
-                if(phaseError(c,prepared,*one,inertia,cosZenith,sw,planet,column,mid,candidate)) {
-                    if(trace) ++trace->retries;
-                    one.reset();
-                    limitStep=.5*step;
-                    continue;
-                }
+                const double proposed=step;
+                finished=refine(c,prepared,*one,inertia,cosZenith,sw,planet,column,
+                                time+elapsed,dt,step,candidate,defer,trace);
+                if(step<proposed) limitStep=step;
             }
             candidate.commit(planet,column);
             c=prepared;
         } else prepare(one,c,solarFlux,step,inertia,planet,column,mid,&sw);
-        if(defer) return;
-        finish(c,*one,one->phase.solve());
+        if(!finished) {
+            if(defer) return;
+            finish(c,*one,one->phase.solve());
+        } else if(defer) one.reset();
         elapsed+=step;
         limitStep=std::min(dt,limitStep*2.);
         if(trace) {

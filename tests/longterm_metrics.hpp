@@ -116,8 +116,8 @@ inline std::string compare(const World& reference,const World& calendar,const Bu
     maxDiff("ground_max_K",maximum);
     row("wind_m_s",wind.index,wind.reference,wind.calendar,"vector",wind.error,-1.);
     // Conservation is tested against the initial ledger independently.
-    auto drift=[&](const char* name,double start,double first,double second) {
-        row(name,-1,first,second,"max_drift",std::max(relative(start,first),relative(start,second)),1.e-10);
+    auto drift=[&](const char* name,double initialMass,double first,double second) {
+        row(name,-1,first,second,"max_drift",std::max(relative(initialMass,first),relative(initialMass,second)),1.e-10);
     };
     drift("total_H2O_kg",initial.water(),a.water(),b.water());
     drift("total_CO2_kg",initial.carbon(),a.carbon(),b.carbon());

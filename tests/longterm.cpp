@@ -140,8 +140,8 @@ struct Experiment {
         if(seasons==4*years) report(options.directory,false);
         for(unsigned n=1;seasons<4*years;++n) {
             // Preserve the real Y endpoint even on the last chunk of a run.
-            const auto step=test.integratePart(goal-test.ticks,true);
-            if(!step || test.ticks>goal || test.ticks!=control.ticks+step)
+            const auto advanced=test.integratePart(goal-test.ticks,true);
+            if(!advanced || test.ticks>goal || test.ticks!=control.ticks+advanced)
                 throw std::runtime_error("Ошибка календарного шага");
             while(control.ticks<test.ticks)
                 control.integrate(std::min<uint64_t>(minutes*10,test.ticks-control.ticks));
