@@ -32,14 +32,14 @@ jobs:
       - name: Verify v0.20 migration and deterministic continuation
         run: sh ci/compatibility.sh build/reference-020
 
-  windows:
+  # Keep the annual trajectories and the seasonal render checks on
+  # separate runners. Packaging waits for both at the same commit.
+  climate:
     runs-on: windows-latest
-    # Full seasonal trajectories now synchronize circulation every hour.
-    timeout-minutes: 300
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Build Mars and tests with MSVC x64
@@ -47,40 +47,34 @@ jobs:
         run: call ci\build.cmd
 
       - name: Scan Mars and all test binaries before execution
-        run: |
-          ./security/defender.ps1 -Stage Build
-          "MARS_BUILD_HASH=$((Get-FileHash 'build/Mars.exe').Hash)" >> $env:GITHUB_ENV
+        run: ./security/defender.ps1 -Stage Build
 
-      - name: Verify the headless target, immutable planet, session, calendar, winds and DirectCompute WARP
+      - name: Compare hourly CPU, calendar and WARP over a Martian year
         run: |
-          foreach ($test in 'headless','initialization','session','calendar','hybrid','transport') {
-            & "./build/$test.exe"
-            if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
-          }
+          ./build/climate.exe
+          if ($LASTEXITCODE -ne 0) { throw "climate failed with exit code $LASTEXITCODE" }
 
-      - name: Check paired climate runs, restart and damaged checkpoints
-        run: python -I ci/test-longterm.py build/longterm.exe
+  visuals:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    outputs:
+      previews: ${{ steps.previews.outputs.artifact-url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Measure Full HD frames and simulation step
+      - name: Build Mars and tests with MSVC x64
+        shell: cmd
+        run: call ci\build.cmd
+
+      - name: Scan Mars and all test binaries before execution
+        run: ./security/defender.ps1 -Stage Build
+
+      - name: Check planetary seasons, geography, impacts, camera and saves
         run: |
-          ./build/performance.exe
-          $status = $LASTEXITCODE
-          if (Test-Path build/performance.md) {
-            Get-Content build/performance.md >> $env:GITHUB_STEP_SUMMARY
-          }
-          if ($status -ne 0) { throw 'Performance check failed' }
-
-      - name: Check subsurface heat diffusion, cave coupling, eight independent layers, convection, heat and gas budgets, HITRAN, MGS TES, local pressure, daily temperatures, stone shadows, MOLA, ice, seasons, atmosphere, camera and saves
-        run: |
-          $failed = @()
-          foreach ($test in 'relief','scale','ground','engine','planet','climate') {
-            & "./build/$test.exe"
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "::error file=tests/$test.cpp::$test failed with exit code $LASTEXITCODE"
-              $failed += $test
-            }
-          }
-          if ($failed.Count) { throw "Failed tests: $($failed -join ', ')" }
+          ./build/planet.exe
+          if ($LASTEXITCODE -ne 0) { throw "planet failed with exit code $LASTEXITCODE" }
 
       - name: Compare Direct3D 11 WARP with CPU and render previews
         run: |
@@ -137,6 +131,56 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows:
+    needs: [portable, climate, visuals]
+    runs-on: windows-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build Mars and tests with MSVC x64
+        shell: cmd
+        run: call ci\build.cmd
+
+      - name: Scan Mars and all test binaries before execution
+        run: |
+          ./security/defender.ps1 -Stage Build
+          "MARS_BUILD_HASH=$((Get-FileHash 'build/Mars.exe').Hash)" >> $env:GITHUB_ENV
+
+      - name: Verify the headless target, immutable planet, session, calendar, winds and DirectCompute WARP
+        run: |
+          foreach ($test in 'headless','initialization','session','calendar','hybrid','transport') {
+            & "./build/$test.exe"
+            if ($LASTEXITCODE -ne 0) { throw "$test failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Check paired climate runs, restart and damaged checkpoints
+        run: python -I ci/test-longterm.py build/longterm.exe
+
+      - name: Measure Full HD frames and simulation step
+        run: |
+          ./build/performance.exe
+          $status = $LASTEXITCODE
+          if (Test-Path build/performance.md) {
+            Get-Content build/performance.md >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($status -ne 0) { throw 'Performance check failed' }
+
+      - name: Check relief, scale, ground and simulation engine
+        run: |
+          $failed = @()
+          foreach ($test in 'relief','scale','ground','engine') {
+            & "./build/$test.exe"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error file=tests/$test.cpp::$test failed with exit code $LASTEXITCODE"
+              $failed += $test
+            }
+          }
+          if ($failed.Count) { throw "Failed tests: $($failed -join ', ')" }
+
       - name: Create ZIP and verify extracted files
         run: ./ci/package.ps1
 
@@ -175,7 +219,7 @@ jobs:
       - name: Link verified downloads
         run: |
           '### Mars · Windows x64' >> $env:GITHUB_STEP_SUMMARY
-          '[Скачать Mars-Win64.zip](${{ steps.package.outputs.artifact-url }}) · [Кадры и панель атмосферы](${{ steps.previews.outputs.artifact-url }}) · [История Git](${{ steps.history.outputs.artifact-url }})' >> $env:GITHUB_STEP_SUMMARY
+          '[Скачать Mars-Win64.zip](${{ steps.package.outputs.artifact-url }}) · [Кадры и панель атмосферы](${{ needs.visuals.outputs.previews }}) · [История Git](${{ steps.history.outputs.artifact-url }})' >> $env:GITHUB_STEP_SUMMARY
 
       - name: Report failed checks
         if: failure()
